@@ -36,7 +36,21 @@ operand mem(reg base, i32 disp, u8 size) {
 
 /// Bits of a scalar LIL value as held in a 64-bit register.
 u32 value_width(const lil::type* t) {
+    if (t->is_float()) {
+        return t->float_kind() == float_format::f32 ? 32 : 64;
+    }
     return t->is_pointer() ? 64 : t->integer_width();
+}
+
+/// f32 and f64 live in SSE registers; other float formats need a soft-float runtime.
+bool is_sse_float(const lil::type* t) {
+    return t->is_float() &&
+           (t->float_kind() == float_format::f32 || t->float_kind() == float_format::f64);
+}
+
+/// The size of an SSE value in bytes.
+u8 float_size(const lil::type* t) {
+    return t->float_kind() == float_format::f32 ? 4 : 8;
 }
 
 class selector {
@@ -67,7 +81,7 @@ private:
     reg fresh() { return fn_->new_vreg(8); }
 
     std::expected<void, std::string> check_type(const lil::type* t) {
-        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 64)) {
+        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 64) || is_sse_float(t)) {
             return {};
         }
         return fail("the O0 x86-64 backend does not support " + t->to_string() + " values yet");
@@ -102,8 +116,16 @@ private:
             emit(make(op::lea, {def(r), operand::mem_ref(m, 8)}));
             return r;
         }
-        case lil::value_kind::constant_float:
-            return fail("the O0 x86-64 backend does not support float values yet");
+        case lil::value_kind::constant_float: {
+            if (auto r = check_type(v->ty()); !r) {
+                return std::unexpected(r.error());
+            }
+            reg r = fresh();
+            auto bits =
+                static_cast<i64>(static_cast<const lil::constant_float*>(v)->bits().low_u64());
+            emit(make(op::mov, {def(r), imm(bits)}));
+            return r;
+        }
         default: {
             auto it = values_.find(v);
             if (it == values_.end()) {
@@ -164,18 +186,27 @@ private:
             }
         }
 
-        // Arguments arrive in registers, then on the stack above the return address and saved rbp.
+        // Arguments arrive in registers (integers and floats counted separately), then on the
+        // stack above the return address and the saved rbp.
         block_ = blocks_.at(f.entry());
+        usize next_int = 0;
+        usize next_float = 0;
+        usize next_stack = 0;
         for (usize i = 0; i < f.args().size(); ++i) {
             const lil::argument* a = f.arg(i);
             if (auto r = check_type(a->ty()); !r) {
                 return r;
             }
             reg v = fresh();
-            if (i < std::size(argument_registers)) {
-                emit(make(op::mov, {def(v), use(argument_registers[i])}));
+            if (is_sse_float(a->ty()) && next_float < std::size(float_argument_registers)) {
+                u8 size = float_size(a->ty());
+                emit(make(op::movq,
+                          {def(v, size),
+                           operand::use_reg(float_argument_registers[next_float++], size)}));
+            } else if (!a->ty()->is_float() && next_int < std::size(argument_registers)) {
+                emit(make(op::mov, {def(v), use(argument_registers[next_int++])}));
             } else {
-                emit(make(op::mov, {def(v), mem(rbp, static_cast<i32>(16 + 8 * (i - 6)), 8)}));
+                emit(make(op::mov, {def(v), mem(rbp, static_cast<i32>(16 + 8 * next_stack++), 8)}));
             }
             values_[a] = v;
         }
@@ -194,7 +225,7 @@ private:
     }
 
     std::expected<void, std::string> select(const lil::instruction& i) {
-        if (!i.ty()->is_void() && i.op() != lil::opcode::icmp) {
+        if (!i.ty()->is_void() && i.op() != lil::opcode::icmp && i.op() != lil::opcode::fcmp) {
             if (auto r = check_type(i.ty()); !r) {
                 return r;
             }
@@ -204,6 +235,12 @@ private:
             return select_binary(i);
         case lil::opcode_category::int_compare:
             return select_compare(i);
+        case lil::opcode_category::float_binary:
+            return select_float_binary(i);
+        case lil::opcode_category::float_unary:
+            return select_fneg(i);
+        case lil::opcode_category::float_compare:
+            return select_float_compare(i);
         case lil::opcode_category::cast:
             return select_cast(i);
         case lil::opcode_category::select: {
@@ -329,6 +366,224 @@ private:
         return {};
     }
 
+    // ---- Floats ----------------------------------------------------------------------------
+    //
+    // Float values live in general-purpose virtual registers as their bit patterns, so loads,
+    // stores, copies and select need nothing special. Arithmetic moves them into xmm0 and
+    // xmm1, works there, and moves the result back.
+
+    void to_xmm(u8 n, reg v, u8 size) {
+        emit(make(op::movq, {operand::def_reg(xmm(n), size), use(v, size)}));
+    }
+
+    reg from_xmm(u8 n, u8 size) {
+        reg r = fresh();
+        emit(make(op::movq, {def(r, size), operand::use_reg(xmm(n), size)}));
+        return r;
+    }
+
+    std::expected<void, std::string> select_float_binary(const lil::instruction& i) {
+        if (i.op() == lil::opcode::frem) {
+            return fail("the O0 x86-64 backend does not support 'frem' yet");
+        }
+        auto a = value_reg(i.operand(0));
+        auto b = value_reg(i.operand(1));
+        if (!a || !b) {
+            return fail(!a ? a.error() : b.error());
+        }
+        u8 size = float_size(i.ty());
+        to_xmm(0, *a, size);
+        to_xmm(1, *b, size);
+        op o = i.op() == lil::opcode::fadd   ? op::addf
+               : i.op() == lil::opcode::fsub ? op::subf
+               : i.op() == lil::opcode::fmul ? op::mulf
+                                             : op::divf;
+        emit(make(o, {operand::use_def_reg(xmm(0), size), operand::use_reg(xmm(1), size)}));
+        values_[&i] = from_xmm(0, size);
+        return {};
+    }
+
+    /// fneg flips the sign bit, which works on the bit pattern in a general-purpose register.
+    std::expected<void, std::string> select_fneg(const lil::instruction& i) {
+        auto a = value_reg(i.operand(0));
+        if (!a) {
+            return std::unexpected(a.error());
+        }
+        reg r = copy(*a);
+        reg mask = fresh();
+        i64 sign = float_size(i.ty()) == 4 ? i64{0x80000000} : static_cast<i64>(u64{1} << 63);
+        emit(make(op::mov, {def(mask), imm(sign)}));
+        emit(make(op::xor_, {use_def(r), use(mask)}));
+        values_[&i] = r;
+        return {};
+    }
+
+    /// ucomis sets ZF, PF and CF; unordered sets all three. Each predicate is one or two
+    /// conditions, with the operands swapped where that turns "less" into "above".
+    std::expected<void, std::string> select_float_compare(const lil::instruction& i) {
+        const lil::type* t = i.operand(0)->ty();
+        if (auto r = check_type(t); !r) {
+            return r;
+        }
+        auto a = value_reg(i.operand(0));
+        auto b = value_reg(i.operand(1));
+        if (!a || !b) {
+            return fail(!a ? a.error() : b.error());
+        }
+        using fp = lil::float_predicate;
+        fp p = i.float_pred();
+        bool swap = p == fp::olt || p == fp::ole || p == fp::ugt || p == fp::uge;
+        u8 size = float_size(t);
+        to_xmm(0, swap ? *b : *a, size);
+        to_xmm(1, swap ? *a : *b, size);
+        emit(make(op::ucomif, {operand::use_reg(xmm(0), size), operand::use_reg(xmm(1), size)}));
+        reg r = fresh();
+        auto set = [&](reg target, cond c) { emit(make_cond(op::setcc, c, {def(target, 1)})); };
+        switch (p) {
+        case fp::oeq:
+        case fp::une: {
+            bool eq = p == fp::oeq;
+            set(r, eq ? cond::e : cond::ne);
+            reg parity = fresh();
+            set(parity, eq ? cond::np : cond::p);
+            emit(make(eq ? op::and_ : op::or_, {use_def(r, 1), use(parity, 1)}));
+            break;
+        }
+        case fp::one:
+            set(r, cond::ne);
+            break;
+        case fp::ueq:
+            set(r, cond::e);
+            break;
+        case fp::ogt:
+        case fp::olt:
+            set(r, cond::a);
+            break;
+        case fp::oge:
+        case fp::ole:
+            set(r, cond::ae);
+            break;
+        case fp::ult:
+        case fp::ugt:
+            set(r, cond::b);
+            break;
+        case fp::ule:
+        case fp::uge:
+            set(r, cond::be);
+            break;
+        case fp::ord:
+            set(r, cond::np);
+            break;
+        case fp::uno:
+            set(r, cond::p);
+            break;
+        }
+        values_[&i] = r;
+        return {};
+    }
+
+    /// Starts a new block and returns its index.
+    u32 new_block(const std::string& suffix) {
+        return fn_->add_block(fn_->blocks()[block_].name + "." + suffix);
+    }
+
+    std::expected<void, std::string> select_float_cast(const lil::instruction& i, reg v) {
+        const lil::type* from = i.operand(0)->ty();
+        const lil::type* to = i.ty();
+        switch (i.op()) {
+        case lil::opcode::fpext:
+        case lil::opcode::fptrunc: {
+            to_xmm(1, v, float_size(from));
+            emit(make(op::cvtf2f, {operand::def_reg(xmm(0), float_size(to)),
+                                   operand::use_reg(xmm(1), float_size(from))}));
+            values_[&i] = from_xmm(0, float_size(to));
+            return {};
+        }
+        case lil::opcode::sitofp:
+        case lil::opcode::uitofp: {
+            bool sign = i.op() == lil::opcode::sitofp;
+            u32 width = value_width(from);
+            reg x = extend(v, width, sign);
+            u8 size = float_size(to);
+            if (sign || width < 64) {
+                // Zero-extended values below 64 bits are non-negative as signed numbers.
+                emit(make(op::cvtsi2f, {operand::def_reg(xmm(0), size), use(x)}));
+                values_[&i] = from_xmm(0, size);
+                return {};
+            }
+            // u64 with the top bit set: halve it (keeping the low bit for rounding), convert,
+            // and double.
+            reg r = fresh();
+            u32 small = new_block("small");
+            u32 big = new_block("big");
+            u32 done = new_block("converted");
+            emit(make(op::test, {use(x), use(x)}));
+            emit(make_cond(op::jcc, cond::s, {operand::block_ref(big)}));
+            emit(make(op::jmp, {operand::block_ref(small)}));
+            block_ = small;
+            emit(make(op::cvtsi2f, {operand::def_reg(xmm(0), size), use(x)}));
+            emit(make(op::movq, {def(r, size), operand::use_reg(xmm(0), size)}));
+            emit(make(op::jmp, {operand::block_ref(done)}));
+            block_ = big;
+            reg half = copy(x);
+            emit(make(op::shr, {use_def(half), imm(1, 1)}));
+            reg low = copy(x);
+            emit(make(op::and_, {use_def(low), imm(1)}));
+            emit(make(op::or_, {use_def(half), use(low)}));
+            emit(make(op::cvtsi2f, {operand::def_reg(xmm(0), size), use(half)}));
+            emit(make(op::addf,
+                      {operand::use_def_reg(xmm(0), size), operand::use_reg(xmm(0), size)}));
+            emit(make(op::movq, {def(r, size), operand::use_reg(xmm(0), size)}));
+            emit(make(op::jmp, {operand::block_ref(done)}));
+            block_ = done;
+            values_[&i] = r;
+            return {};
+        }
+        case lil::opcode::fptosi:
+        case lil::opcode::fptoui: {
+            u8 size = float_size(from);
+            to_xmm(1, v, size);
+            u32 width = value_width(to);
+            if (i.op() == lil::opcode::fptosi || width < 64) {
+                // In-range results fit in a signed 64-bit conversion; others are poison.
+                reg r = fresh();
+                emit(make(op::cvttf2si, {def(r), operand::use_reg(xmm(1), size)}));
+                values_[&i] = r;
+                return {};
+            }
+            // u64 at or above 2^63: subtract 2^63 first, then set the top bit.
+            reg r = fresh();
+            reg limit_bits = fresh();
+            i64 limit = size == 4 ? i64{0x5f000000} : i64{0x43e0000000000000};
+            emit(make(op::mov, {def(limit_bits), imm(limit)}));
+            to_xmm(2, limit_bits, size);
+            u32 small = new_block("small");
+            u32 big = new_block("big");
+            u32 done = new_block("converted");
+            emit(
+                make(op::ucomif, {operand::use_reg(xmm(1), size), operand::use_reg(xmm(2), size)}));
+            emit(make_cond(op::jcc, cond::ae, {operand::block_ref(big)}));
+            emit(make(op::jmp, {operand::block_ref(small)}));
+            block_ = small;
+            emit(make(op::cvttf2si, {def(r), operand::use_reg(xmm(1), size)}));
+            emit(make(op::jmp, {operand::block_ref(done)}));
+            block_ = big;
+            emit(make(op::subf,
+                      {operand::use_def_reg(xmm(1), size), operand::use_reg(xmm(2), size)}));
+            emit(make(op::cvttf2si, {def(r), operand::use_reg(xmm(1), size)}));
+            reg top = fresh();
+            emit(make(op::mov, {def(top), imm(static_cast<i64>(u64{1} << 63))}));
+            emit(make(op::xor_, {use_def(r), use(top)}));
+            emit(make(op::jmp, {operand::block_ref(done)}));
+            block_ = done;
+            values_[&i] = r;
+            return {};
+        }
+        default:
+            return fail("unsupported float cast");
+        }
+    }
+
     static cond condition(lil::int_predicate p) {
         switch (p) {
         case lil::int_predicate::eq:
@@ -400,6 +655,16 @@ private:
         case lil::opcode::sext:
             values_[&i] = copy(extend(*v, value_width(from), true));
             return {};
+        case lil::opcode::fpext:
+        case lil::opcode::fptrunc:
+        case lil::opcode::sitofp:
+        case lil::opcode::uitofp:
+        case lil::opcode::fptosi:
+        case lil::opcode::fptoui:
+            if (auto r = check_type(i.ty()); !r) {
+                return r;
+            }
+            return select_float_cast(i, *v);
         default:
             return fail("the O0 x86-64 backend does not support '" +
                         std::string(lil::opcode_name(i.op())) + "' yet");
@@ -502,26 +767,42 @@ private:
         mir::instr call = target
                               ? make(op::call, {use(*target)})
                               : make(op::call, {operand::symbol_ref(out_.symbol(callee->name()))});
+        usize next_int = 0;
+        usize next_float = 0;
+        usize next_stack = 0;
         for (usize a = 0; a < args.size(); ++a) {
-            if (a < std::size(argument_registers)) {
-                emit(make(op::mov, {def(argument_registers[a]), use(args[a])}));
-                call.implicit_uses.push_back(argument_registers[a]);
+            const lil::type* t = i.call_arg(a)->ty();
+            if (is_sse_float(t) && next_float < std::size(float_argument_registers)) {
+                reg x = float_argument_registers[next_float++];
+                u8 size = float_size(t);
+                emit(make(op::movq, {operand::def_reg(x, size), use(args[a], size)}));
+                call.implicit_uses.push_back(x);
+            } else if (!t->is_float() && next_int < std::size(argument_registers)) {
+                reg r = argument_registers[next_int++];
+                emit(make(op::mov, {def(r), use(args[a])}));
+                call.implicit_uses.push_back(r);
             } else {
-                emit(make(op::mov, {mem(rsp, static_cast<i32>(8 * (a - 6)), 8), use(args[a])}));
+                emit(
+                    make(op::mov, {mem(rsp, static_cast<i32>(8 * next_stack++), 8), use(args[a])}));
             }
         }
-        if (args.size() > std::size(argument_registers)) {
-            fn_->reserve_outgoing_args(8 * (args.size() - std::size(argument_registers)));
-        }
-        // al holds the number of vector registers used by a variadic call; none are used yet.
-        emit(make(op::mov, {def(rax, 4), imm(0, 4)}));
+        fn_->reserve_outgoing_args(8 * next_stack);
+        // al holds the number of vector registers a variadic callee may have to save.
+        emit(make(op::mov, {def(rax, 4), imm(static_cast<i64>(next_float), 4)}));
         call.implicit_uses.push_back(rax);
         call.implicit_defs = {rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11};
+        for (u8 n = 0; n < 16; ++n) {
+            call.implicit_defs.push_back(xmm(n));
+        }
         emit(std::move(call));
         if (!i.ty()->is_void()) {
-            reg r = fresh();
-            emit(make(op::mov, {def(r), use(rax)}));
-            values_[&i] = r;
+            if (is_sse_float(i.ty())) {
+                values_[&i] = from_xmm(0, float_size(i.ty()));
+            } else {
+                reg r = fresh();
+                emit(make(op::mov, {def(r), use(rax)}));
+                values_[&i] = r;
+            }
         }
         return {};
     }
@@ -570,8 +851,14 @@ private:
                 if (!v) {
                     return std::unexpected(v.error());
                 }
-                emit(make(op::mov, {def(rax), use(*v)}));
-                ret.implicit_uses.push_back(rax);
+                const lil::type* t = i.operand(0)->ty();
+                if (is_sse_float(t)) {
+                    to_xmm(0, *v, float_size(t));
+                    ret.implicit_uses.push_back(xmm(0));
+                } else {
+                    emit(make(op::mov, {def(rax), use(*v)}));
+                    ret.implicit_uses.push_back(rax);
+                }
             }
             emit(std::move(ret));
             return {};

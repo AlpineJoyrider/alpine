@@ -161,3 +161,35 @@ ALPINE_TEST(x86_encoder, rejects_bad_operands) {
     CHECK(!encode(make(op::lea, {def64(rax), reg64(rbx)})).has_value());
     CHECK(!encode(make(op::shl, {operand::use_def_reg(rax, 8), reg8(rdx)})).has_value());
 }
+
+ALPINE_TEST(x86_encoder, sse) {
+    auto x = [](u8 n, u8 size = 8) { return operand::use_reg(xmm(n), size); };
+    auto dx = [](u8 n, u8 size = 8) { return operand::def_reg(xmm(n), size); };
+    CHECK_EQ(bytes_of(make(op::movq, {dx(0), reg64(r10)})), expect({0x66, 0x49, 0x0f, 0x6e, 0xc2}));
+    CHECK_EQ(bytes_of(make(op::movq, {dx(1, 4), reg32(r11)})),
+             expect({0x66, 0x41, 0x0f, 0x6e, 0xcb}));
+    CHECK_EQ(bytes_of(make(op::movq, {def64(r10), x(0)})), expect({0x66, 0x49, 0x0f, 0x7e, 0xc2}));
+    CHECK_EQ(bytes_of(make(op::movq, {def32(r11), x(9, 4)})),
+             expect({0x66, 0x45, 0x0f, 0x7e, 0xcb}));
+    // movq xmm8, [rbp - 8] through the 66 REX.W 0F 6E form (GNU as picks F3 0F 7E).
+    CHECK_EQ(bytes_of(make(op::movq, {dx(8), mem(rbp, -8, 8)})),
+             expect({0x66, 0x4c, 0x0f, 0x6e, 0x45, 0xf8}));
+    CHECK_EQ(bytes_of(make(op::movq, {dx(2), x(3)})), expect({0xf3, 0x0f, 0x7e, 0xd3}));
+    CHECK_EQ(bytes_of(make(op::addf, {dx(0), x(1)})), expect({0xf2, 0x0f, 0x58, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::addf, {dx(8, 4), x(1, 4)})), expect({0xf3, 0x44, 0x0f, 0x58, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::subf, {dx(0), x(9)})), expect({0xf2, 0x41, 0x0f, 0x5c, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::mulf, {dx(1, 4), x(2, 4)})), expect({0xf3, 0x0f, 0x59, 0xca}));
+    CHECK_EQ(bytes_of(make(op::divf, {dx(0), x(1)})), expect({0xf2, 0x0f, 0x5e, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::ucomif, {x(0), x(1)})), expect({0x66, 0x0f, 0x2e, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::ucomif, {x(1, 4), x(0, 4)})), expect({0x0f, 0x2e, 0xc8}));
+    CHECK_EQ(bytes_of(make(op::cvtsi2f, {dx(0), reg64(r10)})),
+             expect({0xf2, 0x49, 0x0f, 0x2a, 0xc2}));
+    CHECK_EQ(bytes_of(make(op::cvtsi2f, {dx(1, 4), reg32(r11)})),
+             expect({0xf3, 0x41, 0x0f, 0x2a, 0xcb}));
+    CHECK_EQ(bytes_of(make(op::cvttf2si, {def64(r10), x(0)})),
+             expect({0xf2, 0x4c, 0x0f, 0x2c, 0xd0}));
+    CHECK_EQ(bytes_of(make(op::cvttf2si, {def32(r11), x(1, 4)})),
+             expect({0xf3, 0x44, 0x0f, 0x2c, 0xd9}));
+    CHECK_EQ(bytes_of(make(op::cvtf2f, {dx(0), x(1, 4)})), expect({0xf3, 0x0f, 0x5a, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::cvtf2f, {dx(1, 4), x(0)})), expect({0xf2, 0x0f, 0x5a, 0xc8}));
+}

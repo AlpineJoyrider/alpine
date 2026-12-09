@@ -1,12 +1,13 @@
 #include "alpine/x86/x86.hpp"
 
 #include <array>
+#include <optional>
 
 namespace alpine::x86 {
 
 namespace {
 
-constexpr std::array<std::string_view, 31> op_names{
+constexpr std::array<std::string_view, 40> op_names{
 #define ALPINE_X(name) #name,
     ALPINE_X86_OPS(ALPINE_X)
 #undef ALPINE_X
@@ -55,6 +56,9 @@ std::string register_name(mir::reg r, u8 size) {
     if (mir::is_virtual(r)) {
         return "%v" + std::to_string(r - mir::first_virtual) + ":" + std::to_string(size * 8);
     }
+    if (is_xmm(r)) {
+        return "xmm" + std::to_string(hw(r));
+    }
     u8 n = hw(r);
     if (n < 8) {
         switch (size) {
@@ -89,6 +93,52 @@ mir::instr make_cond(op o, cond c, std::initializer_list<mir::operand> operands)
     return mir::instr{static_cast<u16>(o), static_cast<u8>(c), operands, {}, {}};
 }
 
+namespace {
+
+/// The real mnemonic of an SSE instruction, which depends on its operand sizes.
+std::optional<std::string> sse_mnemonic(const mir::instr& i) {
+    auto o = static_cast<op>(i.op);
+    auto xmm_size = [&]() -> u8 {
+        for (const mir::operand& operand : i.ops) {
+            if (operand.kind == mir::operand_kind::reg_ref && is_xmm(operand.r)) {
+                return operand.size;
+            }
+        }
+        return 8;
+    };
+    std::string p = xmm_size() == 4 ? "ss" : "sd";
+    switch (o) {
+    case op::movq: {
+        for (const mir::operand& operand : i.ops) {
+            if (!(operand.kind == mir::operand_kind::reg_ref && is_xmm(operand.r))) {
+                return operand.size == 4 ? "movd" : "movq";
+            }
+        }
+        return "movq";
+    }
+    case op::addf:
+        return "add" + p;
+    case op::subf:
+        return "sub" + p;
+    case op::mulf:
+        return "mul" + p;
+    case op::divf:
+        return "div" + p;
+    case op::ucomif:
+        return "ucomi" + p;
+    case op::cvtsi2f:
+        return "cvtsi2" + p;
+    case op::cvttf2si:
+        return "cvtt" + p + "2si";
+    case op::cvtf2f:
+        return i.ops.size() == 2 && i.ops[1].size == 4 ? "cvtss2sd" : "cvtsd2ss";
+    default:
+        return std::nullopt;
+    }
+}
+
+} // namespace
+
 std::string print(const mir::module& m, const mir::function& f) {
     std::string out = "func " + f.name() + (f.is_global() ? " global" : "") + "\n";
     for (usize b = 0; b < f.blocks().size(); ++b) {
@@ -100,6 +150,7 @@ std::string print(const mir::module& m, const mir::function& f) {
                 text = text.substr(0, text.size() - 2) +
                        std::string(cond_name(static_cast<cond>(i.cond)));
             }
+            text = sse_mnemonic(i).value_or(text);
             out += "    " + text;
             for (usize n = 0; n < i.ops.size(); ++n) {
                 out += n == 0 ? std::string(std::max<usize>(1, 8 - text.size()), ' ') : ", ";

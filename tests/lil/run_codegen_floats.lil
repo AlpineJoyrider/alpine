@@ -1,0 +1,152 @@
+; RUN: run @main
+; Floats in the native backend: arithmetic, every fcmp predicate, conversions, and the
+; SysV convention with mixed and spilled float arguments.
+
+extern func @print_i64(i64)
+
+; Ten floats and three integers: xmm0-7 and rdi, rsi, rdx in registers, the rest on the stack.
+func @mix(f64 %a, i64 %i, f64 %b, f32 %c, f64 %d, i64 %j, f64 %e, f64 %f, f64 %g, f64 %h, f64 %k, i64 %l, f32 %m) -> f64 {
+entry:
+    %c64 = fpext f32 %c to f64
+    %m64 = fpext f32 %m to f64
+    %i64 = sitofp i64 %i to f64
+    %j64 = sitofp i64 %j to f64
+    %l64 = sitofp i64 %l to f64
+    %s1 = fadd f64 %a, %b
+    %s2 = fadd f64 %s1, %c64
+    %s3 = fadd f64 %s2, %d
+    %s4 = fadd f64 %s3, %e
+    %s5 = fadd f64 %s4, %f
+    %s6 = fadd f64 %s5, %g
+    %s7 = fadd f64 %s6, %h
+    %s8 = fmul f64 %k, 100.0
+    %s9 = fadd f64 %s7, %s8
+    %s10 = fmul f64 %m64, 1000.0
+    %s11 = fadd f64 %s9, %s10
+    %w = fmul f64 %i64, 10000.0
+    %x = fmul f64 %j64, 100000.0
+    %y = fmul f64 %l64, 1000000.0
+    %t1 = fadd f64 %s11, %w
+    %t2 = fadd f64 %t1, %x
+    %t3 = fadd f64 %t2, %y
+    ret %t3
+}
+
+func @half(f32 %x) -> f32 {
+entry:
+    %r = fdiv f32 %x, 2.0
+    ret %r
+}
+
+; Prints the 14 predicates for (a, b) as one number, one digit per predicate.
+func @predicates(f64 %a, f64 %b) -> i64 {
+entry:
+    %p0 = fcmp.oeq f64 %a, %b
+    %p1 = fcmp.one f64 %a, %b
+    %p2 = fcmp.olt f64 %a, %b
+    %p3 = fcmp.ole f64 %a, %b
+    %p4 = fcmp.ogt f64 %a, %b
+    %p5 = fcmp.oge f64 %a, %b
+    %p6 = fcmp.ord f64 %a, %b
+    %p7 = fcmp.ueq f64 %a, %b
+    %p8 = fcmp.une f64 %a, %b
+    %p9 = fcmp.ult f64 %a, %b
+    %p10 = fcmp.ule f64 %a, %b
+    %p11 = fcmp.ugt f64 %a, %b
+    %p12 = fcmp.uge f64 %a, %b
+    %p13 = fcmp.uno f64 %a, %b
+    jmp pack(0, %p0, %p1, %p2, %p3, %p4, %p5, %p6, %p7, %p8, %p9, %p10, %p11, %p12, %p13)
+pack(i64 %acc, i1 %q0, i1 %q1, i1 %q2, i1 %q3, i1 %q4, i1 %q5, i1 %q6, i1 %q7, i1 %q8, i1 %q9, i1 %q10, i1 %q11, i1 %q12, i1 %q13):
+    %d0 = zext i1 %q0 to i64
+    %d1 = zext i1 %q1 to i64
+    %d2 = zext i1 %q2 to i64
+    %d3 = zext i1 %q3 to i64
+    %d4 = zext i1 %q4 to i64
+    %d5 = zext i1 %q5 to i64
+    %d6 = zext i1 %q6 to i64
+    %d7 = zext i1 %q7 to i64
+    %d8 = zext i1 %q8 to i64
+    %d9 = zext i1 %q9 to i64
+    %d10 = zext i1 %q10 to i64
+    %d11 = zext i1 %q11 to i64
+    %d12 = zext i1 %q12 to i64
+    %d13 = zext i1 %q13 to i64
+    %a1 = mul i64 %d0, 10000000000000
+    %a2 = mul i64 %d1, 1000000000000
+    %a3 = mul i64 %d2, 100000000000
+    %a4 = mul i64 %d3, 10000000000
+    %a5 = mul i64 %d4, 1000000000
+    %a6 = mul i64 %d5, 100000000
+    %a7 = mul i64 %d6, 10000000
+    %a8 = mul i64 %d7, 1000000
+    %a9 = mul i64 %d8, 100000
+    %a10 = mul i64 %d9, 10000
+    %a11 = mul i64 %d10, 1000
+    %a12 = mul i64 %d11, 100
+    %a13 = mul i64 %d12, 10
+    %r1 = add i64 %a1, %a2
+    %r2 = add i64 %r1, %a3
+    %r3 = add i64 %r2, %a4
+    %r4 = add i64 %r3, %a5
+    %r5 = add i64 %r4, %a6
+    %r6 = add i64 %r5, %a7
+    %r7 = add i64 %r6, %a8
+    %r8 = add i64 %r7, %a9
+    %r9 = add i64 %r8, %a10
+    %r10 = add i64 %r9, %a11
+    %r11 = add i64 %r10, %a12
+    %r12 = add i64 %r11, %a13
+    %r13 = add i64 %r12, %d13
+    ret %r13
+}
+
+func @main() -> i32 {
+entry:
+    %m = call f64 @mix(f64 1.0, i64 2, f64 0.5, f32 0.25, f64 0.125, i64 3, f64 1.0, f64 1.0, f64 1.0, f64 1.0, f64 7.0, i64 4, f32 0.5)
+    %m100 = fmul f64 %m, 1000.0
+    %mi = fptosi f64 %m100 to i64
+    call void @print_i64(i64 %mi)
+    %h = call f32 @half(f32 5.0)
+    %hb = bitcast f32 %h to i32
+    %hi = zext i32 %hb to i64
+    call void @print_i64(i64 %hi)
+    %lt = call i64 @predicates(f64 1.0, f64 2.0)
+    call void @print_i64(i64 %lt)
+    %eq = call i64 @predicates(f64 2.0, f64 2.0)
+    call void @print_i64(i64 %eq)
+    %gt = call i64 @predicates(f64 3.0, f64 2.0)
+    call void @print_i64(i64 %gt)
+    %nan = fdiv f64 0.0, 0.0
+    %un = call i64 @predicates(f64 %nan, f64 2.0)
+    call void @print_i64(i64 %un)
+    ; u64 conversions above 2^63.
+    %big = uitofp i64 -2048 to f64
+    %back = fptoui f64 %big to i64
+    %diff = sub i64 0, %back
+    call void @print_i64(i64 %diff)
+    %small = uitofp i64 12345 to f32
+    %again = fptoui f32 %small to i64
+    call void @print_i64(i64 %again)
+    %neg = fneg f64 -2.5
+    %negi = fptosi f64 %neg to i32
+    %negw = sext i32 %negi to i64
+    call void @print_i64(i64 %negw)
+    %tr = fptrunc f64 1.1 to f32
+    %ext = fpext f32 %tr to f64
+    %same = fcmp.oeq f64 %ext, 1.1
+    %samei = zext i1 %same to i64
+    call void @print_i64(i64 %samei)
+    ret 0
+}
+
+; CHECK: print: 4321205875
+; CHECK-NEXT: print: 1075838976
+; CHECK-NEXT: print: 1110010111000
+; CHECK-NEXT: print: 10010111001010
+; CHECK-NEXT: print: 1001110100110
+; CHECK-NEXT: print: 1111111
+; CHECK-NEXT: print: 2048
+; CHECK-NEXT: print: 12345
+; CHECK-NEXT: print: 2
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: result: 0

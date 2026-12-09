@@ -34,7 +34,15 @@ enum class gpr : u8 {
     return static_cast<gpr>(r - 1);
 }
 [[nodiscard]] constexpr u8 hw(mir::reg r) {
-    return static_cast<u8>(r - 1);
+    return static_cast<u8>((r - 1) & 15);
+}
+
+/// The sixteen SSE registers xmm0 to xmm15 follow the general-purpose registers.
+[[nodiscard]] constexpr mir::reg xmm(u8 n) {
+    return static_cast<mir::reg>(17 + n);
+}
+[[nodiscard]] constexpr bool is_xmm(mir::reg r) {
+    return r >= 17 && r < 33;
 }
 
 inline constexpr mir::reg rax = reg_of(gpr::rax);
@@ -60,12 +68,23 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
 #define ALPINE_X86_OPS(X)                                                                          \
     X(mov)                                                                                         \
     X(movzx)                                                                                       \
-    X(movsx) X(lea) X(add) X(sub) X(and_) X(or_) X(xor_) X(cmp) X(test) X(imul) X(neg) X(not_)     \
-        X(shl) X(shr) X(sar) X(cqo) X(div) X(idiv) X(setcc) X(cmovcc) X(jmp) X(jcc) X(call) X(ret) \
-            X(push) X(pop) X(syscall) X(ud2) X(nop)
+    X(movsx)                                                                                       \
+    X(lea) X(add) X(sub) X(and_) X(or_) X(xor_) X(cmp) X(test) X(imul) X(neg) X(not_) X(shl)       \
+        X(shr) X(sar) X(cqo) X(div) X(idiv) X(setcc) X(cmovcc) X(jmp) X(jcc) X(call) X(ret)        \
+            X(push) X(pop) X(syscall) X(ud2) X(nop) X(movq) X(addf) X(subf) X(mulf) X(divf)        \
+                X(ucomif) X(cvtsi2f) X(cvttf2si) X(cvtf2f)
 
 /// x86-64 instructions. The operand kinds and sizes select the encoding, the way an
 /// assembler picks between forms such as "add r/m, r" and "add r/m, imm8".
+///
+/// The SSE instructions take their precision from the size of their xmm operand: 4 bytes
+/// for single (ss) and 8 for double (sd) precision.
+///   movq      xmm <- r/m or r/m <- xmm; a 4-byte integer operand makes it movd
+///   addf subf mulf divf   xmm, xmm/m
+///   ucomif    xmm, xmm/m          compare, setting ZF, PF and CF
+///   cvtsi2f   xmm, r/m            integer (4 or 8 bytes) to float
+///   cvttf2si  r, xmm/m            float to integer, truncating
+///   cvtf2f    xmm, xmm/m          to the other precision; the source size says which
 enum class op : u16 {
 #define ALPINE_X(name) name,
     ALPINE_X86_OPS(ALPINE_X)
@@ -78,6 +97,10 @@ enum class op : u16 {
 
 /// SysV AMD64 integer argument registers.
 inline constexpr mir::reg argument_registers[] = {rdi, rsi, rdx, rcx, r8, r9};
+
+/// SysV AMD64 float argument registers.
+inline constexpr mir::reg float_argument_registers[] = {xmm(0), xmm(1), xmm(2), xmm(3),
+                                                        xmm(4), xmm(5), xmm(6), xmm(7)};
 
 /// Makes an instruction with the given operands.
 [[nodiscard]] mir::instr make(op o, std::initializer_list<mir::operand> operands);
