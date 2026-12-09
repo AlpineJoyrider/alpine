@@ -311,6 +311,8 @@ public:
     void insert_before(instruction* position, instruction* inst);
     /// Moves every instruction of other to the end of this block, keeping their operands.
     void splice_from(basic_block& other);
+    /// Moves first and every instruction after it to the end of dest.
+    void move_tail_to(instruction* first, basic_block& dest);
 
     [[nodiscard]] source_location location() const { return location_; }
     void set_location(source_location l) { location_ = l; }
@@ -393,6 +395,8 @@ public:
     [[nodiscard]] function* find_function(std::string_view name) const;
 
     [[nodiscard]] const std::vector<function*>& functions() const { return functions_; }
+    /// Deletes a function that nothing uses any more, body included.
+    void erase_function(function* f);
     [[nodiscard]] const std::vector<global_variable*>& globals() const { return globals_; }
 
     /// Creates a detached instruction with room for the given operands and targets.

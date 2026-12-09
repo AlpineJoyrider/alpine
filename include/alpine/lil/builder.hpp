@@ -2,6 +2,7 @@
 
 #include "alpine/lil/ir.hpp"
 
+#include <functional>
 #include <initializer_list>
 #include <span>
 
@@ -84,6 +85,11 @@ public:
     instruction* br(value* condition, jump_to if_true, jump_to if_false);
     instruction* switch_(value* v, jump_to default_target, std::span<const switch_case> cases);
     instruction* unreachable();
+
+    /// Copies i (opcode, type, flags, predicate, auxiliary type, alignment and location) with
+    /// its operands mapped by map_value and its branch targets by map_block.
+    instruction* clone(const instruction& i, const std::function<value*(value*)>& map_value,
+                       const std::function<basic_block*(basic_block*)>& map_block);
     instruction* trap();
 
 private:

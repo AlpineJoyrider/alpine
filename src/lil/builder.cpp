@@ -191,4 +191,25 @@ instruction* builder::trap() {
     return terminator(opcode::trap, nullptr, {}, {});
 }
 
+instruction* builder::clone(const instruction& i, const std::function<value*(value*)>& map_value,
+                            const std::function<basic_block*(basic_block*)>& map_block) {
+    instruction* copy =
+        module_.create_instruction(i.op(), i.ty(), i.operand_count(), i.target_count());
+    copy->flags_ = i.flags_;
+    copy->predicate_ = i.predicate_;
+    copy->aux_type_ = i.aux_type_;
+    copy->align_ = i.align_;
+    for (usize n = 0; n < i.operand_count(); ++n) {
+        value* v = i.operand(n);
+        copy->set_operand(n, v == nullptr ? nullptr : map_value(v));
+    }
+    for (usize t = 0; t < i.target_count(); ++t) {
+        copy->targets_[t] = i.targets_[t];
+        copy->targets_[t].block = map_block(i.targets_[t].block);
+    }
+    insert(copy, i.name());
+    copy->set_location(i.location());
+    return copy;
+}
+
 } // namespace alpine::lil

@@ -294,14 +294,6 @@ run_result run_once(const std::string& path, const std::string& text,
     if (m == nullptr) {
         return {false, diags.render()};
     }
-    auto passes = opt::parse_pipeline(pipeline);
-    if (!passes) {
-        return {false, passes.error()};
-    }
-    passes->set_verify_each(true);
-    if (auto r = passes->run(*m); !r) {
-        return {false, r.error()};
-    }
     if (words.size() < 2) {
         return {false, "RUN: run needs a function, like '@main'"};
     }
@@ -309,6 +301,16 @@ run_result run_once(const std::string& path, const std::string& text,
     lil::function* f = m->find_function(name);
     if (f == nullptr) {
         return {false, "no function " + words[1]};
+    }
+    // The function the test calls is an entry point: the optimizer must keep it.
+    f->set_linkage(lil::linkage::external);
+    auto passes = opt::parse_pipeline(pipeline);
+    if (!passes) {
+        return {false, passes.error()};
+    }
+    passes->set_verify_each(true);
+    if (auto r = passes->run(*m); !r) {
+        return {false, r.error()};
     }
     std::vector<lil::rt_value> args;
     std::vector<apint> raw_args;

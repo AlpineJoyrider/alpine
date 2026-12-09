@@ -84,9 +84,12 @@ public:
 ALPINE_TEST(opt, parse_pipeline) {
     auto o1 = opt::parse_pipeline("O1");
     REQUIRE(o1.has_value());
-    CHECK((o1->pass_names() == std::vector<std::string_view>{"simplify-cfg", "mem2reg", "sccp",
-                                                             "simplify-cfg", "instcombine", "cse",
-                                                             "dce", "simplify-cfg"}));
+    std::vector<std::string_view> simplify{"simplify-cfg", "mem2reg", "sccp", "simplify-cfg",
+                                           "instcombine",  "cse",     "dce",  "simplify-cfg"};
+    std::vector<std::string_view> expected = simplify;
+    expected.push_back("inline");
+    expected.insert(expected.end(), simplify.begin(), simplify.end());
+    CHECK(o1->pass_names() == expected);
 
     auto o0 = opt::parse_pipeline("O0");
     REQUIRE(o0.has_value());
@@ -100,9 +103,9 @@ ALPINE_TEST(opt, parse_pipeline) {
     REQUIRE(!bad.has_value());
     CHECK(bad.error() == "unknown pass 'mystery'");
 
-    CHECK((opt::registered_passes() == std::vector<std::string_view>{"cse", "dce", "instcombine",
-                                                                     "mem2reg", "sccp",
-                                                                     "simplify-cfg"}));
+    CHECK((opt::registered_passes() == std::vector<std::string_view>{"cse", "dce", "inline",
+                                                                     "instcombine", "mem2reg",
+                                                                     "sccp", "simplify-cfg"}));
     CHECK(opt::default_pipeline(opt::level::o2).pass_names() == o1->pass_names());
 }
 

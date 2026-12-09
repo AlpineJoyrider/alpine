@@ -33,10 +33,16 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | Level | Passes |
 | --- | --- |
 | `O0` | none |
-| `O1` | `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`, `simplify-cfg` |
-| `O2`, `O3`, `Os`, `Oz` | the O1 pipeline, until their own passes land |
+| `O1` | simplification, `inline`, simplification |
+| `O2`, `O3` | the O1 pipeline, until their own passes land |
+| `Os`, `Oz` | the O1 pipeline, inlining only callees of up to 10 instructions |
 
-A small inliner joins the O1 pipeline next, then the backend's O1 strategy.
+Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
+`simplify-cfg`. It runs before inlining, so callees are measured after they are simplified, and
+again after, so inlined code is simplified in its new context.
+
+The backend's O1 strategy (linear-scan register allocation and better instruction selection)
+comes next.
 
 ## The pass manager
 
@@ -129,6 +135,23 @@ commutative operations). An operation that a dominating identical one already co
 its result. Divisions qualify, since the dominating one already ran without trapping. Loads,
 calls and `freeze` never do.
 
+### `inline`: a small inliner
+
+A module pass. A call is inlined when the callee is a definition in the module, the call
+site's signature matches it exactly, it returns `void` or a first-class value, it is not the
+calling function itself, and it has at most 30 instructions (10 at `Os` and `Oz`).
+
+- Functions are visited callees first (a post-order of the call graph), so a callee's own small
+  calls are already inlined when it is measured. Call sites that inlining creates are not
+  inlined again in the same run, so recursion is inlined at most one level and the pass ends.
+- The calling block is split at the call. The callee's blocks are copied in (named
+  `callee.block`), each `ret v` becomes `jmp callee.ret(v)`, and the continuation block's
+  parameter replaces the call's result.
+- Allocas in the callee's entry block move to the caller's entry block, so they are allocated
+  once, even when the call is in a loop, and `mem2reg` can promote them.
+- Internal functions left with no uses (calls, address uses, or global initializers) are
+  deleted. Exported functions are kept for other modules.
+
 ### `simplify-cfg`: CFG simplification
 
 Repeats these until nothing changes:
@@ -149,7 +172,8 @@ Repeats these until nothing changes:
 - Every `RUN: run` test runs twice: unoptimized, then after `-O1`. Each run is interpreted and,
   on x86-64 Linux, also compiled and run natively; all four outputs must match. A test whose
   unoptimized run fails (a trap or undefined behavior) is not compared after `-O1`, since the
-  optimizer may assume undefined behavior does not happen.
+  optimizer may assume undefined behavior does not happen. The function a test calls is made
+  external first, as an entry point, so the inliner keeps it.
 - Unit tests in `tests/unit/opt_test.cpp` cover pipeline parsing, analysis caching and
   invalidation, and verify-each.
 - `tests/unit/opt_exhaustive_test.cpp` uses the interpreter as the reference:

@@ -60,14 +60,37 @@ private:
     std::unique_ptr<function_pass> pass_;
 };
 
-using factory = std::function<std::unique_ptr<function_pass>()>;
+/// Adds a pass, by name, to a pass manager.
+using factory = std::function<void(pass_manager&)>;
+
+template <auto create>
+factory function_pass_factory() {
+    return [](pass_manager& pm) { pm.add(create()); };
+}
 
 const std::map<std::string_view, factory>& registry() {
     static const std::map<std::string_view, factory> passes{
-        {"cse", create_cse},         {"dce", create_dce},   {"instcombine", create_instcombine},
-        {"mem2reg", create_mem2reg}, {"sccp", create_sccp}, {"simplify-cfg", create_simplify_cfg},
+        {"cse", function_pass_factory<create_cse>()},
+        {"dce", function_pass_factory<create_dce>()},
+        {"inline", [](pass_manager& pm) { pm.add(create_inliner()); }},
+        {"instcombine", function_pass_factory<create_instcombine>()},
+        {"mem2reg", function_pass_factory<create_mem2reg>()},
+        {"sccp", function_pass_factory<create_sccp>()},
+        {"simplify-cfg", function_pass_factory<create_simplify_cfg>()},
     };
     return passes;
+}
+
+/// The function simplification pipeline that runs before and after inlining.
+void add_simplification(pass_manager& pm) {
+    pm.add(create_simplify_cfg());
+    pm.add(create_mem2reg());
+    pm.add(create_sccp());
+    pm.add(create_simplify_cfg());
+    pm.add(create_instcombine());
+    pm.add(create_cse());
+    pm.add(create_dce());
+    pm.add(create_simplify_cfg());
 }
 
 std::optional<level> parse_level(std::string_view name) {
@@ -87,14 +110,12 @@ void add_level(pass_manager& pm, level l) {
     if (l == level::o0) {
         return;
     }
-    pm.add(create_simplify_cfg());
-    pm.add(create_mem2reg());
-    pm.add(create_sccp());
-    pm.add(create_simplify_cfg());
-    pm.add(create_instcombine());
-    pm.add(create_cse());
-    pm.add(create_dce());
-    pm.add(create_simplify_cfg());
+    // Callees are simplified before they are measured for inlining, and the inlined code is
+    // simplified in its new context.
+    add_simplification(pm);
+    bool small = l == level::os || l == level::oz;
+    pm.add(create_inliner(small ? inline_threshold_small : inline_threshold));
+    add_simplification(pm);
 }
 
 } // namespace
@@ -160,7 +181,7 @@ std::expected<pass_manager, std::string> parse_pipeline(std::string_view text) {
             }
             return std::unexpected("unknown pass '" + std::string(name) + "'");
         }
-        pm.add(it->second());
+        it->second(pm);
     }
     return pm;
 }

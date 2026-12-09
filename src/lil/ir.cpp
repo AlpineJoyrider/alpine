@@ -93,6 +93,23 @@ void basic_block::splice_from(basic_block& other) {
     }
 }
 
+void basic_block::move_tail_to(instruction* first, basic_block& dest) {
+    ALPINE_ASSERT(first->parent_ == this);
+    std::vector<instruction*> moving;
+    bool found = false;
+    for (instruction& inst : instructions_) {
+        found = found || &inst == first;
+        if (found) {
+            moving.push_back(&inst);
+        }
+    }
+    for (instruction* inst : moving) {
+        instructions_.remove(inst);
+        inst->parent_ = &dest;
+        dest.instructions_.push_back(inst);
+    }
+}
+
 void basic_block::insert_before(instruction* position, instruction* inst) {
     ALPINE_ASSERT(inst->parent_ == nullptr);
     inst->parent_ = this;
@@ -179,6 +196,19 @@ function* module::create_function(std::string_view name, const type* signature, 
     symbols_.emplace(f->name(), f);
     functions_.push_back(f);
     return f;
+}
+
+void module::erase_function(function* f) {
+    ALPINE_ASSERT(!f->has_uses());
+    for (basic_block& block : f->blocks()) {
+        for (instruction& inst : block.instructions()) {
+            for (usize i = 0; i < inst.operand_count(); ++i) {
+                inst.set_operand(i, nullptr);
+            }
+        }
+    }
+    symbols_.erase(f->name());
+    std::erase(functions_, f);
 }
 
 global_variable* module::create_global(std::string_view name, const type* value_type,
