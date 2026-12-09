@@ -87,7 +87,7 @@ bool is_reg(const operand& o, u8 size) {
     return o.kind == operand_kind::reg_ref && o.size == size && !is_xmm(o.r);
 }
 
-void peephole(mir::block& b) {
+void peephole(mir::block& b, const compile_options& options) {
     auto& code = b.instrs;
     for (usize k = 0; k < code.size(); ++k) {
         mir::instr& i = code[k];
@@ -125,6 +125,22 @@ void peephole(mir::block& b) {
             i.ops[1].kind == operand_kind::imm && i.ops[1].imm == 0 && flags_dead_after(code, k)) {
             reg r = i.ops[0].r;
             i = make(op::xor_, {operand::def_reg(r, 4), operand::use_reg(r, 4)});
+            continue;
+        }
+        // At Oz: mov r, k  ->  push k; pop r, for k in a signed byte: 3 bytes (4 for r8 to
+        // r15) instead of 5 to 7. Nothing lives below rsp, and the pair leaves it unchanged.
+        // A 32-bit mov zero-extends, so only non-negative constants qualify for it.
+        if (options.min_size && o == op::mov && i.ops.size() == 2 &&
+            i.ops[0].kind == operand_kind::reg_ref && mir::is_physical(i.ops[0].r) &&
+            !is_xmm(i.ops[0].r) && i.ops[0].r != rsp && i.ops[1].kind == operand_kind::imm &&
+            i.ops[1].imm >= (i.ops[0].size == 8 ? -128 : 0) && i.ops[1].imm <= 127 &&
+            (i.ops[0].size == 8 || i.ops[0].size == 4) && i.implicit_defs.empty()) {
+            reg r = i.ops[0].r;
+            i64 k_value = i.ops[1].imm;
+            i = make(op::push, {operand::immediate(k_value, 1)});
+            code.insert(code.begin() + static_cast<std::ptrdiff_t>(k + 1),
+                        make(op::pop, {operand::def_reg(r, 8)}));
+            ++k;
         }
     }
 }
@@ -265,9 +281,9 @@ void place_blocks(mir::function& f) {
 
 } // namespace
 
-void optimize_machine_code(mir::function& f) {
+void optimize_machine_code(mir::function& f, const compile_options& options) {
     for (mir::block& b : f.blocks()) {
-        peephole(b);
+        peephole(b, options);
     }
     place_blocks(f);
 }

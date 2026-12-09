@@ -384,6 +384,15 @@ private:
             if (auto r = expect_ops(i, 1); !r) {
                 return r;
             }
+            if (o == op::jmp && i.ops[0].kind == operand_kind::symbol) {
+                // A tail jump to another function.
+                byte(0xe9);
+                relocs.push_back(
+                    {code.size(), static_cast<u32>(i.ops[0].imm), obj::reloc_kind::plt32, 0});
+                pending_pc_ = relocs.size() - 1;
+                imm(0, 4);
+                return {};
+            }
             if (i.ops[0].kind != operand_kind::block) {
                 return fail("branches need a block operand");
             }
@@ -421,6 +430,20 @@ private:
                 return r;
             }
             const operand& a = i.ops[0];
+            if (o == op::push && a.kind == operand_kind::imm) {
+                // push imm8 or imm32, sign-extended to 64 bits.
+                if (fits_i8(a.imm)) {
+                    byte(0x6a);
+                    imm(a.imm, 1);
+                    return {};
+                }
+                if (fits_i32(a.imm)) {
+                    byte(0x68);
+                    imm(a.imm, 4);
+                    return {};
+                }
+                return fail("push takes at most a 32-bit immediate");
+            }
             if (a.kind != operand_kind::reg_ref) {
                 return fail("push and pop need a register");
             }
@@ -608,27 +631,104 @@ private:
 } // namespace
 
 std::expected<encoded_function, std::string> encode(const mir::function& f) {
+    // Every instruction but the branches to blocks is encoded once, back to back. Branches
+    // start short (rel8) and grow to rel32 when their target is out of reach; growing one can
+    // push another out of reach, so layout repeats until nothing grows (sizes only grow).
+    struct item {
+        usize begin = 0; ///< Bytes of a non-branch in the emitter's code.
+        usize end = 0;
+        usize reloc_begin = 0;
+        usize reloc_end = 0;
+        bool branch = false;
+        bool jmp = false;
+        u8 cond = 0;
+        u32 block = 0;
+        bool long_form = false;
+    };
     emitter e;
-    std::vector<i64> block_offsets(f.blocks().size(), -1);
+    std::vector<item> items;
+    std::vector<usize> block_first(f.blocks().size() + 1, 0);
     for (usize b = 0; b < f.blocks().size(); ++b) {
-        block_offsets[b] = static_cast<i64>(e.code.size());
+        block_first[b] = items.size();
         for (const mir::instr& i : f.blocks()[b].instrs) {
+            auto o = static_cast<op>(i.op);
+            if ((o == op::jmp || o == op::jcc) && i.ops.size() == 1 &&
+                i.ops[0].kind == operand_kind::block) {
+                if (i.ops[0].imm < 0 || static_cast<usize>(i.ops[0].imm) >= f.blocks().size()) {
+                    return fail("in " + f.name() + ": branch to a missing block");
+                }
+                item it;
+                it.branch = true;
+                it.jmp = o == op::jmp;
+                it.cond = i.cond;
+                it.block = static_cast<u32>(i.ops[0].imm);
+                items.push_back(it);
+                continue;
+            }
+            item it;
+            it.begin = e.code.size();
+            it.reloc_begin = e.relocs.size();
             if (auto r = e.instruction(i); !r) {
                 return fail("in " + f.name() + ": " + r.error());
             }
+            it.end = e.code.size();
+            it.reloc_end = e.relocs.size();
+            items.push_back(it);
         }
     }
-    for (const auto& fix : e.block_fixups) {
-        if (fix.block >= block_offsets.size()) {
-            return fail("in " + f.name() + ": branch to a missing block");
+    block_first[f.blocks().size()] = items.size();
+    auto size_of = [](const item& it) -> usize {
+        if (!it.branch) {
+            return it.end - it.begin;
         }
-        i64 rel = block_offsets[fix.block] - static_cast<i64>(fix.position + 4);
-        for (int n = 0; n < 4; ++n) {
-            e.code[fix.position + static_cast<usize>(n)] =
-                static_cast<u8>(static_cast<u64>(rel) >> (8 * n));
+        return it.long_form ? (it.jmp ? 5 : 6) : 2;
+    };
+    std::vector<i64> address(items.size() + 1, 0);
+    for (bool grew = true; grew;) {
+        for (usize n = 0; n < items.size(); ++n) {
+            address[n + 1] = address[n] + static_cast<i64>(size_of(items[n]));
+        }
+        grew = false;
+        for (usize n = 0; n < items.size(); ++n) {
+            item& it = items[n];
+            if (it.branch && !it.long_form &&
+                !fits_i8(address[block_first[it.block]] - address[n + 1])) {
+                it.long_form = true;
+                grew = true;
+            }
         }
     }
-    return encoded_function{std::move(e.code), std::move(e.relocs)};
+    encoded_function out;
+    out.code.reserve(static_cast<usize>(address.back()));
+    for (usize n = 0; n < items.size(); ++n) {
+        const item& it = items[n];
+        if (!it.branch) {
+            out.code.insert(out.code.end(), e.code.begin() + static_cast<std::ptrdiff_t>(it.begin),
+                            e.code.begin() + static_cast<std::ptrdiff_t>(it.end));
+            for (usize r = it.reloc_begin; r < it.reloc_end; ++r) {
+                obj::relocation reloc = e.relocs[r];
+                reloc.offset = reloc.offset - it.begin + static_cast<u64>(address[n]);
+                out.relocs.push_back(reloc);
+            }
+            continue;
+        }
+        i64 rel = address[block_first[it.block]] - address[n + 1];
+        if (!it.long_form) {
+            out.code.push_back(it.jmp ? 0xeb : static_cast<u8>(0x70 | it.cond));
+            out.code.push_back(static_cast<u8>(rel));
+            continue;
+        }
+        if (it.jmp) {
+            out.code.push_back(0xe9);
+        } else {
+            out.code.push_back(0x0f);
+            out.code.push_back(static_cast<u8>(0x80 | it.cond));
+        }
+        for (int k = 0; k < 4; ++k) {
+            out.code.push_back(static_cast<u8>(static_cast<u64>(rel) >> (8 * k)));
+        }
+    }
+    return out;
 }
 
 std::expected<encoded_function, std::string> encode(const mir::instr& i) {

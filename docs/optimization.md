@@ -36,7 +36,7 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | `O1` | simplification, `inline`, simplification |
 | `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes; more come in later parts of milestone 6 |
 | `O3` | the O2 pipeline with a larger inlining threshold and unrolling budget, and partial unrolling |
-| `Os`, `Oz` | the O2 pipeline without `loop-unswitch` and `loop-unroll`, and with a lower inlining threshold |
+| `Os`, `Oz` | the O2 pipeline without `loop-unswitch` and `loop-unroll`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
 `simplify-cfg`. From `O2` it also has `sroa` in front of `mem2reg`, `tailcallelim` after
@@ -454,8 +454,9 @@ Repeats these until nothing changes:
 
 - `RUN: opt <pipeline>` file tests run a pipeline and match the printed LIL against `CHECK`
   lines (`tests/lil/opt_*.lil`). The printed result must also parse and verify.
-- Every `RUN: run` test runs five times: unoptimized, and after `-O1`, `-O2`, `-O3` and `-Os`.
-  Each run is interpreted and, on x86-64 Linux, also compiled and run natively; all ten
+- Every `RUN: run` test runs six times: unoptimized, and after `-O1`, `-O2`, `-O3`, `-Os` and
+  `-Oz`. Each run is interpreted and, on x86-64 Linux, also compiled and run natively (with the
+  backend of the same level); all twelve
   outputs must match. A test whose unoptimized run fails (a trap or undefined behavior) is not compared
   after optimization, since the
   optimizer may assume undefined behavior does not happen. The function a test calls is made

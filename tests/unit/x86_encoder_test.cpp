@@ -132,6 +132,10 @@ ALPINE_TEST(x86_encoder, conditions_and_control) {
              expect({0x48, 0x0f, 0x45, 0xc3}));
     CHECK_EQ(bytes_of(make(op::push, {reg64(rbp)})), expect({0x55}));
     CHECK_EQ(bytes_of(make(op::pop, {def64(r12)})), expect({0x41, 0x5c}));
+    CHECK_EQ(bytes_of(make(op::push, {operand::immediate(5, 1)})), expect({0x6a, 0x05}));
+    CHECK_EQ(bytes_of(make(op::push, {operand::immediate(-2, 1)})), expect({0x6a, 0xfe}));
+    CHECK_EQ(bytes_of(make(op::push, {operand::immediate(1000, 4)})),
+             expect({0x68, 0xe8, 0x03, 0x00, 0x00}));
     CHECK_EQ(bytes_of(make(op::ret, {})), expect({0xc3}));
     CHECK_EQ(bytes_of(make(op::syscall, {})), expect({0x0f, 0x05}));
     CHECK_EQ(bytes_of(make(op::ud2, {})), expect({0x0f, 0x0b}));
@@ -214,4 +218,52 @@ ALPINE_TEST(x86_encoder, wide_integer_helpers) {
     CHECK_EQ(bytes_of(make(op::shrd,
                            {operand::use_def_reg(rax, 8), reg64(rdx), operand::use_reg(rcx, 1)})),
              expect({0x48, 0x0f, 0xad, 0xd0}));
+}
+
+namespace {
+
+/// A function that jumps (forward to block 2, or backward to block 0) over n one-byte nops.
+std::vector<u8> jump_over(usize n, bool forward) {
+    mir::function f("f");
+    f.add_block("a");
+    f.add_block("b");
+    f.add_block("c");
+    auto& b = f.blocks();
+    if (forward) {
+        b[0].instrs = {make(op::jmp, {operand::block_ref(2)})};
+    }
+    for (usize k = 0; k < n; ++k) {
+        b[1].instrs.push_back(make(op::nop, {}));
+    }
+    if (!forward) {
+        b[1].instrs.push_back(make_cond(op::jcc, cond::ne, {operand::block_ref(0)}));
+    }
+    b[2].instrs = {make(op::ret, {})};
+    auto encoded = encode(f);
+    return encoded ? encoded->code : std::vector<u8>{};
+}
+
+} // namespace
+
+// Branches are rel8 while their target is within reach, and rel32 beyond it.
+ALPINE_TEST(x86_encoder, branch_relaxation) {
+    std::vector<u8> near = jump_over(127, true);
+    CHECK_EQ(near.size(), 2U + 127U + 1U);
+    CHECK_EQ(near[0], 0xeb);
+    CHECK_EQ(near[1], 127);
+    std::vector<u8> far = jump_over(128, true);
+    CHECK_EQ(far.size(), 5U + 128U + 1U);
+    CHECK_EQ(far[0], 0xe9);
+    CHECK_EQ(far[1], 128);
+    // Backward: the 2-byte jcc itself counts, so 126 nops reach -128.
+    std::vector<u8> back = jump_over(126, false);
+    CHECK_EQ(back.size(), 126U + 2U + 1U);
+    CHECK_EQ(back[126], 0x75);
+    CHECK_EQ(back[127], 0x80);
+    std::vector<u8> back_far = jump_over(127, false);
+    CHECK_EQ(back_far.size(), 127U + 6U + 1U);
+    CHECK_EQ(back_far[127], 0x0f);
+    CHECK_EQ(back_far[128], 0x85);
+    CHECK_EQ(back_far[129], 0x7b); // -133
+    CHECK_EQ(back_far[130], 0xff);
 }

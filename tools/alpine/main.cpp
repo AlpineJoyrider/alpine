@@ -388,9 +388,18 @@ int build_command(const std::vector<std::string>& args) {
     // -O1 and up also select the optimizing backend; --passes leaves it at O0.
     bool optimize_backend = pipeline.size() == 2 && pipeline[0] == 'O' && pipeline != "O0";
     codegen::options codegen_options;
-    codegen_options.opt = optimize_backend ? codegen::opt_level::o1 : codegen::opt_level::o0;
+    codegen_options.opt = !optimize_backend  ? codegen::opt_level::o0
+                          : pipeline == "O1" ? codegen::opt_level::o1
+                          : pipeline == "O3" ? codegen::opt_level::o3
+                          : pipeline == "Os" ? codegen::opt_level::os
+                          : pipeline == "Oz" ? codegen::opt_level::oz
+                                             : codegen::opt_level::o2;
+    x86::compile_options backend;
+    backend.optimize = optimize_backend;
+    backend.size = pipeline == "Os" || pipeline == "Oz";
+    backend.min_size = pipeline == "Oz";
     if (emit == "asm") {
-        auto machine = x86::select_instructions(*m);
+        auto machine = x86::select_instructions(*m, backend);
         if (!machine) {
             std::fprintf(stderr, "alpine: %s\n", machine.error().c_str());
             return 1;
@@ -404,9 +413,14 @@ int build_command(const std::vector<std::string>& args) {
                 return 1;
             }
             if (optimize_backend) {
-                x86::optimize_machine_code(*f);
+                x86::optimize_machine_code(*f, backend);
             }
             x86::lower_frame(*f);
+        }
+        if (backend.optimize && backend.size) {
+            x86::outline_machine_code(*machine);
+        }
+        for (auto& f : machine->functions) {
             listing += x86::print(*machine, *f) + "\n";
         }
         std::vector<u8> bytes(listing.begin(), listing.end());

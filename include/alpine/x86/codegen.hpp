@@ -9,12 +9,25 @@
 
 namespace alpine::x86 {
 
+/// What the backend optimizes for.
+struct compile_options {
+    /// O1 and up: linear-scan register allocation, peephole rewrites and block placement.
+    bool optimize = false;
+    /// Os and Oz: size over speed where the two disagree. Functions are not padded to 16
+    /// bytes, and repeated instruction sequences move into shared outlined functions.
+    bool size = false;
+    /// Oz: also where size costs speed, such as `div` instead of a multiplication by a
+    /// magic constant and `push imm8; pop r` for small constants.
+    bool min_size = false;
+};
+
 /// Lowers a verified LIL module to x86-64 machine IR with virtual registers, using the fast
 /// O0 strategy: every value lives in its own virtual register, and nothing is optimized.
 ///
 /// Supported for now: integers up to 64 bits, pointers, memory, calls (SysV ABI) and all
 /// control flow. Floats, vectors and wider integers are reported as unsupported.
-[[nodiscard]] std::expected<mir::module, std::string> select_instructions(const lil::module& m);
+[[nodiscard]] std::expected<mir::module, std::string>
+select_instructions(const lil::module& m, const compile_options& options = {});
 
 /// The O0 register allocator: gives every virtual register a stack slot, and loads and
 /// stores it around each instruction through the scratch registers r10 and r11.
@@ -26,20 +39,27 @@ namespace alpine::x86 {
 
 /// Cleans up allocated machine code (O1 and up): small peephole rewrites, then block
 /// placement that lets the common path fall through and drops unreachable blocks.
-void optimize_machine_code(mir::function& f);
+void optimize_machine_code(mir::function& f, const compile_options& options = {});
+
+/// The machine outliner (Os and Oz), after frame lowering: instruction sequences repeated
+/// across the module move into new local functions (`__alpine_outlined_N`) when that saves
+/// bytes, and each copy becomes a call to it, or a jump when it ends in `ret`. Returns the
+/// number of functions it created.
+usize outline_machine_code(mir::module& m);
 
 /// Assigns frame offsets, saves and restores the callee-saved registers the function uses, rewrites
 /// frame references to rbp-relative memory, and inserts the prologue and epilogues.
 void lower_frame(mir::function& f);
 
 /// Encodes machine functions and data into a relocatable object.
-[[nodiscard]] std::expected<obj::object_file, std::string> emit_object(const mir::module& m,
-                                                                       std::string name);
+/// Functions start at 16-byte boundaries unless options.size is set.
+[[nodiscard]] std::expected<obj::object_file, std::string>
+emit_object(const mir::module& m, std::string name, const compile_options& options = {});
 
 /// The whole pipeline: instruction selection, register allocation (the fast O0 allocator, or
-/// linear scan when optimize is set), frame lowering, encoding.
-[[nodiscard]] std::expected<obj::object_file, std::string> compile(const lil::module& m,
-                                                                   bool optimize = false);
+/// linear scan when optimizing), machine-code optimization, frame lowering, encoding.
+[[nodiscard]] std::expected<obj::object_file, std::string>
+compile(const lil::module& m, const compile_options& options = {});
 
 /// The startup code and system call wrappers that Linux executables need: _start, which calls
 /// main_symbol and exits with its result, alpine_rt_write and alpine_rt_exit. With with_libc,

@@ -11,7 +11,7 @@
 //
 // On x86-64 Linux, "run" tests are also compiled to a native executable and run, and the
 // native output must equal the interpreter's output exactly (differential testing). Every
-// "run" test is then repeated after the -O1, -O2, -O3 and -Os pipelines, interpreted and
+// "run" test is then repeated after the -O1, -O2, -O3, -Os and -Oz pipelines, interpreted and
 // native, and must print the same output, unless the unoptimized run hit undefined behavior
 // or another error.
 
@@ -188,7 +188,7 @@ run_result run_verify_fail(const std::string& path, const std::string& text) {
 /// Compiles m with a wrapper that calls f with args and prints the result like the
 /// interpreter runner does, links it with the support library, runs it and returns its output.
 std::optional<std::string> run_native(lil::module& m, lil::function& f,
-                                      const std::vector<apint>& args, bool optimize,
+                                      const std::vector<apint>& args, std::string_view level,
                                       std::string& error) {
     const lil::type* result = f.return_type();
     if (!result->is_void() && !(result->is_integer() && result->integer_width() <= 64)) {
@@ -220,7 +220,12 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     b.ret(b.int_const(t.i32(), 0));
 
     codegen::options options;
-    options.opt = optimize ? codegen::opt_level::o1 : codegen::opt_level::o0;
+    options.opt = level == "O0"   ? codegen::opt_level::o0
+                  : level == "O1" ? codegen::opt_level::o1
+                  : level == "O3" ? codegen::opt_level::o3
+                  : level == "Os" ? codegen::opt_level::os
+                  : level == "Oz" ? codegen::opt_level::oz
+                                  : codegen::opt_level::o2;
     auto object = codegen::compile(m, options);
     if (!object) {
         if (object.error().find("does not support") != std::string::npos) {
@@ -367,7 +372,7 @@ run_result run_once(const std::string& path, const std::string& text,
     bool comparable = result.has_value() || result.error().find("poison") == std::string::npos;
     if (comparable) {
         std::string error;
-        std::optional<std::string> native = run_native(*m, *f, raw_args, pipeline != "O0", error);
+        std::optional<std::string> native = run_native(*m, *f, raw_args, pipeline, error);
         if (!error.empty()) {
             return {false, error};
         }
@@ -390,7 +395,7 @@ run_result run_once(const std::string& path, const std::string& text,
     return {true, output, !result.has_value()};
 }
 
-/// Runs the program unoptimized, then after -O1, -O2, -O3 and -Os; every run must print the
+/// Runs the program unoptimized, then after -O1, -O2, -O3, -Os and -Oz; every run must print the
 /// same.
 run_result run_interpreter(const std::string& path, const std::string& text,
                            const std::vector<std::string>& words) {
@@ -398,7 +403,7 @@ run_result run_interpreter(const std::string& path, const std::string& text,
     if (!plain.ok || plain.program_error) {
         return plain; // after an error (perhaps undefined behavior) any output is allowed
     }
-    for (std::string_view level : {"O1", "O2", "O3", "Os"}) {
+    for (std::string_view level : {"O1", "O2", "O3", "Os", "Oz"}) {
         std::string flag = "-" + std::string(level);
         run_result optimized = run_once(path, text, words, level);
         if (!optimized.ok) {
