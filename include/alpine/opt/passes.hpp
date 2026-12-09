@@ -24,6 +24,14 @@ struct dominators {
 /// "mem2reg": promotes entry-block allocas that are only loaded and stored to SSA values.
 [[nodiscard]] std::unique_ptr<function_pass> create_mem2reg();
 
+/// Instruction counts up to which a callee is inlined: at O1 to O3, and at Os and Oz.
+inline constexpr usize inline_threshold = 30;
+inline constexpr usize inline_threshold_small = 10;
+
+/// "inline": replaces calls to small function definitions (at most `threshold` instructions)
+/// with a copy of the body, callees first, and deletes internal functions left unused.
+[[nodiscard]] std::unique_ptr<module_pass> create_inliner(usize threshold = inline_threshold);
+
 /// "instcombine": folds constants, applies algebraic identities, and canonicalizes
 /// instructions (constants on the right, sub of a constant as add, powers of two as shifts).
 [[nodiscard]] std::unique_ptr<function_pass> create_instcombine();

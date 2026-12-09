@@ -58,6 +58,7 @@ add_library(alpine
   src/opt/dce.cpp
   src/opt/edges.cpp
   src/opt/fold.cpp
+  src/opt/inline.cpp
   src/opt/instcombine.cpp
   src/opt/mem2reg.cpp
   src/opt/pass_manager.cpp

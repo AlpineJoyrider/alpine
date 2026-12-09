@@ -1,0 +1,61 @@
+// RUN: run main
+// Calls that the -O1 inliner replaces: early returns, void helpers with side effects, helpers
+// with their own locals called inside loops, nested helpers, and recursion.
+
+extern void print_i64(i64 v);
+
+i64 total = 0;
+
+void add_to_total(i64 v) {
+    if (v < 0) {
+        return;
+    }
+    total += v;
+}
+
+i64 clamp(i64 v, i64 low, i64 high) {
+    if (v < low) {
+        return low;
+    }
+    if (v > high) {
+        return high;
+    }
+    return v;
+}
+
+// Locals in a helper called from a loop.
+i64 square_plus(i64 v) {
+    i64 s = v * v;
+    i64 t = s + 1;
+    return t;
+}
+
+i64 nested(i64 v) {
+    return clamp(square_plus(v), 0, 50);
+}
+
+i64 depth(i64 n) {
+    if (n == 0) {
+        return 0;
+    }
+    return depth(n - 1) + 1;
+}
+
+export i32 main() {
+    i64 acc = 0;
+    for (i64 i = -3; i < 8; i += 1) {
+        acc += nested(i);
+        add_to_total(i);
+    }
+    print_i64(acc);
+    print_i64(total);
+    print_i64(clamp(-7, -5, 5) * 100 + clamp(9, -5, 5));
+    print_i64(depth(12));
+    return 0;
+}
+
+// CHECK: print: 165
+// CHECK-NEXT: print: 28
+// CHECK-NEXT: print: -495
+// CHECK-NEXT: print: 12
+// CHECK-NEXT: result: 0
