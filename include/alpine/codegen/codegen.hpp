@@ -26,6 +26,6 @@ struct options {
 /// startup runtime, which calls main_symbol and exits with its result.
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_executable(std::span<const obj::object_file> objects, const link::options& opts = {},
-                std::string_view main_symbol = "main");
+                std::string_view main_symbol = "main", std::span<const obj::archive> archives = {});
 
 } // namespace alpine::codegen

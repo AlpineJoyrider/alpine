@@ -1,0 +1,5 @@
+// Built into a static library with `alpine build --emit=lib` and linked by the system C
+// compiler with driver.c.
+export i32 alpine_add(i32 a, i32 b) {
+    return a + b;
+}

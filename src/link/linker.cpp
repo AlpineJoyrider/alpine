@@ -3,8 +3,11 @@
 #include "alpine/obj/elf.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
+#include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace alpine::link {
 
@@ -45,8 +48,72 @@ struct segment {
 
 } // namespace
 
+std::expected<std::vector<obj::object_file>, std::string>
+select_archive_members(std::span<const obj::object_file> objects,
+                       std::span<const obj::archive> archives) {
+    std::unordered_set<std::string> defined;
+    std::vector<std::string> wanted;
+    auto add = [&](const obj::object_file& object) {
+        for (const obj::symbol& sym : object.symbols) {
+            if (sym.binding != obj::symbol_binding::local && sym.defined()) {
+                defined.insert(sym.name);
+            }
+        }
+        for (const obj::symbol& sym : object.symbols) {
+            if (sym.binding == obj::symbol_binding::global && !sym.defined() && !sym.name.empty() &&
+                !defined.contains(sym.name)) {
+                wanted.push_back(sym.name);
+            }
+        }
+    };
+    for (const obj::object_file& object : objects) {
+        add(object);
+    }
+    // The first archive, and the first member in it, that defines each symbol.
+    std::unordered_map<std::string_view, std::pair<u32, u32>> providers;
+    for (u32 a = 0; a < archives.size(); ++a) {
+        for (const auto& [name, member] : archives[a].symbols) {
+            providers.try_emplace(name, a, member);
+        }
+    }
+    std::set<std::pair<u32, u32>> loaded;
+    std::vector<obj::object_file> out;
+    while (!wanted.empty()) {
+        std::string name = std::move(wanted.back());
+        wanted.pop_back();
+        if (defined.contains(name)) {
+            continue;
+        }
+        auto it = providers.find(name);
+        if (it == providers.end() || !loaded.insert(it->second).second) {
+            continue; // reported as undefined by the link, if something uses it
+        }
+        const obj::archive& a = archives[it->second.first];
+        const obj::archive_member& m = a.members[it->second.second];
+        auto object = obj::read_elf_relocatable(m.bytes, a.name + "(" + m.name + ")");
+        if (!object) {
+            return std::unexpected(object.error());
+        }
+        add(*object);
+        out.push_back(std::move(*object));
+    }
+    return out;
+}
+
 std::expected<std::vector<u8>, std::string>
-link_executable(std::span<const obj::object_file> objects, const options& opts) {
+link_executable(std::span<const obj::object_file> inputs, const options& opts,
+                std::span<const obj::archive> archives) {
+    auto members = select_archive_members(inputs, archives);
+    if (!members) {
+        return std::unexpected(members.error());
+    }
+    std::vector<obj::object_file> all_objects;
+    std::span<const obj::object_file> objects = inputs;
+    if (!members->empty()) {
+        all_objects.assign(inputs.begin(), inputs.end());
+        std::move(members->begin(), members->end(), std::back_inserter(all_objects));
+        objects = all_objects;
+    }
     // 1. Resolve global symbols.
     std::unordered_map<std::string, symbol_ref> globals;
     for (u32 o = 0; o < objects.size(); ++o) {
