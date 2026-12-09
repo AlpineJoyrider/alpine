@@ -5,6 +5,7 @@
 #include <expected>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace alpine::obj {
@@ -17,20 +18,55 @@ namespace alpine::obj {
 [[nodiscard]] std::expected<object_file, std::string>
 read_elf_relocatable(std::span<const u8> bytes, std::string name);
 
+/// A symbol that a shared library defines or needs.
+struct dynamic_symbol {
+    std::string name;
+    symbol_binding binding = symbol_binding::global;
+    symbol_type type = symbol_type::none;
+    bool defined = false;
+    u64 size = 0;
+    std::string version; ///< The version that defines it by default, or empty if unversioned.
+};
+
+/// What the linker needs from a shared library: its name and its dynamic symbols.
+struct shared_library {
+    std::string name;   ///< The path it was read from.
+    std::string soname; ///< DT_SONAME, or the file name when it has none.
+    std::vector<dynamic_symbol> symbols;
+};
+
+/// Reads the dynamic symbol table of an ELF64 x86-64 shared library (ET_DYN). Symbols defined
+/// only under hidden (non-default) versions are left out.
+[[nodiscard]] std::expected<shared_library, std::string>
+read_elf_shared(std::span<const u8> bytes, std::string name);
+
+/// The SysV ELF hash of a name, as used by DT_HASH tables and symbol versioning.
+[[nodiscard]] u32 elf_hash(std::string_view name);
+
 /// ELF constants shared by the reader, the writer and the linker.
 namespace elf {
 inline constexpr u16 et_rel = 1;
 inline constexpr u16 et_exec = 2;
+inline constexpr u16 et_dyn = 3;
 inline constexpr u16 em_x86_64 = 62;
 inline constexpr u32 sht_progbits = 1;
 inline constexpr u32 sht_symtab = 2;
 inline constexpr u32 sht_strtab = 3;
 inline constexpr u32 sht_rela = 4;
+inline constexpr u32 sht_hash = 5;
+inline constexpr u32 sht_dynamic = 6;
 inline constexpr u32 sht_nobits = 8;
+inline constexpr u32 sht_dynsym = 11;
+inline constexpr u32 sht_gnu_verdef = 0x6ffffffd;
+inline constexpr u32 sht_gnu_verneed = 0x6ffffffe;
+inline constexpr u32 sht_gnu_versym = 0x6fffffff;
 inline constexpr u64 shf_write = 1;
 inline constexpr u64 shf_alloc = 2;
 inline constexpr u64 shf_execinstr = 4;
 inline constexpr u32 pt_load = 1;
+inline constexpr u32 pt_dynamic = 2;
+inline constexpr u32 pt_interp = 3;
+inline constexpr u32 pt_phdr = 6;
 inline constexpr u32 pt_gnu_stack = 0x6474e551;
 inline constexpr u32 pf_x = 1;
 inline constexpr u32 pf_w = 2;
@@ -41,6 +77,9 @@ inline constexpr u32 r_x86_64_plt32 = 4;
 inline constexpr u32 r_x86_64_gotpcrel = 9;
 inline constexpr u32 r_x86_64_32 = 10;
 inline constexpr u32 r_x86_64_32s = 11;
+inline constexpr u32 r_x86_64_copy = 5;
+inline constexpr u32 r_x86_64_glob_dat = 6;
+inline constexpr u32 r_x86_64_relative = 8;
 inline constexpr u32 r_x86_64_gotpcrelx = 41;
 inline constexpr u32 r_x86_64_rex_gotpcrelx = 42;
 } // namespace elf

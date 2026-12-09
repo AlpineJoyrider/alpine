@@ -445,4 +445,137 @@ std::expected<object_file, std::string> read_elf_relocatable(std::span<const u8>
     return out;
 }
 
+u32 elf_hash(std::string_view name) {
+    u32 h = 0;
+    for (char c : name) {
+        h = (h << 4) + static_cast<u8>(c);
+        u32 g = h & 0xf0000000;
+        if (g != 0) {
+            h ^= g >> 24;
+        }
+        h &= ~g;
+    }
+    return h;
+}
+
+std::expected<shared_library, std::string> read_elf_shared(std::span<const u8> bytes,
+                                                           std::string name) {
+    reader r(bytes);
+    if (bytes.size() < 64 || bytes[0] != 0x7f || bytes[1] != 'E' || bytes[2] != 'L' ||
+        bytes[3] != 'F') {
+        return fail(name + ": not an ELF file");
+    }
+    if (bytes[4] != 2 || bytes[5] != 1 || r.read(18, 2) != elf::em_x86_64) {
+        return fail(name + ": not a 64-bit x86-64 ELF file");
+    }
+    if (r.read(16, 2) != elf::et_dyn) {
+        return fail(name + ": not a shared library");
+    }
+    u64 shoff = r.read(40, 8);
+    u64 shnum = r.read(60, 2);
+    if (r.read(58, 2) != 64 || !r.in_range(shoff, shnum * 64)) {
+        return fail(name + ": malformed section headers");
+    }
+    struct header {
+        u32 type;
+        u64 offset;
+        u64 size;
+        u32 link;
+        u32 info;
+    };
+    std::vector<header> headers(shnum);
+    for (u64 s = 0; s < shnum; ++s) {
+        u64 base = shoff + s * 64;
+        headers[s] = {static_cast<u32>(r.read(base + 4, 4)), r.read(base + 24, 8),
+                      r.read(base + 32, 8), static_cast<u32>(r.read(base + 40, 4)),
+                      static_cast<u32>(r.read(base + 44, 4))};
+        if (headers[s].type != elf::sht_nobits &&
+            !r.in_range(headers[s].offset, headers[s].size)) {
+            return fail(name + ": section " + std::to_string(s) + " is outside the file");
+        }
+    }
+    auto find = [&](u32 type) -> const header* {
+        for (const header& h : headers) {
+            if (h.type == type) {
+                return &h;
+            }
+        }
+        return nullptr;
+    };
+    const header* dynsym = find(elf::sht_dynsym);
+    if (dynsym == nullptr || dynsym->link >= shnum) {
+        return fail(name + ": no dynamic symbol table");
+    }
+    const header& dynstr = headers[dynsym->link];
+    shared_library out;
+    out.name = name;
+    out.soname = name.substr(name.find_last_of('/') + 1);
+    if (const header* dynamic = find(elf::sht_dynamic)) {
+        for (u64 at = 0; at + 16 <= dynamic->size; at += 16) {
+            u64 tag = r.read(dynamic->offset + at, 8);
+            if (tag == 0) {
+                break;
+            }
+            if (tag == 14) { // DT_SONAME
+                out.soname = r.string_at(dynstr.offset, dynstr.size,
+                                         r.read(dynamic->offset + at + 8, 8));
+            }
+        }
+    }
+
+    // Version definitions: index -> name.
+    std::unordered_map<u32, std::string> versions;
+    if (const header* verdef = find(elf::sht_gnu_verdef)) {
+        u64 at = verdef->offset;
+        for (u32 n = 0; n < verdef->info && r.in_range(at, 20); ++n) {
+            u32 index = static_cast<u32>(r.read(at + 4, 2));
+            u32 flags = static_cast<u32>(r.read(at + 2, 2));
+            u64 aux = r.read(at + 12, 4);
+            if ((flags & 1) == 0 && r.in_range(at + aux, 8)) { // not the file's base version
+                versions[index] = r.string_at(dynstr.offset, dynstr.size, r.read(at + aux, 4));
+            }
+            u64 next = r.read(at + 16, 4);
+            if (next == 0) {
+                break;
+            }
+            at += next;
+        }
+    }
+    const header* versym = find(elf::sht_gnu_versym);
+
+    u64 count = dynsym->size / 24;
+    for (u64 i = 1; i < count; ++i) {
+        u64 base = dynsym->offset + i * 24;
+        u8 info = static_cast<u8>(r.read(base + 4, 1));
+        u8 bind = info >> 4;
+        u8 type = info & 15;
+        if (bind != 1 && bind != 2) {
+            continue; // locals and GNU unique symbols
+        }
+        dynamic_symbol sym;
+        sym.name = r.string_at(dynstr.offset, dynstr.size, r.read(base, 4));
+        sym.binding = bind == 2 ? symbol_binding::weak : symbol_binding::global;
+        sym.type = type == 2 || type == 10 ? symbol_type::function
+                   : type == 1             ? symbol_type::object
+                                           : symbol_type::none;
+        sym.defined = r.read(base + 6, 2) != 0;
+        sym.size = r.read(base + 16, 8);
+        if (versym != nullptr && 2 * i + 2 <= versym->size) {
+            u32 v = static_cast<u32>(r.read(versym->offset + 2 * i, 2));
+            if ((v & 0x8000) != 0 && sym.defined) {
+                continue; // a hidden, non-default version
+            }
+            auto it = versions.find(v & 0x7fff);
+            if (it != versions.end() && sym.defined) {
+                sym.version = it->second;
+            }
+        }
+        if (type == 6) {
+            continue; // thread-local symbols are not supported yet
+        }
+        out.symbols.push_back(std::move(sym));
+    }
+    return out;
+}
+
 } // namespace alpine::obj

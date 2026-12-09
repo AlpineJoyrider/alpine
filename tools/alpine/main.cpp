@@ -8,10 +8,11 @@
 //   alpine hil check <file>                parse and type-check a HIL file
 //   alpine hil lower <file>                print the LIL a HIL file lowers to
 //   alpine hil run <file> [func] [ints]    interpret a HIL function (default main)
-//   alpine build <file.hil|file.lil> [objects.o|libraries.a...] -o <out>
-//                [--emit=exe|obj|asm|lib] [--strip]
-//                                          compile, and link a static x86-64 Linux executable
-//                                          or bundle a static library
+//   alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] [-l<name>]
+//                [-L<dir>] -o <out> [--emit=exe|obj|asm|lib|shared] [--soname=<name>] [--strip]
+//                                          compile, and link an x86-64 Linux executable (static,
+//                                          or dynamic when shared libraries are used), a static
+//                                          library or a shared library
 //   alpine archive <out.a> <objects.o...>  bundle objects into a static library
 
 #include "alpine/codegen/codegen.hpp"
@@ -33,6 +34,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -42,18 +44,21 @@ namespace {
 using namespace alpine;
 
 int usage() {
-    std::fprintf(stderr, "usage:\n"
-                         "  alpine version\n"
-                         "  alpine lil fmt <file>\n"
-                         "  alpine lil verify <file>\n"
-                         "  alpine lil run <file> [@function] [integer arguments...]\n"
-                         "  alpine hil fmt <file>\n"
-                         "  alpine hil check <file>\n"
-                         "  alpine hil lower <file>\n"
-                         "  alpine hil run <file> [function] [integer arguments...]\n"
-                         "  alpine build <file.hil|file.lil> [objects.o|libraries.a...] "
-                         "-o <output> [--emit=exe|obj|asm|lib] [--strip]\n"
-                         "  alpine archive <output.a> <objects.o...>\n");
+    std::fprintf(stderr,
+                 "usage:\n"
+                 "  alpine version\n"
+                 "  alpine lil fmt <file>\n"
+                 "  alpine lil verify <file>\n"
+                 "  alpine lil run <file> [@function] [integer arguments...]\n"
+                 "  alpine hil fmt <file>\n"
+                 "  alpine hil check <file>\n"
+                 "  alpine hil lower <file>\n"
+                 "  alpine hil run <file> [function] [integer arguments...]\n"
+                 "  alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] "
+                 "[-l<name>] [-L<dir>]\n"
+                 "               -o <output> [--emit=exe|obj|asm|lib|shared] "
+                 "[--soname=<name>] [--strip]\n"
+                 "  alpine archive <output.a> <objects.o...>\n");
     return 2;
 }
 
@@ -182,12 +187,117 @@ int archive_command(const std::vector<std::string>& args) {
     return 0;
 }
 
+/// Libraries to link: static archives and shared libraries, found by path or by -l name.
+class library_loader {
+public:
+    std::vector<obj::archive> archives;
+    std::vector<obj::shared_library> shared;
+    std::vector<std::string> directories;
+
+    /// Finds lib<name>.so, then lib<name>.a, in the -L directories and then the system ones.
+    bool load_name(const std::string& name) {
+        std::vector<std::string> search = directories;
+        for (const char* d :
+             {"/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64",
+              "/lib64", "/usr/lib", "/lib"}) {
+            search.emplace_back(d);
+        }
+        for (const std::string& dir : search) {
+            for (const char* suffix : {".so", ".a"}) {
+                std::filesystem::path candidate =
+                    std::filesystem::path(dir) / ("lib" + name + suffix);
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(candidate, ec)) {
+                    return load_path(candidate.string());
+                }
+            }
+        }
+        std::fprintf(stderr, "alpine: cannot find library '-l%s'\n", name.c_str());
+        return false;
+    }
+
+    /// Loads an archive, a shared library, or a GNU linker script that names others (as
+    /// libc.so is on most Linux systems).
+    bool load_path(const std::string& path) {
+        if (!seen_.insert(std::filesystem::weakly_canonical(path).string()).second) {
+            return true;
+        }
+        auto bytes = read_bytes(path);
+        if (!bytes) {
+            return false;
+        }
+        if (obj::is_archive(*bytes)) {
+            auto a = obj::read_archive(*bytes, path);
+            if (!a) {
+                std::fprintf(stderr, "alpine: %s\n", a.error().c_str());
+                return false;
+            }
+            archives.push_back(std::move(*a));
+            return true;
+        }
+        if (bytes->size() >= 4 && (*bytes)[0] == 0x7f && (*bytes)[1] == 'E') {
+            auto l = obj::read_elf_shared(*bytes, path);
+            if (!l) {
+                std::fprintf(stderr, "alpine: %s\n", l.error().c_str());
+                return false;
+            }
+            shared.push_back(std::move(*l));
+            return true;
+        }
+        return load_script(path, std::string(bytes->begin(), bytes->end()));
+    }
+
+private:
+    /// The files of GROUP, INPUT and AS_NEEDED commands; everything else is ignored.
+    bool load_script(const std::string& path, const std::string& text) {
+        std::string cleaned;
+        for (usize i = 0; i < text.size(); ++i) {
+            if (text.compare(i, 2, "/*") == 0) {
+                usize end = text.find("*/", i + 2);
+                i = end == std::string::npos ? text.size() : end + 1;
+                cleaned += ' ';
+            } else {
+                cleaned += text[i] == '(' || text[i] == ')' || text[i] == ',' ? ' ' : text[i];
+            }
+        }
+        std::istringstream words(cleaned);
+        std::string word;
+        bool in_files = false;
+        bool any = false;
+        while (words >> word) {
+            if (word == "GROUP" || word == "INPUT" || word == "AS_NEEDED") {
+                in_files = true;
+                continue;
+            }
+            if (!in_files || std::isupper(static_cast<unsigned char>(word[0])) != 0) {
+                in_files = false;
+                continue;
+            }
+            bool loaded = word.starts_with("-l") ? load_name(word.substr(2)) : load_path(word);
+            if (!loaded) {
+                return false;
+            }
+            any = true;
+        }
+        if (!any) {
+            std::fprintf(stderr,
+                         "alpine: '%s' is not an archive, a shared library or a linker "
+                         "script\n",
+                         path.c_str());
+        }
+        return any;
+    }
+
+    std::set<std::string> seen_;
+};
+
 int build_command(const std::vector<std::string>& args) {
     std::string input;
     std::string output;
     std::string emit = "exe";
     std::vector<std::string> objects;
-    std::vector<std::string> libraries;
+    std::vector<std::string> libraries; // paths, or -l names
+    library_loader loader;
     link::options link_options;
     for (usize i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -195,11 +305,19 @@ int build_command(const std::vector<std::string>& args) {
             output = args[++i];
         } else if (a.starts_with("--emit=")) {
             emit = a.substr(7);
+        } else if (a.starts_with("--soname=")) {
+            link_options.soname = a.substr(9);
         } else if (a == "--strip") {
             link_options.strip = true;
+        } else if (a == "-L" && i + 1 < args.size()) {
+            loader.directories.push_back(args[++i]);
+        } else if (a.starts_with("-L")) {
+            loader.directories.push_back(a.substr(2));
+        } else if (a.starts_with("-l") && a.size() > 2) {
+            libraries.push_back(a);
         } else if (a.ends_with(".o")) {
             objects.push_back(a);
-        } else if (a.ends_with(".a")) {
+        } else if (a.ends_with(".a") || a.ends_with(".so") || a.find(".so.") != std::string::npos) {
             libraries.push_back(a);
         } else if (input.empty()) {
             input = a;
@@ -208,7 +326,7 @@ int build_command(const std::vector<std::string>& args) {
         }
     }
     if (input.empty() || output.empty() ||
-        (emit != "exe" && emit != "obj" && emit != "asm" && emit != "lib")) {
+        (emit != "exe" && emit != "obj" && emit != "asm" && emit != "lib" && emit != "shared")) {
         return usage();
     }
     std::optional<std::string> text = read_file(input);
@@ -278,20 +396,18 @@ int build_command(const std::vector<std::string>& args) {
         }
         inputs.push_back(std::move(*parsed));
     }
-    std::vector<obj::archive> archives;
-    for (const std::string& path : libraries) {
-        auto bytes = read_bytes(path);
-        if (!bytes) {
+    for (const std::string& library : libraries) {
+        bool loaded = library.starts_with("-l") ? loader.load_name(library.substr(2))
+                                                : loader.load_path(library);
+        if (!loaded) {
             return 1;
         }
-        auto parsed = obj::read_archive(*bytes, path);
-        if (!parsed) {
-            std::fprintf(stderr, "alpine: %s\n", parsed.error().c_str());
-            return 1;
-        }
-        archives.push_back(std::move(*parsed));
     }
-    auto executable = codegen::link_executable(inputs, link_options, "main", archives);
+    auto executable =
+        emit == "shared"
+            ? codegen::link_shared_library(inputs, link_options, loader.archives, loader.shared)
+            : codegen::link_executable(inputs, link_options, "main", loader.archives,
+                                       loader.shared);
     if (!executable) {
         std::fprintf(stderr, "alpine: link error: %s\n", executable.error().c_str());
         return 1;

@@ -22,10 +22,19 @@ struct options {
 [[nodiscard]] std::expected<obj::object_file, std::string> compile(const lil::module& m,
                                                                    const options& opts = {});
 
-/// Links objects into a freestanding static executable for x86-64 Linux, adding Alpine's
-/// startup runtime, which calls main_symbol and exits with its result.
+/// Links objects into an executable for x86-64 Linux, adding Alpine's startup runtime, which
+/// calls main_symbol and exits with its result. The executable is static unless the shared
+/// libraries provide symbols it uses; when they provide glibc's __libc_start_main, the runtime
+/// starts the C library through it.
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_executable(std::span<const obj::object_file> objects, const link::options& opts = {},
-                std::string_view main_symbol = "main", std::span<const obj::archive> archives = {});
+                std::string_view main_symbol = "main", std::span<const obj::archive> archives = {},
+                std::span<const obj::shared_library> libraries = {});
+
+/// Links position-independent objects into a shared library for x86-64 Linux.
+[[nodiscard]] std::expected<std::vector<u8>, std::string>
+link_shared_library(std::span<const obj::object_file> objects, const link::options& opts = {},
+                    std::span<const obj::archive> archives = {},
+                    std::span<const obj::shared_library> libraries = {});
 
 } // namespace alpine::codegen

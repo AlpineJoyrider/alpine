@@ -121,22 +121,62 @@ relocatable files, so objects from GCC and Clang can be linked too.
 
 ## The linker
 
-`link::link_executable` produces a static, non-PIE ELF executable for x86-64 Linux.
+`link::link_executable` produces a non-PIE ELF executable for x86-64 Linux at `0x400000`, and
+`link::link_shared_library` produces a shared library.
 
 - Symbol resolution: one strong definition per name; weak definitions yield to strong ones; an
   undefined weak symbol resolves to 0; common symbols are merged and placed in bss unless a real
-  definition exists.
-- Layout: three `PT_LOAD` segments from `0x400000` (headers and text, read-only data, and data
-  plus bss) and a `PT_GNU_STACK` header for a non-executable stack.
+  definition exists. Symbols the objects do not define come from shared libraries, the first
+  one that defines each.
+- Layout: three `PT_LOAD` segments (headers and text, read-only data, and data plus bss) and a
+  `PT_GNU_STACK` header for a non-executable stack.
 - References through the GOT get a small GOT in the data segment.
-- `strip` drops the symbol table and section headers.
+- `strip` drops the symbol table (and, for static executables, all section headers).
 - Static archives: members are taken only when they define a symbol that is still undefined
   (and not weak). Members can pull in more members from any archive until nothing changes, so
   archive order does not matter, as with GNU ld's `--start-group`. `link::select_archive_members`
   exposes this step on its own.
 
-Dynamic linking, shared libraries, other formats (Mach-O, COFF) and LTO come in later
-milestones.
+Other formats (Mach-O, COFF), PIE and LTO come in later milestones.
+
+## Dynamic linking
+
+An executable becomes dynamic as soon as a shared library provides one of its symbols. It then
+gets `PT_PHDR`, `PT_INTERP` (`/lib64/ld-linux-x86-64.so.2` by default) and `PT_DYNAMIC`, and:
+
+- Calls to imported functions go through PLT entries (`jmp [rip + GOT slot]`), and other
+  references to them through the GOT. Everything is bound at load time (`BIND_NOW`), so there is
+  no lazy-binding machinery.
+- Imported data that code addresses directly (as GCC's non-PIC and PIE code does) is copied into
+  the executable's bss with an `R_X86_64_COPY` relocation and exported, so the library uses the
+  copy.
+- Each library that provides a symbol becomes a `DT_NEEDED` entry (others are dropped, as with
+  `--as-needed`). Imported symbols carry the version that defines them by default in their
+  library (`.gnu.version` and `.gnu.version_r`), so `memcpy` binds to `GLIBC_2.14`, not the old
+  one.
+- Definitions that the libraries look up in the program (callbacks, copies) are exported.
+- `.init_array` and `.fini_array` sections are gathered in priority order and recorded as
+  `DT_INIT_ARRAY` and `DT_FINI_ARRAY`.
+- When a library provides glibc's `__libc_start_main`, `codegen::link_executable` starts the
+  program through it, like `crt1.o` does, so the C library is initialized and `exit` flushes
+  stdio. Programs that use libc should therefore link it (`-lc`).
+
+Shared libraries are `ET_DYN` images based at 0. Every global symbol the objects define is
+exported, absolute addresses become `R_X86_64_RELATIVE` relocations, and read-only data that
+needs relocations moves to the writable segment. GOT entries for exported symbols use
+`R_X86_64_GLOB_DAT`, so a program's copy of an exported variable wins. Undefined symbols are
+left for the dynamic linker. 32-bit absolute relocations and direct references to another
+library's data are rejected with a hint to compile with `-fPIC`.
+
+The code generator loads the addresses of declarations and of exported variables from the GOT
+(`mov reg, [rip + sym@GOTPCREL]`), which works in executables and shared libraries alike;
+everything else is addressed directly. `obj::read_elf_shared` reads the dynamic symbols,
+`DT_SONAME` and symbol versions of a shared library. The CLI finds `-l` libraries in the `-L`
+directories and then the system ones, preferring `.so` to `.a`, and follows GNU linker scripts
+such as `libc.so` (`GROUP`, `INPUT`, `AS_NEEDED`).
+
+Not yet: thread-local storage, lazy binding, `DT_RUNPATH`, symbol visibility (hidden symbols
+are exported too), and version scripts.
 
 ## Static archives
 

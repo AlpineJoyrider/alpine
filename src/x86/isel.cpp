@@ -194,7 +194,16 @@ private:
             reg r = fresh();
             mir::memory m;
             m.symbol = static_cast<i32>(out_.symbol(v->name()));
-            emit(make(op::lea, {def(r), operand::mem_ref(m, 8)}));
+            // Declarations may come from a shared library, and exported variables may be
+            // replaced by a program's copy of them, so their addresses are loaded from the GOT.
+            // The linker fills GOT entries itself when the symbols turn out to be local.
+            if (v->kind() == lil::value_kind::function) {
+                m.got = static_cast<const lil::function*>(v)->is_declaration();
+            } else {
+                const auto* g = static_cast<const lil::global_variable*>(v);
+                m.got = g->is_declaration() || g->linkage() == lil::linkage::external;
+            }
+            emit(make(m.got ? op::mov : op::lea, {def(r), operand::mem_ref(m, 8)}));
             return r;
         }
         case lil::value_kind::constant_float: {

@@ -2,6 +2,8 @@
 
 #include "alpine/x86/codegen.hpp"
 
+#include <algorithm>
+
 namespace alpine::codegen {
 
 std::expected<obj::object_file, std::string> compile(const lil::module& m, const options&) {
@@ -14,10 +16,23 @@ std::expected<obj::object_file, std::string> compile(const lil::module& m, const
 
 std::expected<std::vector<u8>, std::string>
 link_executable(std::span<const obj::object_file> objects, const link::options& opts,
-                std::string_view main_symbol, std::span<const obj::archive> archives) {
+                std::string_view main_symbol, std::span<const obj::archive> archives,
+                std::span<const obj::shared_library> libraries) {
+    bool with_libc = std::ranges::any_of(libraries, [](const obj::shared_library& l) {
+        return std::ranges::any_of(l.symbols, [](const obj::dynamic_symbol& s) {
+            return s.defined && s.name == "__libc_start_main";
+        });
+    });
     std::vector<obj::object_file> all(objects.begin(), objects.end());
-    all.push_back(x86::linux_runtime(main_symbol));
-    return link::link_executable(all, opts, archives);
+    all.push_back(x86::linux_runtime(main_symbol, with_libc));
+    return link::link_executable(all, opts, archives, libraries);
+}
+
+std::expected<std::vector<u8>, std::string>
+link_shared_library(std::span<const obj::object_file> objects, const link::options& opts,
+                    std::span<const obj::archive> archives,
+                    std::span<const obj::shared_library> libraries) {
+    return link::link_shared_library(objects, opts, archives, libraries);
 }
 
 } // namespace alpine::codegen

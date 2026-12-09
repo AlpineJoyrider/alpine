@@ -1,0 +1,15 @@
+// A shared library: relative relocations, a function pointer in data, an exported
+// variable that a program can take over with a copy relocation, and a call into libc.
+extern i32 puts(^const u8 s);
+i32 counter = 10;
+^i32 counter_ptr = &counter;          // a RELATIVE relocation
+export i32 shared_value = 100;
+i32 twice(i32 x) { return x * 2; }
+export ^fun(i32) -> i32 op = twice;  // a function pointer in data
+export i32 bump(i32 by) {
+    ^i32 p = counter_ptr;
+    p^ = p^ + by;
+    return p^;
+}
+export i32 apply(i32 x) { return op(x) + shared_value; }
+export void greet() { puts("greetings from an Alpine shared library"); }
