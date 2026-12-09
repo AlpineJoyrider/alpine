@@ -247,7 +247,8 @@ void lower_frame(mir::function& f) {
     }
 }
 
-std::expected<obj::object_file, std::string> emit_object(const mir::module& m, std::string name) {
+std::expected<obj::object_file, std::string> emit_object(const mir::module& m, std::string name,
+                                                         const compile_options& options) {
     obj::object_file out;
     out.name = std::move(name);
     // One object symbol per module symbol, so relocations can use the same indices.
@@ -258,13 +259,13 @@ std::expected<obj::object_file, std::string> emit_object(const mir::module& m, s
         out.add_symbol(sym);
     }
 
-    obj::section text{".text", obj::section_kind::text, 16, {}, 0, {}};
+    obj::section text{".text", obj::section_kind::text, options.size ? 1U : 16U, {}, 0, {}};
     for (const auto& f : m.functions) {
         auto encoded = encode(*f);
         if (!encoded) {
             return std::unexpected(encoded.error());
         }
-        while (text.bytes.size() % 16 != 0) {
+        while (!options.size && text.bytes.size() % 16 != 0) {
             text.bytes.push_back(0xcc);
         }
         u64 start = text.bytes.size();
@@ -329,8 +330,10 @@ std::expected<obj::object_file, std::string> emit_object(const mir::module& m, s
     return out;
 }
 
-std::expected<obj::object_file, std::string> compile(const lil::module& m, bool optimize) {
-    auto machine = select_instructions(m);
+std::expected<obj::object_file, std::string> compile(const lil::module& m,
+                                                     const compile_options& options) {
+    bool optimize = options.optimize;
+    auto machine = select_instructions(m, options);
     if (!machine) {
         return std::unexpected(machine.error());
     }
@@ -340,11 +343,14 @@ std::expected<obj::object_file, std::string> compile(const lil::module& m, bool 
             return fail("in function '@" + f->name() + "': " + r.error());
         }
         if (optimize) {
-            optimize_machine_code(*f);
+            optimize_machine_code(*f, options);
         }
         lower_frame(*f);
     }
-    return emit_object(*machine, std::string(m.name()));
+    if (optimize && options.size) {
+        outline_machine_code(*machine);
+    }
+    return emit_object(*machine, std::string(m.name()), options);
 }
 
 obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc) {

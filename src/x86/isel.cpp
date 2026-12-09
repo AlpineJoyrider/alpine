@@ -136,7 +136,8 @@ u64 round_up(u64 value, u64 align) {
 
 class selector {
 public:
-    selector(const lil::module& m, mir::module& out) : module_(m), out_(out) {}
+    selector(const lil::module& m, mir::module& out, const compile_options& options)
+        : module_(m), out_(out), options_(options) {}
 
     std::expected<void, std::string> run() {
         for (const lil::function* f : module_.functions()) {
@@ -336,6 +337,12 @@ private:
         }
         if ((width == 8 || width == 16) && !sign) {
             emit(make(op::movzx, {def(r), use(src, static_cast<u8>(width / 8))}));
+            return r;
+        }
+        if (!sign && width < 32) {
+            // Writing a 32-bit register clears the upper half: mov r32, src; and r32, mask.
+            emit(make(op::mov, {def(r, 4), use(src, 4)}));
+            emit(make(op::and_, {use_def(r, 4), imm((i64{1} << width) - 1, 4)}));
             return r;
         }
         emit(make(op::mov, {def(r), use(src)}));
@@ -734,7 +741,8 @@ private:
             }
         }
         if ((i.op() == lil::opcode::udiv || i.op() == lil::opcode::urem) &&
-            i.operand(1)->kind() == lil::value_kind::constant_int) {
+            i.operand(1)->kind() == lil::value_kind::constant_int && !options_.min_size) {
+            // At Oz, `div` is smaller than the multiplication by a magic constant.
             if (auto r = select_unsigned_division_by_constant(i)) {
                 return *r;
             }
@@ -2131,6 +2139,7 @@ private:
     std::map<std::pair<u64, u8>, u32> constants_;
     const lil::module& module_;
     mir::module& out_;
+    compile_options options_;
     mir::function* fn_ = nullptr;
     u32 block_ = 0;
     std::unordered_map<const lil::value*, reg>
@@ -2146,12 +2155,13 @@ private:
 
 } // namespace
 
-std::expected<mir::module, std::string> select_instructions(const lil::module& m) {
+std::expected<mir::module, std::string> select_instructions(const lil::module& m,
+                                                            const compile_options& options) {
     if (m.target().arch != arch::x86_64) {
         return fail("the x86-64 backend cannot compile for " + m.target().to_string());
     }
     mir::module out;
-    selector s(m, out);
+    selector s(m, out, options);
     if (auto r = s.run(); !r) {
         return std::unexpected(r.error());
     }

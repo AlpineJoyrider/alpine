@@ -15,6 +15,7 @@ lil::module
             └─ optimize_machine_code  O1 and up: peephole rewrites and block placement
             └─ lower_frame           fall-through layout; frame offsets; prologue, epilogues
                                      and callee-saved registers
+              └─ outline_machine_code  Os and Oz: repeated sequences become shared functions
                  └─ encode         MIR → bytes and relocations
                       └─ emit_object     obj::object_file (ELF writer: obj::write_elf_relocatable)
                            └─ link::link_executable   static ELF executable
@@ -156,6 +157,41 @@ GCC `-O1` 0.16 s), `collatz` matches GCC `-O2`, and `particles` beats it (0.07 s
 Not done yet: a live-range-splitting allocator, machine LICM and CSE, instruction scheduling,
 shrink-wrapping and omitting the frame pointer.
 
+## Optimizing for size (Os and Oz)
+
+`x86::compile_options` tells the backend what to optimize for: `optimize` (O1 and up), `size`
+(Os and Oz) and `min_size` (Oz). Some of the work helps every level:
+
+- **Branch relaxation (all levels):** jumps and conditional jumps to blocks start in their 2-byte
+  rel8 form and grow to rel32 only when the target is out of reach. Growing one branch can push
+  another out of reach, so layout repeats until nothing grows.
+- **Narrow zero extension (all levels):** zero-extending an odd width below 32 bits (such as an
+  `i1`) is `mov r32, src; and r32, mask` instead of two 64-bit shifts.
+
+At Os and Oz:
+
+- **No function alignment:** functions follow each other without padding to 16 bytes.
+- **Machine outliner** (`outline_machine_code`, `src/x86/outliner.cpp`): after frame lowering,
+  instruction sequences that repeat across the module move into local functions named
+  `__alpine_outlined_N`, compared by their encodings (bytes and relocations). A sequence in the
+  middle of a block becomes `call`, and the outlined function ends with `ret`; because the call
+  moves rsp, such a sequence may not push, pop, call or name rsp. A sequence that ends its block
+  with `ret` becomes `jmp` instead, which leaves the stack alone, so it may contain all of those:
+  shared epilogues and the calls before them leave this way. Candidates of up to 32 instructions
+  are taken greedily, the largest saving first: n copies of b bytes save
+  `n * (b - 5) - (b + 1)` bytes (`b` for a tail).
+
+At Oz only, where size costs some speed:
+
+- unsigned division by a constant is `div` instead of the multiplication by a magic number;
+- `mov r, k` for a constant that fits in a signed byte is `push k; pop r` (3 bytes instead of 5
+  to 7; nothing lives below rsp).
+
+On the benchmarks (`.text` bytes of all six files), part 6's O2 produced 1856 bytes; O2 now
+produces 1751, Os 1500 and Oz 1393. Branch relaxation also made O2 code faster: `fib` 0.52 s to
+0.48 s, `collatz` 0.89 s to 0.80 s. Oz costs speed only where it trades: `sieve` takes 0.34 s
+against 0.24 s at O2, from `div`.
+
 ## Alpine assembly (provisional)
 
 `alpine build --emit=asm` prints MIR after frame lowering. The syntax is provisional and will be
@@ -278,7 +314,8 @@ deterministic. `alpine build --emit=lib` and `alpine archive` produce them.
   ELF objects, and link and run small hand-made objects.
 - Every LIL file test that runs code is also compiled natively on Linux x86-64; the program's
   output must match the interpreter's exactly, including where an error stops it. Each such test
-  runs again after the `-O1` pipeline, compiled with the O1 backend.
+  runs again after the `-O1`, `-O2`, `-O3`, `-Os` and `-Oz` pipelines, compiled with the backend
+  of the same level. `run_outlined.lil` makes the outliner share both a called run and a tail.
   `run_register_pressure.lil` keeps 20 values live across calls, divisions and a loop, so the
   allocator spills and uses callee-saved registers.
 - `abi/structs_O1` repeats the C ABI checks with Alpine at `-O1` and the C driver at GCC `-O2`,

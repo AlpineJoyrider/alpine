@@ -1,0 +1,151 @@
+; RUN: run @main 7
+; The machine outliner (Os, Oz): these functions share their epilogues (each keeps values
+; in callee-saved registers across a call) and a run of arithmetic, which Os and Oz move
+; into shared outlined functions. Every level must print the same.
+
+extern func @print_i64(i64)
+
+export func @mix0(i64 %x, i64 %y) -> i64 {
+entry:
+    %s = add i64 %x, 3
+    %v0_0 = mul i64 %s, 31
+    %v0_1 = xor i64 %v0_0, %y
+    %v0_2 = add i64 %v0_1, 17
+    %v0_3 = shl i64 %v0_2, 3
+    %v0_4 = sub i64 %v0_3, %y
+    %v0_5 = xor i64 %v0_4, 12345
+    call void @print_i64(i64 %v0_5)
+    %v1_0 = mul i64 %v0_5, 31
+    %v1_1 = xor i64 %v1_0, %y
+    %v1_2 = add i64 %v1_1, 17
+    %v1_3 = shl i64 %v1_2, 3
+    %v1_4 = sub i64 %v1_3, %y
+    %v1_5 = xor i64 %v1_4, 12345
+    call void @print_i64(i64 %v1_5)
+    %v2_0 = mul i64 %v1_5, 31
+    %v2_1 = xor i64 %v2_0, %y
+    %v2_2 = add i64 %v2_1, 17
+    %v2_3 = shl i64 %v2_2, 3
+    %v2_4 = sub i64 %v2_3, %y
+    %v2_5 = xor i64 %v2_4, 12345
+    call void @print_i64(i64 %v2_5)
+    %r = add i64 %v2_5, %x
+    %r2 = add i64 %r, %y
+    ret %r2
+}
+
+export func @mix1(i64 %x, i64 %y) -> i64 {
+entry:
+    %s = add i64 %x, 5
+    %v0_0 = mul i64 %s, 31
+    %v0_1 = xor i64 %v0_0, %y
+    %v0_2 = add i64 %v0_1, 17
+    %v0_3 = shl i64 %v0_2, 3
+    %v0_4 = sub i64 %v0_3, %y
+    %v0_5 = xor i64 %v0_4, 12345
+    call void @print_i64(i64 %v0_5)
+    %v1_0 = mul i64 %v0_5, 31
+    %v1_1 = xor i64 %v1_0, %y
+    %v1_2 = add i64 %v1_1, 17
+    %v1_3 = shl i64 %v1_2, 3
+    %v1_4 = sub i64 %v1_3, %y
+    %v1_5 = xor i64 %v1_4, 12345
+    call void @print_i64(i64 %v1_5)
+    %v2_0 = mul i64 %v1_5, 31
+    %v2_1 = xor i64 %v2_0, %y
+    %v2_2 = add i64 %v2_1, 17
+    %v2_3 = shl i64 %v2_2, 3
+    %v2_4 = sub i64 %v2_3, %y
+    %v2_5 = xor i64 %v2_4, 12345
+    call void @print_i64(i64 %v2_5)
+    %r = add i64 %v2_5, %x
+    %r2 = add i64 %r, %y
+    ret %r2
+}
+
+export func @mix2(i64 %x, i64 %y) -> i64 {
+entry:
+    %s = add i64 %x, 9
+    %v0_0 = mul i64 %s, 31
+    %v0_1 = xor i64 %v0_0, %y
+    %v0_2 = add i64 %v0_1, 17
+    %v0_3 = shl i64 %v0_2, 3
+    %v0_4 = sub i64 %v0_3, %y
+    %v0_5 = xor i64 %v0_4, 12345
+    call void @print_i64(i64 %v0_5)
+    %v1_0 = mul i64 %v0_5, 31
+    %v1_1 = xor i64 %v1_0, %y
+    %v1_2 = add i64 %v1_1, 17
+    %v1_3 = shl i64 %v1_2, 3
+    %v1_4 = sub i64 %v1_3, %y
+    %v1_5 = xor i64 %v1_4, 12345
+    call void @print_i64(i64 %v1_5)
+    %v2_0 = mul i64 %v1_5, 31
+    %v2_1 = xor i64 %v2_0, %y
+    %v2_2 = add i64 %v2_1, 17
+    %v2_3 = shl i64 %v2_2, 3
+    %v2_4 = sub i64 %v2_3, %y
+    %v2_5 = xor i64 %v2_4, 12345
+    call void @print_i64(i64 %v2_5)
+    %r = add i64 %v2_5, %x
+    %r2 = add i64 %r, %y
+    ret %r2
+}
+
+export func @mix3(i64 %x, i64 %y) -> i64 {
+entry:
+    %s = add i64 %x, 11
+    %v0_0 = mul i64 %s, 31
+    %v0_1 = xor i64 %v0_0, %y
+    %v0_2 = add i64 %v0_1, 17
+    %v0_3 = shl i64 %v0_2, 3
+    %v0_4 = sub i64 %v0_3, %y
+    %v0_5 = xor i64 %v0_4, 12345
+    call void @print_i64(i64 %v0_5)
+    %v1_0 = mul i64 %v0_5, 31
+    %v1_1 = xor i64 %v1_0, %y
+    %v1_2 = add i64 %v1_1, 17
+    %v1_3 = shl i64 %v1_2, 3
+    %v1_4 = sub i64 %v1_3, %y
+    %v1_5 = xor i64 %v1_4, 12345
+    call void @print_i64(i64 %v1_5)
+    %v2_0 = mul i64 %v1_5, 31
+    %v2_1 = xor i64 %v2_0, %y
+    %v2_2 = add i64 %v2_1, 17
+    %v2_3 = shl i64 %v2_2, 3
+    %v2_4 = sub i64 %v2_3, %y
+    %v2_5 = xor i64 %v2_4, 12345
+    call void @print_i64(i64 %v2_5)
+    %r = add i64 %v2_5, %x
+    %r2 = add i64 %r, %y
+    ret %r2
+}
+
+func @main(i64 %n) {
+entry:
+    %m0 = call i64 @mix0(i64 %n, i64 2)
+    call void @print_i64(i64 %m0)
+    %m1 = call i64 @mix1(i64 %n, i64 3)
+    call void @print_i64(i64 %m1)
+    %m2 = call i64 @mix2(i64 %n, i64 4)
+    call void @print_i64(i64 %m2)
+    %m3 = call i64 @mix3(i64 %n, i64 5)
+    call void @print_i64(i64 %m3)
+    ret
+}
+; CHECK: print: 14879
+; CHECK-NEXT: print: 3702439
+; CHECK-NEXT: print: 918192743
+; CHECK-NEXT: print: 918192752
+; CHECK-NEXT: print: 15364
+; CHECK-NEXT: print: 3806276
+; CHECK-NEXT: print: 943952452
+; CHECK-NEXT: print: 943952462
+; CHECK-NEXT: print: 8221
+; CHECK-NEXT: print: 2043013
+; CHECK-NEXT: print: 506663237
+; CHECK-NEXT: print: 506663248
+; CHECK-NEXT: print: 8674
+; CHECK-NEXT: print: 2155362
+; CHECK-NEXT: print: 534542178
+; CHECK-NEXT: print: 534542190

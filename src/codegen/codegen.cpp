@@ -9,7 +9,11 @@ namespace alpine::codegen {
 std::expected<obj::object_file, std::string> compile(const lil::module& m, const options& opts) {
     const triple& target = m.target();
     if (target.arch == arch::x86_64) {
-        return x86::compile(m, opts.opt != opt_level::o0);
+        x86::compile_options x;
+        x.optimize = opts.opt != opt_level::o0;
+        x.size = opts.opt == opt_level::os || opts.opt == opt_level::oz;
+        x.min_size = opts.opt == opt_level::oz;
+        return x86::compile(m, x);
     }
     return std::unexpected("no backend for " + target.to_string() + " yet");
 }
