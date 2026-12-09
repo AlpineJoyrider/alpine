@@ -304,6 +304,8 @@ public:
 
     void append(instruction* inst);
     void insert_before(instruction* position, instruction* inst);
+    /// Moves every instruction of other to the end of this block, keeping their operands.
+    void splice_from(basic_block& other);
 
     [[nodiscard]] source_location location() const { return location_; }
     void set_location(source_location l) { location_ = l; }

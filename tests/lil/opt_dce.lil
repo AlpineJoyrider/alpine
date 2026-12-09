@@ -1,0 +1,33 @@
+; RUN: opt dce
+; Dead-code elimination removes unused instructions without side effects, including chains,
+; and keeps stores, calls, volatile loads and divisions that might trap.
+
+extern func @print_i64(i64)
+
+func @f(i64 %x, i64 %y, ptr %p) -> i64 {
+entry:
+    %a = add i64 %x, %y
+    %b = mul i64 %a, %a
+    %c = xor i64 %b, 7
+    %d = load i64, %p
+    %e = load.volatile i64, %p
+    %q1 = udiv i64 %x, %y
+    %q2 = udiv i64 %x, 4
+    %q3 = sdiv i64 %x, -1
+    %q4 = srem i64 %x, 3
+    store i64 %x, %p
+    call void @print_i64(i64 %x)
+    %live = sub i64 %x, 1
+    ret %live
+}
+
+; CHECK: func @f(i64 %x, i64 %y, ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %e = load.volatile i64, %p
+; CHECK-NEXT:     %q1 = udiv i64 %x, %y
+; CHECK-NEXT:     %q3 = sdiv i64 %x, -1
+; CHECK-NEXT:     store i64 %x, %p
+; CHECK-NEXT:     call void @print_i64(i64 %x)
+; CHECK-NEXT:     %live = sub i64 %x, 1
+; CHECK-NEXT:     ret %live
+; CHECK-NEXT: }

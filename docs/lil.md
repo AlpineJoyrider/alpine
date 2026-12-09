@@ -49,6 +49,9 @@ export func @main() -> i32 { ... }           ; exported definition
 func @helper(i32 %x) { ... }                 ; internal, returns void
 ```
 
+A byte string `c"..."` can initialize a global of any type whose size (padding included) is the
+string's length, such as a struct laid out in memory: `const @p : {i8, i32} = c"\01\00\00\00\02\00\00\00"`.
+
 ## Functions and blocks
 
 A function body is a list of blocks. The first block is the entry block; it takes no

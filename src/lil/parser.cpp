@@ -901,9 +901,12 @@ private:
             init.which = initializer::kind::zero;
         } else if (at(token_kind::c_string)) {
             const token& s = advance();
-            if (!t->is_array() || !t->element()->is_integer(8) || t->count() != s.text.size()) {
+            // The bytes of the whole value, padding included (any type of that size).
+            u64 size = module_->layout().alloc_size(t);
+            if (size != s.text.size()) {
                 return error_at(s, "a byte string of length " + std::to_string(s.text.size()) +
-                                       " needs type [" + std::to_string(s.text.size()) + " x i8]");
+                                       " cannot initialize " + t->to_string() + " (" +
+                                       std::to_string(size) + " bytes)");
             }
             init.which = initializer::kind::bytes;
             init.bytes = module_->intern(s.text);
@@ -983,6 +986,16 @@ private:
         return true;
     }
 
+    /// Whether the "(" at tokens_[open] closes on the same line and is followed by ":".
+    [[nodiscard]] bool label_with_params(usize open, usize end) const {
+        for (usize i = open + 1; i < end && !tokens_[i].line_start; ++i) {
+            if (tokens_[i].kind == token_kind::rparen) {
+                return i + 1 < end && tokens_[i + 1].kind == token_kind::colon;
+            }
+        }
+        return false;
+    }
+
     /// Finds every label line and creates its block with typed parameters, so that branches
     /// to later blocks know the parameter types of their arguments.
     bool scan_blocks(pending_function& f) {
@@ -1000,8 +1013,9 @@ private:
             }
             if (t.kind == token_kind::identifier &&
                 parse_opcode(t.text.substr(0, t.text.find('.')))) {
-                // An opcode such as "call" followed by "(" is not a label.
-                if (after.kind != token_kind::colon) {
+                // An opcode such as "call" followed by "(" is not a label, unless the
+                // parenthesized list is followed by ":" (a label like "or.end(i1 %x):").
+                if (after.kind != token_kind::colon && !label_with_params(i + 1, f.body_end)) {
                     continue;
                 }
             }

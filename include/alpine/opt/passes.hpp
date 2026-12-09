@@ -1,0 +1,32 @@
+#pragma once
+
+#include "alpine/lil/dominators.hpp"
+#include "alpine/opt/pass.hpp"
+
+namespace alpine::opt {
+
+// Analyses.
+
+/// The dominator tree of a function.
+struct dominators {
+    using result = lil::dominator_tree;
+    static constexpr bool cfg_only = true;
+    static result run(lil::function& f, analysis_manager&) { return lil::dominator_tree(f); }
+};
+
+// Transformations. Each is also registered under its name for textual pipelines.
+
+/// "dce": deletes instructions whose results are unused and that have no other effect.
+[[nodiscard]] std::unique_ptr<function_pass> create_dce();
+
+/// "simplify-cfg": folds branches on constants, deletes unreachable blocks, merges a block
+/// into its only predecessor, and bypasses blocks that only jump elsewhere.
+[[nodiscard]] std::unique_ptr<function_pass> create_simplify_cfg();
+
+// Helpers shared by passes.
+
+/// Whether deleting i, when nothing uses its result, could change what the program does:
+/// stores, calls, volatile loads, terminators, and divisions that may trap.
+[[nodiscard]] bool has_side_effects(const lil::instruction& i);
+
+} // namespace alpine::opt

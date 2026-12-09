@@ -54,6 +54,9 @@ add_library(alpine
   src/obj/archive.cpp
   src/obj/elf.cpp
   src/link/linker.cpp
+  src/opt/dce.cpp
+  src/opt/pass_manager.cpp
+  src/opt/simplify_cfg.cpp
   src/codegen/codegen.cpp
   src/hil/checker.cpp
   src/hil/lower.cpp

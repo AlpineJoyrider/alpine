@@ -1,0 +1,20 @@
+; RUN: print
+; Block labels may start with an opcode name, even with parameters, and a byte string can
+; initialize a global of any type with the same size (padding included).
+
+const @defaults : {i1, i16, [3 x i64], f32} = c"\01\00\FD\FF\00\00\00\00\0A\00\00\00\00\00\00\00\EC\FF\FF\FF\FF\FF\FF\FF\00\00\00\00\00\00\00\00\00\00\00?\00\00\00\00"
+
+func @either(i1 %a, i1 %b) -> i1 {
+entry:
+    br %a, or.end(true), or.rhs
+or.rhs:
+    jmp or.end(%b)
+or.end(i1 %r):
+    ret %r
+}
+
+; CHECK: const @defaults : {i1, i16, [3 x i64], f32} = c"\01\00\FD\FF
+; CHECK: br %a, or.end(true), or.rhs
+; CHECK-NEXT: or.rhs:
+; CHECK-NEXT: jmp or.end(%b)
+; CHECK-NEXT: or.end(i1 %r):

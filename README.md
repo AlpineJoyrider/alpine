@@ -9,9 +9,11 @@ machine code for the chosen target, and links executables and libraries itself.
 > native backend: x86-64 machine IR, an encoder, O0 code generation, ELF objects and a static
 > linker that builds Linux executables. Milestone 3 adds HIL: a parser, type checker, printer
 > and lowering to LIL. Milestone 4 completes x86-64 Linux: floats, 128-bit integers, structs
-> by value under the C ABI, static archives, shared libraries and dynamic executables. See
-> [the design](docs/design.md) for the full plan,
-> [the HIL reference](docs/hil.md) and [code generation](docs/codegen.md).
+> by value under the C ABI, static archives, shared libraries and dynamic executables.
+> Milestone 5 (in progress) adds the optimizer: a pass manager with textual pipelines and `-O1`,
+> dead-code elimination and CFG simplification so far. See [the design](docs/design.md) for the
+> full plan, [the HIL reference](docs/hil.md), [code generation](docs/codegen.md) and
+> [optimization](docs/optimization.md).
 
 ## The layers
 
@@ -79,6 +81,7 @@ ctest --test-dir build
 alpine lil fmt program.lil              # parse, verify and pretty-print
 alpine lil verify program.lil           # report errors only
 alpine lil run program.lil @main 5      # interpret a function with integer arguments
+alpine lil opt program.lil              # optimize at -O1 and print (or --passes=dce,...)
 
 alpine hil fmt program.hil              # parse and print in canonical form
 alpine hil check program.hil            # type-check and report errors
@@ -86,6 +89,7 @@ alpine hil lower program.hil            # print the LIL the program lowers to
 alpine hil run program.hil main 5       # interpret a HIL function
 
 alpine build examples/hello.hil -o hello              # compile and link an executable
+alpine build examples/hello.hil -O1 -o hello          # optimize first (-O0 is the default)
 alpine build program.lil helper.o -o program --strip  # link in other ELF objects, strip symbols
 alpine build program.lil --emit=obj -o program.o      # write an ELF object file
 alpine build program.lil --emit=asm -o program.s      # print the generated assembly

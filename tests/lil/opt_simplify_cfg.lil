@@ -1,0 +1,122 @@
+; RUN: opt simplify-cfg
+; CFG simplification folds constant and redundant branches, removes unreachable blocks,
+; skips empty forwarding blocks and merges straight-line chains.
+
+; A constant condition picks one edge; the other side becomes unreachable and goes away.
+func @constant_branch(i64 %x) -> i64 {
+entry:
+    br true, yes(%x), no
+yes(i64 %v):
+    %w = add i64 %v, 1
+    jmp done(%w)
+no:
+    jmp done(0)
+done(i64 %r):
+    ret %r
+}
+
+; CHECK: func @constant_branch
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %w = add i64 %x, 1
+; CHECK-NEXT:     ret %w
+; CHECK-NEXT: }
+
+; Both edges of a br are the same.
+func @same_edges(i1 %c, i64 %x) -> i64 {
+entry:
+    br %c, next(%x), next(%x)
+next(i64 %v):
+    ret %v
+}
+
+; CHECK: func @same_edges
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret %x
+; CHECK-NEXT: }
+
+; A switch on a constant takes the matching case, or the default.
+func @constant_switch() -> i64 {
+entry:
+    switch i8 2, other [1: one, 2: two]
+one:
+    ret 1
+two:
+    switch i8 9, other [1: one]
+other:
+    ret 0
+}
+
+; CHECK: func @constant_switch
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 0
+; CHECK-NEXT: }
+
+; Empty blocks are skipped: the conditional edges go straight to their destinations, and
+; arguments of the last jump move to the new edges.
+func @forwarding(i1 %c, i64 %x) -> i64 {
+entry:
+    br %c, a, b
+a:
+    jmp a2
+a2:
+    jmp done(%x)
+b:
+    jmp done(7)
+done(i64 %r):
+    ret %r
+}
+
+; CHECK: func @forwarding
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, done(%x), done(7)
+; CHECK-NEXT: done(i64 %r):
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; An empty infinite loop becomes a self-loop (and the pass terminates).
+func @spin(i1 %c) {
+entry:
+    br %c, loop, out
+loop:
+    jmp loop2
+loop2:
+    jmp loop
+out:
+    ret
+}
+
+; CHECK: func @spin
+; CHECK: loop:
+; CHECK-NEXT:     jmp loop
+; CHECK: out:
+
+; A loop keeps its header, and the body chain merges into one block.
+func @loop(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, exit
+body:
+    %s = add i64 %sum, %i
+    jmp step
+step:
+    %j = add i64 %i, 1
+    jmp head(%j, %s)
+exit:
+    ret %sum
+}
+
+; CHECK: func @loop
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0, 0)
+; CHECK-NEXT: head(i64 %i, i64 %sum):
+; CHECK-NEXT:     %more = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %more, body, exit
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %s = add i64 %sum, %i
+; CHECK-NEXT:     %j = add i64 %i, 1
+; CHECK-NEXT:     jmp head(%j, %s)
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret %sum
+; CHECK-NEXT: }

@@ -77,6 +77,14 @@ void basic_block::append(instruction* inst) {
     instructions_.push_back(inst);
 }
 
+void basic_block::splice_from(basic_block& other) {
+    while (instruction* inst = other.instructions_.front()) {
+        other.instructions_.remove(inst);
+        inst->parent_ = this;
+        instructions_.push_back(inst);
+    }
+}
+
 void basic_block::insert_before(instruction* position, instruction* inst) {
     ALPINE_ASSERT(inst->parent_ == nullptr);
     inst->parent_ = this;
