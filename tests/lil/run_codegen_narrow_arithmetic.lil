@@ -1,0 +1,56 @@
+; RUN: run @main
+; Narrow integers: wrapping, signed and unsigned division, shifts and comparisons.
+
+extern func @print_i64(i64)
+
+func @show8(i8 %v) {
+entry:
+    %w = sext i8 %v to i64
+    call void @print_i64(i64 %w)
+    ret
+}
+
+func @main() -> i32 {
+entry:
+    %a = add i8 120, 10
+    call void @show8(i8 %a)
+    %b = sdiv i8 -100, 7
+    call void @show8(i8 %b)
+    %c = udiv i8 200, 7
+    %cw = zext i8 %c to i64
+    call void @print_i64(i64 %cw)
+    %d = srem i8 -100, 7
+    call void @show8(i8 %d)
+    %e = ashr i8 -128, 3
+    call void @show8(i8 %e)
+    %f = lshr i8 -128, 3
+    call void @show8(i8 %f)
+    %g = shl i16 1, 15
+    %gw = sext i16 %g to i64
+    call void @print_i64(i64 %gw)
+    %lt_signed = icmp.slt i8 -1, 1
+    %lt_unsigned = icmp.ult i8 -1, 1
+    %x = zext i1 %lt_signed to i64
+    %y = zext i1 %lt_unsigned to i64
+    call void @print_i64(i64 %x)
+    call void @print_i64(i64 %y)
+    %h = mul i32 65536, 65536
+    %hw = zext i32 %h to i64
+    call void @print_i64(i64 %hw)
+    %odd = add i7 63, 1
+    %oddw = sext i7 %odd to i64
+    call void @print_i64(i64 %oddw)
+    ret 0
+}
+
+; CHECK: print: -126
+; CHECK-NEXT: print: -14
+; CHECK-NEXT: print: 28
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: -16
+; CHECK-NEXT: print: 16
+; CHECK-NEXT: print: -32768
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -64

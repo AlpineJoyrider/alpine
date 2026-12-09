@@ -1,0 +1,75 @@
+; Output helpers linked into natively compiled LIL tests. They print exactly what the
+; interpreter-based test runner prints, so the two outputs can be compared byte for byte.
+
+extern func @alpine_rt_write(i32, ptr, i64) -> i64
+
+const @print_prefix : [7 x i8] = c"print: "
+const @result_prefix : [8 x i8] = c"result: "
+const @void_text : [5 x i8] = c"void\0A"
+
+func @write_char(i8 %c) {
+entry:
+    %slot = alloca i8
+    store i8 %c, %slot
+    %n = call i64 @alpine_rt_write(i32 1, ptr %slot, i64 1)
+    ret
+}
+
+; Writes a signed decimal number.
+func @write_decimal(i64 %v) {
+entry:
+    %buffer = alloca [24 x i8]
+    %negative = icmp.slt i64 %v, 0
+    br %negative, minus, digits(%v)
+minus:
+    call void @write_char(i8 45)
+    %magnitude = sub i64 0, %v
+    jmp digits(%magnitude)
+digits(i64 %x):
+    jmp loop(%x, 24)
+loop(i64 %n, i64 %position):
+    %quotient = udiv i64 %n, 10
+    %remainder = urem i64 %n, 10
+    %digit = add i64 %remainder, 48
+    %char = trunc i64 %digit to i8
+    %next = sub i64 %position, 1
+    %address = ptradd %buffer, i64 %next
+    store i8 %char, %address
+    %done = icmp.eq i64 %quotient, 0
+    br %done, finish(%next), loop(%quotient, %next)
+finish(i64 %start):
+    %text = ptradd %buffer, i64 %start
+    %length = sub i64 24, %start
+    %written = call i64 @alpine_rt_write(i32 1, ptr %text, i64 %length)
+    ret
+}
+
+export func @print_i64(i64 %v) {
+entry:
+    %n = call i64 @alpine_rt_write(i32 1, ptr @print_prefix, i64 7)
+    call void @write_decimal(i64 %v)
+    call void @write_char(i8 10)
+    ret
+}
+
+export func @putchar(i32 %c) -> i32 {
+entry:
+    %byte = trunc i32 %c to i8
+    call void @write_char(i8 %byte)
+    ret %c
+}
+
+export func @alpine_test_result(i64 %v) {
+entry:
+    %n = call i64 @alpine_rt_write(i32 1, ptr @result_prefix, i64 8)
+    call void @write_decimal(i64 %v)
+    call void @write_char(i8 10)
+    ret
+}
+
+export func @alpine_test_result_void() {
+entry:
+    %n = call i64 @alpine_rt_write(i32 1, ptr @result_prefix, i64 8)
+    %m = call i64 @alpine_rt_write(i32 1, ptr @void_text, i64 5)
+    ret
+}

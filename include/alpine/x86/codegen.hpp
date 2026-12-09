@@ -1,0 +1,38 @@
+#pragma once
+
+#include "alpine/lil/ir.hpp"
+#include "alpine/mir/mir.hpp"
+#include "alpine/obj/object.hpp"
+
+#include <expected>
+#include <string>
+
+namespace alpine::x86 {
+
+/// Lowers a verified LIL module to x86-64 machine IR with virtual registers, using the fast
+/// O0 strategy: every value lives in its own virtual register, and nothing is optimized.
+///
+/// Supported for now: integers up to 64 bits, pointers, memory, calls (SysV ABI) and all
+/// control flow. Floats, vectors and wider integers are reported as unsupported.
+[[nodiscard]] std::expected<mir::module, std::string> select_instructions(const lil::module& m);
+
+/// The O0 register allocator: gives every virtual register a stack slot, and loads and
+/// stores it around each instruction through the scratch registers r10 and r11.
+[[nodiscard]] std::expected<void, std::string> allocate_registers_fast(mir::function& f);
+
+/// Assigns frame offsets, rewrites frame references to rbp-relative memory, and inserts the
+/// prologue and epilogues.
+void lower_frame(mir::function& f);
+
+/// Encodes machine functions and data into a relocatable object.
+[[nodiscard]] std::expected<obj::object_file, std::string> emit_object(const mir::module& m,
+                                                                       std::string name);
+
+/// The whole O0 pipeline: instruction selection, register allocation, frame lowering, encoding.
+[[nodiscard]] std::expected<obj::object_file, std::string> compile(const lil::module& m);
+
+/// The startup code and system call wrappers that freestanding Linux executables need:
+/// _start (calls main_symbol and exits with its result), alpine_rt_write and alpine_rt_exit.
+[[nodiscard]] obj::object_file linux_runtime(std::string_view main_symbol = "main");
+
+} // namespace alpine::x86

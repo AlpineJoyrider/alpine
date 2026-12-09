@@ -5,8 +5,10 @@ hands Alpine a program in one of its intermediate languages, and Alpine optimize
 machine code for the chosen target, and links executables and libraries itself.
 
 > **Status:** early development. Milestone 1 (the LIL core) is done: LIL types, IR, builder,
-> text parser and printer, verifier and a checking interpreter. Code generation comes next.
-> See [the design](docs/design.md) for the full plan.
+> text parser and printer, verifier and a checking interpreter. Milestone 2 adds the first
+> native backend: x86-64 machine IR, an encoder, O0 code generation, ELF objects and a static
+> linker that builds Linux executables. HIL comes next. See [the design](docs/design.md) for the
+> full plan and [code generation](docs/codegen.md) for how the backend works.
 
 ## The layers
 
@@ -54,7 +56,15 @@ ctest --test-dir build
 alpine lil fmt program.lil              # parse, verify and pretty-print
 alpine lil verify program.lil           # report errors only
 alpine lil run program.lil @main 5      # interpret a function with integer arguments
+
+alpine build examples/hello.lil -o hello              # compile and link an executable
+alpine build program.lil helper.o -o program --strip  # link in other ELF objects, strip symbols
+alpine build program.lil --emit=obj -o program.o      # write an ELF object file
+alpine build program.lil --emit=asm -o program.s      # print the generated assembly
 ```
+
+Executables are static x86-64 Linux programs. The entry point calls the exported LIL function
+`@main`, and its result becomes the exit status.
 
 ## Using the library
 
@@ -81,11 +91,14 @@ bool ok = alpine::lil::verify(m, diags);
 ## Repository layout
 
 ```
-include/alpine/   public headers (support, target, lil)
+include/alpine/   public headers (support, target, lil, mir, x86, obj, link, codegen)
 src/              library sources
 tools/alpine/     the alpine command-line tool
+examples/         small LIL programs
 tests/unit/       unit tests (in-house test framework, no dependencies)
-tests/lil/        LIL file tests checked with a small FileCheck
+tests/lil/        LIL file tests checked with a small FileCheck, and run natively
+tests/native/     the LIL support library native test programs link against
+tests/cli/        end-to-end tests of the command-line tool
 docs/             design notes and language references
 ```
 

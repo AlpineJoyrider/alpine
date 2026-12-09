@@ -4,14 +4,21 @@
 //   alpine lil fmt <file>                  parse, verify and print a LIL file
 //   alpine lil verify <file>               parse and verify a LIL file
 //   alpine lil run <file> [@func] [ints]   interpret a function (default @main)
+//   alpine build <file.lil> [objects...] -o <out> [--emit=exe|obj|asm] [--strip]
+//                                          compile, and link a static x86-64 Linux executable
 
+#include "alpine/codegen/codegen.hpp"
 #include "alpine/context.hpp"
 #include "alpine/lil/interpreter.hpp"
 #include "alpine/lil/parser.hpp"
 #include "alpine/lil/printer.hpp"
 #include "alpine/lil/verifier.hpp"
+#include "alpine/obj/elf.hpp"
+#include "alpine/x86/codegen.hpp"
+#include "alpine/x86/x86.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -22,11 +29,14 @@ namespace {
 using namespace alpine;
 
 int usage() {
-    std::fprintf(stderr, "usage:\n"
-                         "  alpine version\n"
-                         "  alpine lil fmt <file>\n"
-                         "  alpine lil verify <file>\n"
-                         "  alpine lil run <file> [@function] [integer arguments...]\n");
+    std::fprintf(
+        stderr,
+        "usage:\n"
+        "  alpine version\n"
+        "  alpine lil fmt <file>\n"
+        "  alpine lil verify <file>\n"
+        "  alpine lil run <file> [@function] [integer arguments...]\n"
+        "  alpine build <file.lil> [objects.o...] -o <output> [--emit=exe|obj|asm] [--strip]\n");
     return 2;
 }
 
@@ -38,6 +48,116 @@ std::optional<std::string> read_file(const std::string& path) {
     std::stringstream buffer;
     buffer << in.rdbuf();
     return buffer.str();
+}
+
+bool write_file(const std::string& path, std::span<const u8> bytes, bool executable) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out) {
+        return false;
+    }
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    if (executable) {
+        std::filesystem::permissions(path,
+                                     std::filesystem::perms::owner_exec |
+                                         std::filesystem::perms::group_exec |
+                                         std::filesystem::perms::others_exec,
+                                     std::filesystem::perm_options::add);
+    }
+    return static_cast<bool>(out);
+}
+
+int build_command(const std::vector<std::string>& args) {
+    std::string input;
+    std::string output;
+    std::string emit = "exe";
+    std::vector<std::string> objects;
+    link::options link_options;
+    for (usize i = 0; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a == "-o" && i + 1 < args.size()) {
+            output = args[++i];
+        } else if (a.starts_with("--emit=")) {
+            emit = a.substr(7);
+        } else if (a == "--strip") {
+            link_options.strip = true;
+        } else if (a.ends_with(".o")) {
+            objects.push_back(a);
+        } else if (input.empty()) {
+            input = a;
+        } else {
+            return usage();
+        }
+    }
+    if (input.empty() || output.empty() || (emit != "exe" && emit != "obj" && emit != "asm")) {
+        return usage();
+    }
+    std::optional<std::string> text = read_file(input);
+    if (!text) {
+        std::fprintf(stderr, "alpine: cannot read '%s'\n", input.c_str());
+        return 1;
+    }
+    context ctx;
+    source_manager sources;
+    diagnostic_engine diags(&sources);
+    u32 file = sources.add_buffer(input, std::move(*text));
+    std::unique_ptr<lil::module> m = lil::parse(ctx, sources, file, diags);
+    if (m == nullptr || !lil::verify(*m, diags)) {
+        std::fputs(diags.render().c_str(), stderr);
+        return 1;
+    }
+    if (emit == "asm") {
+        auto machine = x86::select_instructions(*m);
+        if (!machine) {
+            std::fprintf(stderr, "alpine: %s\n", machine.error().c_str());
+            return 1;
+        }
+        std::string listing;
+        for (auto& f : machine->functions) {
+            if (auto r = x86::allocate_registers_fast(*f); !r) {
+                std::fprintf(stderr, "alpine: %s\n", r.error().c_str());
+                return 1;
+            }
+            x86::lower_frame(*f);
+            listing += x86::print(*machine, *f) + "\n";
+        }
+        std::vector<u8> bytes(listing.begin(), listing.end());
+        return write_file(output, bytes, false) ? 0 : 1;
+    }
+    auto object = codegen::compile(*m);
+    if (!object) {
+        std::fprintf(stderr, "alpine: %s\n", object.error().c_str());
+        return 1;
+    }
+    if (emit == "obj") {
+        return write_file(output, obj::write_elf_relocatable(*object), false) ? 0 : 1;
+    }
+    std::vector<obj::object_file> inputs{std::move(*object)};
+    for (const std::string& path : objects) {
+        std::optional<std::string> bytes = read_file(path);
+        if (!bytes) {
+            std::fprintf(stderr, "alpine: cannot read '%s'\n", path.c_str());
+            return 1;
+        }
+        auto parsed = obj::read_elf_relocatable(
+            std::span(reinterpret_cast<const u8*>(bytes->data()), bytes->size()), path);
+        if (!parsed) {
+            std::fprintf(stderr, "alpine: %s\n", parsed.error().c_str());
+            return 1;
+        }
+        inputs.push_back(std::move(*parsed));
+    }
+    auto executable = codegen::link_executable(inputs, link_options);
+    if (!executable) {
+        std::fprintf(stderr, "alpine: link error: %s\n", executable.error().c_str());
+        return 1;
+    }
+    if (!write_file(output, *executable, true)) {
+        std::fprintf(stderr, "alpine: cannot write '%s'\n", output.c_str());
+        return 1;
+    }
+    return 0;
 }
 
 int lil_command(const std::vector<std::string>& args) {
@@ -131,6 +251,9 @@ int main(int argc, char** argv) {
     if (args[0] == "version") {
         std::printf("alpine 0.1.0\n");
         return 0;
+    }
+    if (args[0] == "build") {
+        return build_command({args.begin() + 1, args.end()});
     }
     if (args[0] == "lil") {
         return lil_command({args.begin() + 1, args.end()});

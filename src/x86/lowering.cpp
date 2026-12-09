@@ -1,0 +1,301 @@
+#include "alpine/x86/codegen.hpp"
+#include "alpine/x86/encoder.hpp"
+#include "alpine/x86/x86.hpp"
+
+#include <algorithm>
+#include <unordered_map>
+
+namespace alpine::x86 {
+
+namespace {
+
+using mir::operand;
+using mir::operand_kind;
+using mir::reg;
+
+std::unexpected<std::string> fail(std::string message) {
+    return std::unexpected(std::move(message));
+}
+
+i64 align_to(i64 value, i64 align) {
+    return (value + align - 1) / align * align;
+}
+
+} // namespace
+
+std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
+    constexpr reg scratch[] = {r10, r11};
+    std::vector<i32> slots(f.vreg_count(), -1);
+    auto slot_of = [&](reg v) {
+        i32& s = slots[v - mir::first_virtual];
+        if (s < 0) {
+            s = f.add_frame_object(8, 8);
+        }
+        return s;
+    };
+    auto slot_memory = [&](reg v) {
+        mir::memory m;
+        m.frame = slot_of(v);
+        return operand::mem_ref(m, 8);
+    };
+
+    for (mir::block& b : f.blocks()) {
+        std::vector<mir::instr> rewritten;
+        rewritten.reserve(b.instrs.size() * 2);
+        for (mir::instr& i : b.instrs) {
+            std::vector<std::pair<reg, reg>> assigned; // virtual -> scratch
+            std::vector<reg> loads;
+            std::vector<reg> stores;
+            auto assign = [&](reg v) -> std::expected<reg, std::string> {
+                for (const auto& [virt, phys] : assigned) {
+                    if (virt == v) {
+                        return phys;
+                    }
+                }
+                if (assigned.size() == std::size(scratch)) {
+                    return fail("an instruction uses more than two virtual registers");
+                }
+                reg phys = scratch[assigned.size()];
+                assigned.emplace_back(v, phys);
+                return phys;
+            };
+            for (operand& o : i.ops) {
+                if (o.kind == operand_kind::reg_ref && mir::is_virtual(o.r)) {
+                    reg v = o.r;
+                    auto phys = assign(v);
+                    if (!phys) {
+                        return std::unexpected(phys.error());
+                    }
+                    if (o.use && std::ranges::find(loads, v) == loads.end()) {
+                        loads.push_back(v);
+                    }
+                    if (o.def && std::ranges::find(stores, v) == stores.end()) {
+                        stores.push_back(v);
+                    }
+                    o.r = *phys;
+                } else if (o.kind == operand_kind::mem) {
+                    for (reg* r : {&o.mem.base, &o.mem.index}) {
+                        if (mir::is_virtual(*r)) {
+                            reg v = *r;
+                            auto phys = assign(v);
+                            if (!phys) {
+                                return std::unexpected(phys.error());
+                            }
+                            if (std::ranges::find(loads, v) == loads.end()) {
+                                loads.push_back(v);
+                            }
+                            *r = *phys;
+                        }
+                    }
+                }
+            }
+            auto scratch_of = [&](reg v) {
+                for (const auto& [virt, phys] : assigned) {
+                    if (virt == v) {
+                        return phys;
+                    }
+                }
+                return mir::no_reg;
+            };
+            for (reg v : loads) {
+                rewritten.push_back(
+                    make(op::mov, {operand::def_reg(scratch_of(v), 8), slot_memory(v)}));
+            }
+            rewritten.push_back(std::move(i));
+            for (reg v : stores) {
+                rewritten.push_back(
+                    make(op::mov, {slot_memory(v), operand::use_reg(scratch_of(v), 8)}));
+            }
+        }
+        b.instrs = std::move(rewritten);
+    }
+    return {};
+}
+
+void lower_frame(mir::function& f) {
+    // Frame objects sit below the saved rbp; outgoing stack arguments sit at the bottom.
+    i64 offset = 0;
+    for (mir::frame_object& o : f.frame_objects()) {
+        offset = align_to(offset + static_cast<i64>(o.size),
+                          static_cast<i64>(std::max<u64>(o.align, 1)));
+        o.offset = -offset;
+    }
+    i64 frame_size = align_to(offset + static_cast<i64>(f.outgoing_args_size()), 16);
+
+    for (mir::block& b : f.blocks()) {
+        for (mir::instr& i : b.instrs) {
+            for (operand& o : i.ops) {
+                if (o.kind == operand_kind::mem && o.mem.frame >= 0) {
+                    o.mem.base = rbp;
+                    o.mem.disp +=
+                        static_cast<i32>(f.frame_objects()[static_cast<usize>(o.mem.frame)].offset);
+                    o.mem.frame = -1;
+                }
+            }
+        }
+    }
+
+    std::vector<mir::instr> prologue;
+    prologue.push_back(make(op::push, {operand::use_reg(rbp, 8)}));
+    prologue.push_back(make(op::mov, {operand::def_reg(rbp, 8), operand::use_reg(rsp, 8)}));
+    if (frame_size != 0) {
+        prologue.push_back(
+            make(op::sub, {operand::use_def_reg(rsp, 8), operand::immediate(frame_size, 8)}));
+    }
+    auto& entry = f.blocks().front().instrs;
+    entry.insert(entry.begin(), prologue.begin(), prologue.end());
+
+    for (mir::block& b : f.blocks()) {
+        std::vector<mir::instr> rewritten;
+        for (mir::instr& i : b.instrs) {
+            if (static_cast<op>(i.op) == op::ret) {
+                rewritten.push_back(
+                    make(op::mov, {operand::def_reg(rsp, 8), operand::use_reg(rbp, 8)}));
+                rewritten.push_back(make(op::pop, {operand::def_reg(rbp, 8)}));
+            }
+            rewritten.push_back(std::move(i));
+        }
+        b.instrs = std::move(rewritten);
+    }
+}
+
+std::expected<obj::object_file, std::string> emit_object(const mir::module& m, std::string name) {
+    obj::object_file out;
+    out.name = std::move(name);
+    // One object symbol per module symbol, so relocations can use the same indices.
+    for (const std::string& s : m.symbols()) {
+        obj::symbol sym;
+        sym.name = s;
+        sym.binding = obj::symbol_binding::global;
+        out.add_symbol(sym);
+    }
+
+    obj::section text{".text", obj::section_kind::text, 16, {}, 0, {}};
+    for (const auto& f : m.functions) {
+        auto encoded = encode(*f);
+        if (!encoded) {
+            return std::unexpected(encoded.error());
+        }
+        while (text.bytes.size() % 16 != 0) {
+            text.bytes.push_back(0xcc);
+        }
+        u64 start = text.bytes.size();
+        for (obj::relocation r : encoded->relocs) {
+            r.offset += start;
+            text.relocs.push_back(r);
+        }
+        text.bytes.insert(text.bytes.end(), encoded->code.begin(), encoded->code.end());
+        obj::symbol& sym = out.symbols[m.symbol_index(f->name())];
+        sym.section = 0;
+        sym.value = start;
+        sym.size = encoded->code.size();
+        sym.type = obj::symbol_type::function;
+        sym.binding = f->is_global() ? obj::symbol_binding::global : obj::symbol_binding::local;
+    }
+    out.add_section(std::move(text));
+
+    struct data_section {
+        mir::data_object::kind kind;
+        const char* name;
+        obj::section_kind section;
+    };
+    const data_section kinds[] = {
+        {mir::data_object::kind::rodata, ".rodata", obj::section_kind::rodata},
+        {mir::data_object::kind::data, ".data", obj::section_kind::data},
+        {mir::data_object::kind::bss, ".bss", obj::section_kind::bss},
+    };
+    for (const data_section& k : kinds) {
+        obj::section s{k.name, k.section, 1, {}, 0, {}};
+        bool any = false;
+        u64 size = 0;
+        for (const mir::data_object& d : m.data) {
+            if (d.section != k.kind) {
+                continue;
+            }
+            any = true;
+            s.align = std::max(s.align, d.align);
+            size = static_cast<u64>(align_to(static_cast<i64>(size), static_cast<i64>(d.align)));
+            obj::symbol& sym = out.symbols[m.symbol_index(d.name)];
+            sym.section = static_cast<i32>(out.sections.size());
+            sym.value = size;
+            sym.size = d.size;
+            sym.type = obj::symbol_type::object;
+            sym.binding = d.global ? obj::symbol_binding::global : obj::symbol_binding::local;
+            if (k.section != obj::section_kind::bss) {
+                s.bytes.resize(size, 0);
+                s.bytes.insert(s.bytes.end(), d.bytes.begin(), d.bytes.end());
+                for (const auto& p : d.pointers) {
+                    s.relocs.push_back(
+                        {size + p.offset, p.symbol, obj::reloc_kind::abs64, p.addend});
+                }
+            }
+            size += d.size;
+        }
+        if (any) {
+            if (k.section == obj::section_kind::bss) {
+                s.bss_size = size;
+            }
+            out.add_section(std::move(s));
+        }
+    }
+    return out;
+}
+
+std::expected<obj::object_file, std::string> compile(const lil::module& m) {
+    auto machine = select_instructions(m);
+    if (!machine) {
+        return std::unexpected(machine.error());
+    }
+    for (auto& f : machine->functions) {
+        if (auto r = allocate_registers_fast(*f); !r) {
+            return fail("in function '@" + f->name() + "': " + r.error());
+        }
+        lower_frame(*f);
+    }
+    return emit_object(*machine, std::string(m.name()));
+}
+
+obj::object_file linux_runtime(std::string_view main_symbol) {
+    mir::module m;
+    auto add = [&](const char* name, std::vector<mir::instr> code) {
+        m.symbol(name);
+        auto f = std::make_unique<mir::function>(name);
+        f->add_block("entry");
+        f->blocks()[0].instrs = std::move(code);
+        m.functions.push_back(std::move(f));
+    };
+    mir::memory at_rsp;
+    at_rsp.base = rsp;
+    mir::memory after_argc = at_rsp;
+    after_argc.disp = 8;
+    // The kernel starts a process with argc at [rsp] and argv right above it.
+    add("_start",
+        {
+            make(op::xor_, {operand::use_def_reg(rbp, 4), operand::use_reg(rbp, 4)}),
+            make(op::mov, {operand::def_reg(rdi, 8), operand::mem_ref(at_rsp, 8)}),
+            make(op::lea, {operand::def_reg(rsi, 8), operand::mem_ref(after_argc, 8)}),
+            make(op::and_, {operand::use_def_reg(rsp, 8), operand::immediate(-16, 8)}),
+            make(op::call, {operand::symbol_ref(m.symbol(main_symbol))}),
+            make(op::mov, {operand::def_reg(rdi, 4), operand::use_reg(rax, 4)}),
+            make(op::mov, {operand::def_reg(rax, 4), operand::immediate(231, 4)}), // exit_group
+            make(op::syscall, {}),
+            make(op::ud2, {}),
+        });
+    // i64 alpine_rt_write(i32 fd, ptr buffer, i64 length)
+    add("alpine_rt_write", {
+                               make(op::mov, {operand::def_reg(rax, 4), operand::immediate(1, 4)}),
+                               make(op::syscall, {}),
+                               make(op::ret, {}),
+                           });
+    // never alpine_rt_exit(i32 code)
+    add("alpine_rt_exit", {
+                              make(op::mov, {operand::def_reg(rax, 4), operand::immediate(231, 4)}),
+                              make(op::syscall, {}),
+                              make(op::ud2, {}),
+                          });
+    auto object = emit_object(m, "alpine-rt");
+    ALPINE_ASSERT(object.has_value());
+    return std::move(*object);
+}
+
+} // namespace alpine::x86

@@ -1,0 +1,62 @@
+; RUN: run @main
+; Function pointers in globals, select, pointer comparison and stack arrays.
+
+extern func @print_i64(i64)
+
+func @inc(i64 %x) -> i64 {
+entry:
+    %y = add i64 %x, 1
+    ret %y
+}
+
+func @dec(i64 %x) -> i64 {
+entry:
+    %y = sub i64 %x, 1
+    ret %y
+}
+
+global @ops : [2 x ptr] = zeroinit
+global @first : ptr = @inc
+
+func @main() -> i32 {
+entry:
+    %second = ptradd @ops, i64 8
+    %f = load ptr, @first
+    store ptr %f, @ops
+    store ptr @dec, %second
+    %use_dec = icmp.ne ptr %f, null
+    %slot = select i1 %use_dec, ptr %second, @ops
+    %g = load ptr, %slot
+    %r = call i64 %g(i64 10)
+    call void @print_i64(i64 %r)
+    %h = load ptr, @ops
+    %s = call i64 %h(i64 10)
+    call void @print_i64(i64 %s)
+    %array = alloca [10 x i32]
+    jmp fill(0)
+fill(i64 %i):
+    %offset = mul i64 %i, 4
+    %element = ptradd %array, i64 %offset
+    %value = trunc i64 %i to i32
+    %square = mul i32 %value, %value
+    store i32 %square, %element
+    %next = add i64 %i, 1
+    %full = icmp.eq i64 %next, 10
+    br %full, sum(0, 0), fill(%next)
+sum(i64 %j, i64 %total):
+    %offset2 = mul i64 %j, 4
+    %element2 = ptradd %array, i64 %offset2
+    %v = load i32, %element2
+    %v64 = zext i32 %v to i64
+    %total2 = add i64 %total, %v64
+    %next2 = add i64 %j, 1
+    %finished = icmp.eq i64 %next2, 10
+    br %finished, done(%total2), sum(%next2, %total2)
+done(i64 %result):
+    call void @print_i64(i64 %result)
+    ret 0
+}
+
+; CHECK: print: 9
+; CHECK-NEXT: print: 11
+; CHECK-NEXT: print: 285

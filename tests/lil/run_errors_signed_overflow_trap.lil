@@ -1,0 +1,10 @@
+; RUN: run @f -128
+; Dividing the minimum i8 by -1 overflows and traps, natively as well.
+
+func @f(i8 %x) -> i8 {
+entry:
+    %q = sdiv i8 %x, -1
+    ret %q
+}
+
+; CHECK: error: signed division overflow
