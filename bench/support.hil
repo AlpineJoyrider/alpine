@@ -1,0 +1,28 @@
+// Output for the benchmarks: print_i64 writes "print: <value>\n", like the test runner.
+
+extern i64 alpine_rt_write(i32 fd, ^const u8 data, i64 length);
+
+export void print_i64(i64 v) {
+    [32]u8 buffer;
+    i64 position = 32;
+    u64 magnitude = v as u64;
+    if (v < 0) {
+        magnitude = 0 - (v as u64);
+    }
+    position -= 1;
+    buffer[position as usize] = '\n';
+    while (true) {
+        position -= 1;
+        buffer[position as usize] = ('0' as u64 + magnitude % 10) as u8;
+        magnitude /= 10;
+        if (magnitude == 0) {
+            break;
+        }
+    }
+    if (v < 0) {
+        position -= 1;
+        buffer[position as usize] = '-';
+    }
+    alpine_rt_write(1, "print: ", 7);
+    alpine_rt_write(1, &buffer[position as usize], 32 - position);
+}

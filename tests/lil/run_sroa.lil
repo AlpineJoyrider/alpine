@@ -1,0 +1,138 @@
+; RUN: run @main
+; Shapes SROA rewrites, checked by running them before and after optimization: copies whose
+; source changes before the copy is stored, copies of a slot into itself, slots that are
+; written in one block and read in another, and structs that go through calls.
+
+extern func @print_i64(i64)
+
+func @pair(i64 %a, i64 %b) -> {i64, i32} {
+entry:
+    %s = alloca {i64, i32}
+    store i64 %a, %s
+    %s8 = ptradd %s, i64 8
+    %b32 = trunc i64 %b to i32
+    store i32 %b32, %s8
+    %r = load {i64, i32}, %s
+    ret %r
+}
+
+; The copy reads the struct before the source changes, and stores it after.
+func @copy_then_change(i64 %x) -> i64 {
+entry:
+    %src = alloca {i64, i64}
+    %dst = alloca {i64, i64}
+    store i64 %x, %src
+    %src8 = ptradd %src, i64 8
+    store i64 5, %src8
+    %v = load {i64, i64}, %src
+    store i64 100, %src
+    store {i64, i64} %v, %dst
+    %a = load i64, %dst
+    %b = load i64, %src
+    %dst8 = ptradd %dst, i64 8
+    %c = load i64, %dst8
+    %ab = mul i64 %a, 1000
+    %abc = add i64 %ab, %b
+    %r = add i64 %abc, %c
+    ret %r
+}
+
+; A struct copied onto itself, and its halves swapped through a second slot.
+func @self_copy(i64 %x) -> i64 {
+entry:
+    %s = alloca [2 x i64]
+    store i64 %x, %s
+    %s8 = ptradd %s, i64 8
+    store i64 3, %s8
+    %v = load [2 x i64], %s
+    store [2 x i64] %v, %s
+    %t = alloca [2 x i64]
+    %a = load i64, %s
+    %b = load i64, %s8
+    store i64 %b, %t
+    %t8 = ptradd %t, i64 8
+    store i64 %a, %t8
+    %w = load [2 x i64], %t
+    store [2 x i64] %w, %s
+    %first = load i64, %s
+    %second = load i64, %s8
+    %f10 = mul i64 %first, 10
+    %r = add i64 %f10, %second
+    ret %r
+}
+
+; Fields written on two paths and read after they join, in a loop.
+func @loop(i64 %n) -> i64 {
+entry:
+    %acc = alloca {i64, i64}
+    store i64 0, %acc
+    %acc8 = ptradd %acc, i64 8
+    store i64 1, %acc8
+    jmp head(0)
+head(i64 %i):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %odd = and i64 %i, 1
+    %is_odd = icmp.ne i64 %odd, 0
+    br %is_odd, odd, even
+odd:
+    %s = load i64, %acc
+    %s1 = add i64 %s, %i
+    store i64 %s1, %acc
+    jmp next
+even:
+    %p = load i64, %acc8
+    %p1 = mul i64 %p, 3
+    store i64 %p1, %acc8
+    jmp next
+next:
+    %i1 = add i64 %i, 1
+    jmp head(%i1)
+done:
+    %a = load i64, %acc
+    %b = load i64, %acc8
+    %r = add i64 %a, %b
+    ret %r
+}
+
+; A struct from a call, changed, and passed back to the caller.
+func @through_calls(i64 %x) -> i64 {
+entry:
+    %s = alloca {i64, i32}
+    %v = call {i64, i32} @pair(i64 %x, i64 7)
+    store {i64, i32} %v, %s
+    %s8 = ptradd %s, i64 8
+    %b = load i32, %s8
+    %b2 = add i32 %b, 1
+    store i32 %b2, %s8
+    %w = load {i64, i32}, %s
+    %t = alloca {i64, i32}
+    store {i64, i32} %w, %t
+    %a = load i64, %t
+    %t8 = ptradd %t, i64 8
+    %c = load i32, %t8
+    %c64 = sext i32 %c to i64
+    %a100 = mul i64 %a, 100
+    %r = add i64 %a100, %c64
+    ret %r
+}
+
+func @main() {
+entry:
+    %a = call i64 @copy_then_change(i64 7)
+    call void @print_i64(i64 %a)
+    %b = call i64 @self_copy(i64 4)
+    call void @print_i64(i64 %b)
+    %c = call i64 @loop(i64 10)
+    call void @print_i64(i64 %c)
+    %d = call i64 @through_calls(i64 9)
+    call void @print_i64(i64 %d)
+    ret
+}
+
+; CHECK: print: 7105
+; CHECK-NEXT: print: 34
+; CHECK-NEXT: print: 268
+; CHECK-NEXT: print: 908
+; CHECK-NEXT: result: void

@@ -12,7 +12,8 @@ machine code for the chosen target, and links executables and libraries itself.
 > by value under the C ABI, static archives, shared libraries and dynamic executables.
 > Milestone 5 adds the optimizer: a pass manager with textual pipelines and `-O1`, mem2reg,
 > SCCP, instruction combining, CSE, dead-code elimination, CFG simplification, a small inliner,
-> and an O1 backend with linear-scan register allocation. See [the design](docs/design.md)
+> and an O1 backend with linear-scan register allocation. Milestone 6, in progress, adds `-O2`,
+> `-O3`, `-Os` and `-Oz`; so far SROA, loop and alias analyses, and a benchmark harness. See [the design](docs/design.md)
 > for the full plan, [the HIL reference](docs/hil.md), [code generation](docs/codegen.md) and
 > [optimization](docs/optimization.md).
 
@@ -146,7 +147,7 @@ bool ok = alpine::lil::verify(m, diags);
 ## Repository layout
 
 ```
-include/alpine/   public headers (support, target, hil, lil, mir, x86, obj, link, codegen)
+include/alpine/   public headers (support, target, hil, lil, opt, mir, x86, obj, link, codegen)
 src/              library sources
 tools/alpine/     the alpine command-line tool
 examples/         small LIL programs
@@ -155,6 +156,7 @@ tests/hil/        HIL file tests: printing, lowering, errors, and programs run n
 tests/lil/        LIL file tests checked with a small FileCheck, and run natively
 tests/native/     the LIL support library native test programs link against
 tests/cli/        end-to-end tests of the command-line tool
+bench/            benchmarks in HIL and C, and a script that times them
 docs/             design notes and language references
 ```
 

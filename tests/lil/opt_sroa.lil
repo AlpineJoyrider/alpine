@@ -1,0 +1,135 @@
+; RUN: opt sroa,mem2reg
+; SROA splits a stack slot that is only accessed at constant offsets into one slot per field,
+; which mem2reg then promotes.
+
+extern func @use(ptr)
+extern func @take({i32, i64})
+extern func @make() -> {i32, i64}
+
+; Fields written and read through constant offsets become SSA values.
+func @fields(i32 %x, i64 %y) -> i64 {
+entry:
+    %s = alloca {i32, i64}
+    store i32 %x, %s
+    %f1 = ptradd %s, i64 8
+    store i64 %y, %f1
+    %a = load i32, %s
+    %b = load i64, %f1
+    %a64 = sext i32 %a to i64
+    %r = add i64 %a64, %b
+    ret %r
+}
+
+; CHECK: func @fields(i32 %x, i64 %y) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %a64 = sext i32 %x to i64
+; CHECK-NEXT:     %r = add i64 %a64, %y
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; A copy of a whole struct between two slots becomes a copy of each field.
+func @copy(i32 %x) -> i32 {
+entry:
+    %s = alloca {i32, i32}
+    %t = alloca {i32, i32}
+    store i32 %x, %s
+    %s4 = ptradd %s, i64 4
+    store i32 7, %s4
+    %v = load {i32, i32}, %s
+    store {i32, i32} %v, %t
+    %t4 = ptradd %t, i64 4
+    %a = load i32, %t
+    %b = load i32, %t4
+    %r = mul i32 %a, %b
+    ret %r
+}
+
+; CHECK: func @copy(i32 %x) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %r = mul i32 %x, 7
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; Nested structs and arrays split down to their scalar fields.
+func @nested(i8 %c) -> i8 {
+entry:
+    %s = alloca {[2 x i8], {i16, i8}}
+    %e1 = ptradd %s, i64 1
+    store i8 %c, %e1
+    %inner = ptradd %s, i64 2
+    %f = ptradd %inner, i64 2
+    store i8 3, %f
+    %a = load i8, %e1
+    %b = load i8, %f
+    %r = add i8 %a, %b
+    ret %r
+}
+
+; CHECK: func @nested(i8 %c) -> i8 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %r = add i8 %c, 3
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; A struct that comes from a call, or goes to one, passes through a temporary slot; the fields
+; in between still become SSA values.
+func @calls() -> i32 {
+entry:
+    %s = alloca {i32, i64}
+    %v = call {i32, i64} @make()
+    store {i32, i64} %v, %s
+    %a = load i32, %s
+    %a2 = add i32 %a, 1
+    store i32 %a2, %s
+    %w = load {i32, i64}, %s
+    call void @take({i32, i64} %w)
+    ret %a2
+}
+
+; CHECK: func @calls() -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %s = alloca {i32, i64}
+; CHECK-NEXT:     %w = alloca {i32, i64}
+; CHECK-NEXT:     %v = call {i32, i64} @make()
+; CHECK-NEXT:     store {i32, i64} %v, %s
+; CHECK-NEXT:     %0 = load i32, %s
+; CHECK-NEXT:     %1 = ptradd.inbounds %s, i64 8
+; CHECK-NEXT:     %2 = load i64, %1
+; CHECK-NEXT:     %a2 = add i32 %0, 1
+; CHECK-NEXT:     store i32 %a2, %w
+; CHECK-NEXT:     %3 = ptradd.inbounds %w, i64 8
+; CHECK-NEXT:     store i64 %2, %3
+; CHECK-NEXT:     %w.1 = load {i32, i64}, %w
+; CHECK-NEXT:     call void @take({i32, i64} %w.1)
+; CHECK-NEXT:     ret %a2
+; CHECK-NEXT: }
+
+; Slots that escape, are indexed with a variable, or are read with a different type than
+; written stay as they are.
+func @kept(i64 %i) -> i32 {
+entry:
+    %escapes = alloca {i32, i32}
+    call void @use(ptr %escapes)
+    %indexed = alloca [4 x i32]
+    %e = ptradd %indexed, i64 %i
+    store i32 1, %e
+    %punned = alloca {i32, i32}
+    store i64 0, %punned
+    %p4 = ptradd %punned, i64 4
+    %p = load i32, %p4
+    ret %p
+}
+
+; CHECK: func @kept(i64 %i) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %escapes = alloca {i32, i32}
+; CHECK-NEXT:     call void @use(ptr %escapes)
+; CHECK-NEXT:     %indexed = alloca [4 x i32]
+; CHECK-NEXT:     %e = ptradd %indexed, i64 %i
+; CHECK-NEXT:     store i32 1, %e
+; CHECK-NEXT:     %punned = alloca {i32, i32}
+; CHECK-NEXT:     store i64 0, %punned
+; CHECK-NEXT:     %p4 = ptradd %punned, i64 4
+; CHECK-NEXT:     %p = load i32, %p4
+; CHECK-NEXT:     ret %p
+; CHECK-NEXT: }

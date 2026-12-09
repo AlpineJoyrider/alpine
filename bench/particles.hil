@@ -1,0 +1,41 @@
+// Small structs passed and returned by value, and updated field by field.
+
+extern void print_i64(i64 v);
+
+struct Vec2 {
+    i64 x;
+    i64 y;
+}
+
+struct Particle {
+    Vec2 position;
+    Vec2 velocity;
+}
+
+Vec2 add(Vec2 a, Vec2 b) {
+    return Vec2{a.x + b.x, a.y + b.y};
+}
+
+Particle step(Particle p) {
+    p.position = add(p.position, p.velocity);
+    if (p.position.x < 0 || p.position.x > 1000) {
+        p.velocity.x = 0 - p.velocity.x;
+    }
+    if (p.position.y < 0 || p.position.y > 1000) {
+        p.velocity.y = 0 - p.velocity.y;
+    }
+    return p;
+}
+
+export i32 main() {
+    i64 checksum = 0;
+    for (i64 k = 0; k < 2000; k += 1) {
+        Particle p = Particle{Vec2{k % 1000, (k * 7) % 1000}, Vec2{k % 13 - 6, k % 7 - 3}};
+        for (i64 t = 0; t < 40000; t += 1) {
+            p = step(p);
+        }
+        checksum += p.position.x * 3 + p.position.y;
+    }
+    print_i64(checksum);
+    return 0;
+}

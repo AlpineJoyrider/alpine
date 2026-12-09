@@ -1,7 +1,7 @@
 # Optimization
 
 LIL optimizations run in a pass pipeline between the frontend (or the LIL parser) and code
-generation. This page describes the pass manager and the passes as of milestone 5. The plan for
+generation. This page describes the pass manager, the analyses and the passes as of milestone 6, part 1. The plan for
 each level is in [the design](design.md), decision 18.
 
 ## Using it
@@ -34,8 +34,8 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | --- | --- |
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
-| `O2`, `O3` | the O1 pipeline, until their own passes land |
-| `Os`, `Oz` | the O1 pipeline, inlining only callees of up to 10 instructions |
+| `O2`, `O3` | the O1 pipeline with `sroa` in front of each `mem2reg`; more passes come in later parts of milestone 6 |
+| `Os`, `Oz` | the O2 pipeline, inlining only callees of up to 10 instructions |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
 `simplify-cfg`. It runs before inlining, so callees are measured after they are simplified, and
@@ -59,6 +59,29 @@ From `-O1` up, the backend also uses its O1 strategy: linear-scan register alloc
   preserve the CFG.
 - With `set_verify_each(true)` the module is verified after every pass, and the first failure
   names the pass that broke it. The CLI and the test runner always verify.
+
+## Analyses
+
+Besides `opt::dominators`, passes can ask the analysis manager for:
+
+- **`opt::loops`** (`opt::loop_info`, in `alpine/opt/loops.hpp`): the natural loops of a
+  function and how they nest. A loop has a header, its blocks (header first), its latches (the
+  blocks that branch back to the header), its exit blocks, a depth, and a preheader when the
+  header has exactly one predecessor outside the loop and that block only branches to the
+  header. Back edges come from the dominator tree, so loops in unreachable code, and cycles
+  without a dominating header (irreducible control flow), are not loops. It depends only on
+  the CFG.
+- **`opt::aliases`** (`opt::alias_analysis`, in `alpine/opt/alias.hpp`): basic alias analysis.
+  It answers whether two memory locations (a pointer and a size) can overlap with no, may or
+  must, from the pointers alone:
+  - a pointer is split into a base object and an offset by walking back through `ptradd`; two
+    pointers into the same object alias when their constant ranges overlap;
+  - different allocas, globals and functions are different objects;
+  - an alloca never aliases an argument, because arguments exist before the alloca does;
+  - an alloca whose address does not escape (it is only loaded from, stored to, offset and
+    compared) aliases nothing that is not derived from it, and no call can access it.
+
+  The memory passes in the next part of milestone 6 (GVN, DSE) are its first users.
 
 ## Passes
 
@@ -152,6 +175,28 @@ calling function itself, and it has at most 30 instructions (10 at `Os` and `Oz`
 - Internal functions left with no uses (calls, address uses, or global initializers) are
   deleted. Exported functions are kept for other modules.
 
+### `sroa`: scalar replacement of aggregates
+
+Splits a stack slot holding a struct or array into one slot per field, so that `mem2reg` can
+then promote each field. HIL puts every local variable in a slot and reaches fields with
+`ptradd`, so without SROA a struct local stays in memory.
+
+1. A slot qualifies when it is an alloca in the entry block, and every use of its address,
+   directly or through `ptradd` by a constant, is a non-volatile load or store inside the slot.
+   A slot whose address escapes, or that is indexed with a variable, is left alone.
+2. Each access is laid out at its byte offset. An access of a struct or array counts as one
+   access per scalar or vector field (at most 32). Accesses at the same offset must have the
+   same type and must not partly overlap; otherwise the slot is left alone. Each field that is
+   accessed gets its own alloca.
+3. Accesses of one field are pointed at the new alloca. Aggregate accesses are rewritten
+   field by field:
+   - a copy (an aggregate load whose every use stores it) becomes a load of each field where
+     the aggregate was loaded and a store of each field where it was stored;
+   - an aggregate that comes from a call or argument, or is passed to a call or returned,
+     goes through a temporary slot, which is where the backend keeps aggregates anyway.
+
+Bytes that no field covers (padding) are not copied: padding is poison in LIL.
+
 ### `simplify-cfg`: CFG simplification
 
 Repeats these until nothing changes:
@@ -169,13 +214,14 @@ Repeats these until nothing changes:
 
 - `RUN: opt <pipeline>` file tests run a pipeline and match the printed LIL against `CHECK`
   lines (`tests/lil/opt_*.lil`). The printed result must also parse and verify.
-- Every `RUN: run` test runs twice: unoptimized, then after `-O1`. Each run is interpreted and,
-  on x86-64 Linux, also compiled and run natively; all four outputs must match. A test whose
-  unoptimized run fails (a trap or undefined behavior) is not compared after `-O1`, since the
+- Every `RUN: run` test runs three times: unoptimized, after `-O1` and after `-O2`. Each run is
+  interpreted and, on x86-64 Linux, also compiled and run natively; all six outputs must
+  match. A test whose unoptimized run fails (a trap or undefined behavior) is not compared
+  after optimization, since the
   optimizer may assume undefined behavior does not happen. The function a test calls is made
   external first, as an entry point, so the inliner keeps it.
 - Unit tests in `tests/unit/opt_test.cpp` cover pipeline parsing, analysis caching and
-  invalidation, and verify-each.
+  invalidation, verify-each, loop nests and alias queries.
 - `tests/unit/opt_exhaustive_test.cpp` uses the interpreter as the reference:
   - `opt::fold` must agree with the interpreter for every integer binary operation and flag
     combination and every compare predicate, on every pair of `i4` inputs, poison included.
@@ -185,3 +231,15 @@ Repeats these until nothing changes:
     is not poison, the optimized function returns the same value. At `i4` every constant is
     covered; at `i8` every input is covered for the constants where rules change behavior
     (small values, powers of two and their neighbors, and the signed and unsigned extremes).
+
+## Benchmarks
+
+`bench/run.sh <alpine executable> [C compiler] [runs]` builds each benchmark in `bench/` with
+Alpine at `-O0`, `-O1` and `-O2`, and its C version in `bench/c/` with the C compiler at `-O0`,
+`-O1` and `-O2`, runs every build, and prints a Markdown table of the best run times. It fails
+if any build prints a different result. The benchmarks are small programs, each stressing one
+thing: recursive calls (`fib`), integer loops (`collatz`), byte arrays in memory (`sieve`),
+floating point in nested loops (`matmul`) and structs passed by value (`particles`).
+
+CI runs it on every push in the `benchmarks` job, against GCC 14, and shows the table in the
+job summary. Timings are informative only; the job fails only on a wrong result.

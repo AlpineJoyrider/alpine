@@ -64,10 +64,12 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
   # C ABI cross-tests against the system C compiler, when there is one.
   find_program(ALPINE_TEST_CC NAMES cc gcc clang)
   if(ALPINE_TEST_CC)
-    foreach(level IN ITEMS O0 O1)
-      set(abi_test abi/structs)
-      if(level STREQUAL "O1")
-        set(abi_test abi/structs_O1)
+    foreach(level IN ITEMS O0 O1 O2)
+      set(abi_test abi/structs_${level})
+      set(opt_flag -${level})
+      if(level STREQUAL "O0")
+        set(abi_test abi/structs)
+        set(opt_flag "")
       endif()
       add_test(NAME ${abi_test}
                COMMAND ${CMAKE_COMMAND}
@@ -76,7 +78,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                        -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/abi/structs.hil
                        -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/structs_main.c
                        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_structs_${level}
-                       -DOPT=$<$<STREQUAL:${level},O1>:-O1>
+                       -DOPT=${opt_flag}
                        -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
     endforeach()
     if(EXISTS /lib64/ld-linux-x86-64.so.2)

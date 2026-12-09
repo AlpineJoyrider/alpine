@@ -63,3 +63,28 @@ jobs:
         run: cmake --build build
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  # Run time of the generated code against GCC. The table goes to the job summary; the job
+  # fails only when a build fails or the programs print different results.
+  benchmarks:
+    name: benchmarks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}"
+          git fetch --depth=1 origin "${{ github.ref }}"
+          git checkout --detach FETCH_HEAD
+      - name: Install Ninja
+        run: sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14
+      - name: Build
+        run: cmake --build build --target alpine_cli
+      - name: Run
+        shell: bash # with pipefail, so that a failure is not hidden by tee
+        run: bench/run.sh build/tools/alpine gcc-14 | tee -a "$GITHUB_STEP_SUMMARY"
