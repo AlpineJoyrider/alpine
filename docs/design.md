@@ -1,0 +1,121 @@
+# Alpine design decisions
+
+A dependency-free C++23 native code generation library. This file records decisions as they are agreed.
+
+## Round 1: Core architecture (agreed 2026-12-09)
+
+1. **Pipeline:** HIL -> LIL -> MIR -> machine code.
+   - HIL: typed, C-like, human-friendly IL for frontends.
+   - LIL: target-independent SSA IR; home of nearly all optimization.
+   - MIR: target-specific machine IR (isel, regalloc, scheduling).
+   - Alpine assembly: the textual form of MIR. One unified modern syntax, per-architecture instructions.
+     Shared by assembler, disassembler and `-S` output.
+   - Every layer has a lossless print/parse text format.
+2. **LIL SSA form:** basic-block arguments (no phi nodes) on a classic CFG. Sign-less integer types
+   (signedness lives on operations, e.g. `sdiv`/`udiv`). Single opaque `ptr` type.
+3. **Target order:** x86-64 Linux ELF end to end, then AArch64 (Linux, macOS), then Windows x64
+   (COFF/PE), then RISC-V 64. Backends are mostly table-driven with a small hook interface.
+   Cross-compilation by default; host is only consulted via `target::host()`.
+4. **C++ rules:** C++23, CMake (build-time only). No exceptions, no RTTI; `std::expected` plus collected
+   diagnostics. Standard library allowed. No C++20 modules yet. Minimum: GCC 14, Clang 19 (or Clang 17 with libc++), MSVC 17.10. Clang 18 with libstdc++ lacks `std::expected`.
+5. **Memory/threading:** `alpine::context` owns everything; arena-allocated IR. Modules are independent.
+   Function-level passes and codegen run in parallel on an internal thread pool with deterministic output.
+
+### Extra features accepted
+- JIT / in-memory execution
+- Debug info: DWARF, CodeView/PDB
+- LIL interpreter (comptime eval, differential testing)
+- Unwind tables and exception handling (`.eh_frame`, SEH)
+- Atomics (C11 memory model), TLS, inline asm in HIL
+- First-class SIMD vectors, guaranteed tail calls
+- Optimization remarks, reproducible builds
+- Binary IR format (needed for LTO/ThinLTO)
+- Test tooling: FileCheck-style runner, IR fuzzer, automatic test-case reducer
+- WebAssembly target (later)
+
+## Round 2: Types and HIL syntax (agreed 2026-12-09)
+
+6. **Integer widths:** `u1`..`u65535`, `i1`..`i65535`, legalized to native widths. `u128`/`i128` as register
+   pairs on 64-bit targets. Storage: byte-rounded size, alignment rounded to next power of two (max 16).
+   Bit-dense layout only in `packed struct`. `usize`/`isize` are target pointer-sized.
+7. **Overflow:** `+ - *` wrap and are always defined. Opt-in no-overflow forms (`add.nsw`, `add.nuw`) and
+   checked forms. In memory safety mode, no-overflow forms trap. Division by zero always traps or is checked.
+8. **Floats:** `f16`, `bf16`, `f32`, `f64`, `f128`. Strict IEEE by default; per-op fast-math flags
+   (`reassoc`, `nnan`, `ninf`, `contract`). Alpine ships its own runtime, **alpine-rt** (soft-float, f128,
+   128-bit division, memcpy/memset, stack probes), auto-emitted when needed.
+9. **Type syntax (prefix modifiers):** `^T` non-null pointer, `?^T` nullable, `^const T` read-only,
+   `[N]T` array, `[]T` slice, `<N>T` SIMD vector, `struct`, `packed struct`, `union`,
+   `enum Name : u8`, function pointers `^fun(i32, i32) -> i32`. `bool` is `i1` in LIL, 1 byte in memory.
+   `never` is the bottom type; returning from a `never` function is a verifier error.
+10. **HIL syntax:** type-first, C-like. No preprocessor, no implicit conversions (`as` casts), no generics.
+    Built-in parser; the C++ API builds the same structures. Intrinsics use `@` (`@trap`, `@sizeof`,
+    `@cpu_has(avx2)`). Function multiversioning by CPU feature with load-time dispatch.
+
+## Round 3: Backends, linker, LTO (agreed 2026-12-09)
+
+11. **Instruction selection:** target instruction descriptions as C++23 `constexpr` tables (no TableGen).
+    Tables drive the assembler, disassembler, encoder and selector. O0: fast local one-pass expander.
+    O1+: SSA tree-covering pattern selector (address modes, immediates, compare+branch fusion).
+12. **Register allocation:** O0 fast local allocator; O1 linear scan with lifetime holes and splitting;
+    O2/O3/Os greedy allocator (priority queue, eviction, region splitting, rematerialization). Shared interface.
+13. **Linker:** mold-style parallel linker. Inputs: ELF/COFF/Mach-O objects and archives from GCC, Clang,
+    MSVC; shared libs (`.so`, `.tbd`/`.dylib`, Windows import libs). Outputs: static/PIE/dynamic executables,
+    shared libraries (+ import `.lib`), static archives. gc-sections, ICF, strip, symbol versioning,
+    `.def`-style exports. GNU linker scripts later (subset). macOS arm64 ad-hoc code signing (own SHA-256).
+14. **Sysroots:** no bundled libc. Auto-detect host SDKs (Linux paths, Xcode SDK, MSVC/Windows SDK);
+    explicit sysroot for cross targets. Freestanding mode: alpine-rt + provided `_start`.
+15. **LTO:** LIL bitcode in `.alpine.lil` section (optional fat objects). Full LTO: merge, optimize,
+    parallel codegen partitions. ThinLTO: per-module summaries, import decisions, parallel per-module
+    optimization, content-hash cache. Native objects participate in symbol resolution. Alpine IR only.
+16. **ABI lowering:** at HIL->LIL using target ABI info (SysV x86-64, Win64, AAPCS64 + Apple, RISC-V LP64D,
+    full struct classification). Internal `fastcc`, `tailcc`, `coldcc`. ABI cross-tests against the system
+    C compiler when present (test-only).
+
+## Round 4: Optimization (agreed 2026-12-09)
+
+17. **Pass manager:** new-PM style; module, function, CGSCC levels; cached analyses with precise
+    invalidation; passes registered by name; textual pipelines (`-passes="sroa,gvn,licm"`). O-levels are
+    named pipelines.
+18. **O0:** no LIL opts; fast isel + fast regalloc; variables in stack slots; target several times faster
+    compile than `clang -O0`. **O1:** mem2reg, SCCP, DCE, simplify-cfg, local CSE, light instcombine, tiny
+    inlining, linear scan. Target ~70-80% of O2 runtime performance.
+19. **O2/O3/Os/Oz:**
+    - Analyses: dom/post-dom, loops, SCEV, alias analysis (basic, type-based, field-sensitive), MemorySSA,
+      known/demanded bits, value ranges, call graph.
+    - O2: cost-model inliner, SROA, GVN+PRE, IPSCCP, instcombine, jump threading, LICM, loop rotate/unswitch,
+      IV simplify, LSR, DSE, memcpy opt, TCE, global opt, dead-arg elim, loop + SLP vectorizers. Backend:
+      machine scheduler (per-CPU models), peephole, block placement, machine LICM/CSE, if-conversion.
+    - O3: aggressive unrolling, function specialization, partial inlining, loop fusion/distribution, wider
+      vectorization.
+    - Os: size cost model, no unrolling, lower inline threshold, machine outliner, shorter encodings.
+    - Oz: smallest possible output.
+20. **Instcombine correctness:** declarative pattern rules in a C++ DSL; exhaustively tested at `i4`/`i8`
+    via the LIL interpreter.
+21. **UB semantics:** poison only (no `undef`) plus `freeze`. Poison only from opt-in flags
+    (`nsw`, `nuw`, `exact`, `inbounds`).
+22. **Tuning:** `-march`/`-mtune` CPU models; instrumented PGO later; benchmark harness vs GCC/Clang in CI
+    (benchmarks only).
+
+## Round 5: API, verification, safety, style, repo (agreed 2026-12-09)
+
+23. **C++ API:** public HIL and LIL builders; single `alpine::compile(module, options)` runs the full
+    pipeline including linking. One `alpine` CLI with subcommands: `build`, `link`, `asm`, `objdump`,
+    `run` (JIT), `reduce`.
+24. **C API:** single C99 `alpine.h`; opaque `alp_`-prefixed handles; status codes + diagnostic retrieval;
+    context owns all objects; stable, versioned ABI; hand-written thin wrapper.
+25. **Verifiers:** per layer (HIL types; LIL SSA/dominance/types; MIR register classes/liveness;
+    object/link structure). Release: verify at layer boundaries. `verify_each` after every pass, on in all
+    tests. Diagnostics with source locations, source line and caret.
+26. **Memory safety:** `safety=none|checks|full`. `checks`: slice/array bounds, `?^` null checks, overflow
+    traps; redundant checks optimized away. `full`: adds ASan-style shadow-memory runtime in alpine-rt.
+    Hardening at any level: stack protector, stack-clash protection, CFI via `fun` type hashes.
+27. **Code style:** snake_case everywhere (std style), PascalCase template params, private members end in
+    `_`. Namespaces `alpine::hil`, `alpine::lil`, `alpine::mir`, `alpine::link`, ... Files
+    `snake_case.hpp/.cpp`, `#pragma once`. 4-space indent, 100 columns, attached braces. `[[nodiscard]]` on
+    all `expected` returns; no `using namespace` in headers. `.clang-format` and `.clang-tidy` checked in.
+    In-house test framework + FileCheck-style runner (no GoogleTest).
+28. **Repo and plan:** private GitHub repo `AlpineJoyrider/alpine`, Apache-2.0 WITH LLVM-exception.
+    - Milestone 1: CMake, arenas, diagnostics, test framework; LIL types, IR, text parser/printer,
+      verifier, interpreter.
+    - Milestone 2: x86-64 MIR, encoder, ELF writer, minimal linker; "hello world" executable at O0.
+    - Then HIL. Each milestone is its own PR.
