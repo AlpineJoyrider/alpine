@@ -1,0 +1,3 @@
+// A shared library that wraps a GCC object with constructors.
+extern i32 get_ready();
+export i32 lib_ready() { return get_ready(); }

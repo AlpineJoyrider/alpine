@@ -1,0 +1,16 @@
+// An Alpine program using libmylib.so, built by Alpine, and libc.
+extern i32 bump(i32 by);
+extern i32 apply(i32 x);
+extern i32 shared_value;
+extern void greet();
+
+export i32 main() {
+    greet();
+    shared_value = 1000;
+    i32 a = bump(5);
+    i32 b = apply(21);
+    if (a != 15 || b != 1042) {
+        return 1;
+    }
+    return 0;
+}

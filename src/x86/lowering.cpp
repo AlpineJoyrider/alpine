@@ -255,7 +255,7 @@ std::expected<obj::object_file, std::string> compile(const lil::module& m) {
     return emit_object(*machine, std::string(m.name()));
 }
 
-obj::object_file linux_runtime(std::string_view main_symbol) {
+obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc) {
     mir::module m;
     auto add = [&](const char* name, std::vector<mir::instr> code) {
         m.symbol(name);
@@ -268,19 +268,41 @@ obj::object_file linux_runtime(std::string_view main_symbol) {
     at_rsp.base = rsp;
     mir::memory after_argc = at_rsp;
     after_argc.disp = 8;
-    // The kernel starts a process with argc at [rsp] and argv right above it.
-    add("_start",
-        {
-            make(op::xor_, {operand::use_def_reg(rbp, 4), operand::use_reg(rbp, 4)}),
-            make(op::mov, {operand::def_reg(rdi, 8), operand::mem_ref(at_rsp, 8)}),
-            make(op::lea, {operand::def_reg(rsi, 8), operand::mem_ref(after_argc, 8)}),
-            make(op::and_, {operand::use_def_reg(rsp, 8), operand::immediate(-16, 8)}),
-            make(op::call, {operand::symbol_ref(m.symbol(main_symbol))}),
-            make(op::mov, {operand::def_reg(rdi, 4), operand::use_reg(rax, 4)}),
-            make(op::mov, {operand::def_reg(rax, 4), operand::immediate(231, 4)}), // exit_group
-            make(op::syscall, {}),
-            make(op::ud2, {}),
-        });
+    if (with_libc) {
+        // As glibc's crt1.o does: __libc_start_main(main, argc, argv, init, fini, rtld_fini,
+        // stack_end) sets up the C library, calls main, and exits through exit().
+        mir::memory main_address;
+        main_address.symbol = static_cast<i32>(m.symbol(main_symbol));
+        add("_start",
+            {
+                make(op::xor_, {operand::use_def_reg(rbp, 4), operand::use_reg(rbp, 4)}),
+                make(op::mov, {operand::def_reg(r9, 8), operand::use_reg(rdx, 8)}),
+                make(op::pop, {operand::def_reg(rsi, 8)}),
+                make(op::mov, {operand::def_reg(rdx, 8), operand::use_reg(rsp, 8)}),
+                make(op::and_, {operand::use_def_reg(rsp, 8), operand::immediate(-16, 8)}),
+                make(op::push, {operand::use_reg(rax, 8)}),
+                make(op::push, {operand::use_reg(rsp, 8)}),
+                make(op::xor_, {operand::use_def_reg(r8, 4), operand::use_reg(r8, 4)}),
+                make(op::xor_, {operand::use_def_reg(rcx, 4), operand::use_reg(rcx, 4)}),
+                make(op::lea, {operand::def_reg(rdi, 8), operand::mem_ref(main_address, 8)}),
+                make(op::call, {operand::symbol_ref(m.symbol("__libc_start_main"))}),
+                make(op::ud2, {}),
+            });
+    } else {
+        // The kernel starts a process with argc at [rsp] and argv right above it.
+        add("_start",
+            {
+                make(op::xor_, {operand::use_def_reg(rbp, 4), operand::use_reg(rbp, 4)}),
+                make(op::mov, {operand::def_reg(rdi, 8), operand::mem_ref(at_rsp, 8)}),
+                make(op::lea, {operand::def_reg(rsi, 8), operand::mem_ref(after_argc, 8)}),
+                make(op::and_, {operand::use_def_reg(rsp, 8), operand::immediate(-16, 8)}),
+                make(op::call, {operand::symbol_ref(m.symbol(main_symbol))}),
+                make(op::mov, {operand::def_reg(rdi, 4), operand::use_reg(rax, 4)}),
+                make(op::mov, {operand::def_reg(rax, 4), operand::immediate(231, 4)}), // exit_group
+                make(op::syscall, {}),
+                make(op::ud2, {}),
+            });
+    }
     // i64 alpine_rt_write(i32 fd, ptr buffer, i64 length)
     add("alpine_rt_write", {
                                make(op::mov, {operand::def_reg(rax, 4), operand::immediate(1, 4)}),

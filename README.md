@@ -8,7 +8,9 @@ machine code for the chosen target, and links executables and libraries itself.
 > text parser and printer, verifier and a checking interpreter. Milestone 2 adds the first
 > native backend: x86-64 machine IR, an encoder, O0 code generation, ELF objects and a static
 > linker that builds Linux executables. Milestone 3 adds HIL: a parser, type checker, printer
-> and lowering to LIL. See [the design](docs/design.md) for the full plan,
+> and lowering to LIL. Milestone 4 completes x86-64 Linux: floats, 128-bit integers, structs
+> by value under the C ABI, static archives, shared libraries and dynamic executables. See
+> [the design](docs/design.md) for the full plan,
 > [the HIL reference](docs/hil.md) and [code generation](docs/codegen.md).
 
 ## The layers
@@ -90,10 +92,13 @@ alpine build program.lil --emit=asm -o program.s      # print the generated asse
 alpine build program.hil libfoo.a -o program          # link against static libraries
 alpine build library.hil --emit=lib -o liblibrary.a   # write a static library
 alpine archive libfoo.a a.o b.o                       # bundle objects into a static library
+alpine build program.hil -lc -o program               # a dynamic executable that uses libc
+alpine build library.hil --emit=shared -lc --soname=libx.so -o libx.so   # a shared library
 ```
 
-Executables are static x86-64 Linux programs. The entry point calls the exported LIL function
-`main` (`export i32 main()` in HIL, `@main` in LIL), and its result becomes the exit status.
+Executables are x86-64 Linux programs: static, or dynamic when they use shared libraries. The
+entry point calls the exported LIL function `main` (`export i32 main()` in HIL, `@main` in
+LIL), and its result becomes the exit status.
 
 ## Using the library
 

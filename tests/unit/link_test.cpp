@@ -5,6 +5,7 @@
 #include "alpine/obj/elf.hpp"
 #include "alpine/obj/object.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -315,4 +316,79 @@ ALPINE_TEST(archive, member_selection) {
     auto missing = link::link_executable(start, {}, std::span(archives).first(1));
     REQUIRE(!missing.has_value());
     CHECK(missing.error().find("undefined symbol 'other'") != std::string::npos);
+}
+
+namespace {
+
+/// The program header types of an ELF image, in order.
+std::vector<u32> program_header_types(const std::vector<u8>& image) {
+    std::vector<u32> types;
+    u64 offset = read_u64(image, 32);
+    u64 count = read_u64(image, 56) & 0xffff;
+    for (u64 i = 0; i < count; ++i) {
+        types.push_back(read_u32(image, static_cast<usize>(offset + 56 * i)));
+    }
+    return types;
+}
+
+} // namespace
+
+ALPINE_TEST(link, shared_library_round_trip) {
+    std::vector<obj::object_file> objects{exit_with_value_object(),
+                                          value_object("value.o", 4, obj::symbol_binding::global)};
+    auto image = link::link_shared_library(objects, {.soname = "libvalue.so.1"});
+    REQUIRE(image.has_value());
+    CHECK_EQ(read_u32(*image, 16) & 0xffff, u32{obj::elf::et_dyn});
+    std::vector<u32> types = program_header_types(*image);
+    CHECK(std::ranges::find(types, obj::elf::pt_dynamic) != types.end());
+    CHECK(std::ranges::find(types, obj::elf::pt_interp) == types.end());
+
+    auto library = obj::read_elf_shared(*image, "libvalue.so");
+    REQUIRE(library.has_value());
+    CHECK_EQ(library->soname, std::string("libvalue.so.1"));
+    std::vector<std::string> names;
+    for (const obj::dynamic_symbol& s : library->symbols) {
+        CHECK(s.defined);
+        names.push_back(s.name);
+    }
+    CHECK(names == (std::vector<std::string>{"_start", "value"}));
+
+    // Undefined symbols are left for the dynamic linker.
+    std::vector<obj::object_file> start{exit_with_value_object()};
+    auto open = link::link_shared_library(start);
+    REQUIRE(open.has_value());
+    auto needs = obj::read_elf_shared(*open, "libopen.so");
+    REQUIRE(needs.has_value());
+    bool undefined_value = false;
+    for (const obj::dynamic_symbol& s : needs->symbols) {
+        undefined_value = undefined_value || (s.name == "value" && !s.defined);
+    }
+    CHECK(undefined_value);
+    CHECK(!obj::read_elf_shared(std::vector<u8>{1, 2, 3}, "junk.so").has_value());
+}
+
+ALPINE_TEST(link, dynamic_executable) {
+    // `value` comes from a shared library, so the program gets a copy of it.
+    obj::shared_library library;
+    library.name = "/lib/libvalue.so";
+    library.soname = "libvalue.so.1";
+    library.symbols.push_back(
+        {"value", obj::symbol_binding::global, obj::symbol_type::object, true, 4, "VALUE_1.0"});
+    std::vector<obj::object_file> objects{exit_with_value_object()};
+    auto image = link::link_executable(objects, {}, {}, std::span(&library, 1));
+    REQUIRE(image.has_value());
+    CHECK_EQ(read_u32(*image, 16) & 0xffff, u32{obj::elf::et_exec});
+    std::vector<u32> types = program_header_types(*image);
+    REQUIRE(types.size() >= 3);
+    CHECK_EQ(types[0], obj::elf::pt_phdr);
+    CHECK_EQ(types[1], obj::elf::pt_interp);
+    CHECK(std::ranges::find(types, obj::elf::pt_dynamic) != types.end());
+    std::string text(image->begin(), image->end());
+    CHECK(text.find("libvalue.so.1") != std::string::npos);
+    CHECK(text.find("VALUE_1.0") != std::string::npos);
+    CHECK(text.find("/lib64/ld-linux-x86-64.so.2") != std::string::npos);
+
+    // Without the library, the link is static, as before.
+    auto plain = link::link_executable(objects);
+    CHECK(!plain.has_value());
 }

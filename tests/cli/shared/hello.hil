@@ -1,0 +1,8 @@
+// A dynamic executable that uses the C library: stdout is buffered, so the output only
+// appears if the program exits through libc's exit().
+extern i32 printf(^const u8 format, i32 x);
+
+export i32 main() {
+    printf("hello, %d\n", 42);
+    return 0;
+}

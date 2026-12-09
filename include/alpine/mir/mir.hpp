@@ -32,6 +32,7 @@ struct memory {
     i32 disp = 0;
     i32 symbol = -1; ///< Module symbol index for a pc-relative reference, or -1.
     i32 frame = -1;  ///< Frame object index, resolved during frame lowering, or -1.
+    bool got = false; ///< Refers to the symbol's GOT entry instead of the symbol.
 };
 
 enum class operand_kind : u8 { reg_ref, imm, mem, block, symbol };

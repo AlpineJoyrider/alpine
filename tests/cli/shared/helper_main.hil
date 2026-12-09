@@ -1,0 +1,12 @@
+extern i32 c_helper(i32 x);
+extern i32 get_ready();
+
+export i32 main() {
+    if (get_ready() != 123) { // constructors ran in priority order
+        return 1;
+    }
+    if (c_helper(5) != 193) {
+        return 2;
+    }
+    return 0;
+}

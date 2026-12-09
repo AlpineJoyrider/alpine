@@ -31,8 +31,11 @@ void lower_frame(mir::function& f);
 /// The whole O0 pipeline: instruction selection, register allocation, frame lowering, encoding.
 [[nodiscard]] std::expected<obj::object_file, std::string> compile(const lil::module& m);
 
-/// The startup code and system call wrappers that freestanding Linux executables need:
-/// _start (calls main_symbol and exits with its result), alpine_rt_write and alpine_rt_exit.
-[[nodiscard]] obj::object_file linux_runtime(std::string_view main_symbol = "main");
+/// The startup code and system call wrappers that Linux executables need: _start, which calls
+/// main_symbol and exits with its result, alpine_rt_write and alpine_rt_exit. With with_libc,
+/// _start goes through glibc's __libc_start_main instead, so that the C library is set up and
+/// exit() flushes its buffers.
+[[nodiscard]] obj::object_file linux_runtime(std::string_view main_symbol = "main",
+                                             bool with_libc = false);
 
 } // namespace alpine::x86
