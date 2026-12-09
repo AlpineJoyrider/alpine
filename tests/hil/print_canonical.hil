@@ -1,0 +1,57 @@
+// RUN: print
+// The printer's canonical layout: braces around bodies, minimal parentheses, decimal literals.
+
+struct Pair { ^const u8 name; ?^Pair next; [2]i16 values; }
+extern i32 write(i32, ^const u8, usize);
+export const u32 flags = 0xff;
+^fun(i32, i32) -> i32 op = null_op;
+i32 null_op(i32 a, i32 b) { return a; }
+export i32 main() {
+    i32 x = (1 + 2) * 3 - (4 - 5) - 6 / (7 % 2);
+    bool b = (x < 3) == (x > 1) || !(x == 2) && x != 0;
+    if (b) x = -(-x); else if (x > 9) { x = ~x; } else x += 1;
+    for (i32 i = 0; ; i <<= 1) { if (i > 100) break; continue; }
+    while (false) {}
+    Pair p = Pair{name: "a\tb\n\"q\"", values: [2]i16{-1, 'x'}};
+    u8 c = (x as u8 + 1) as u8;
+    p.next = &p;
+    p.next^ .values[0] = (@sizeof(Pair) + @alignof(Pair)) as i16;
+    return op(x, c as i32) + (x as i64 as i32);
+}
+
+
+// CHECK: struct Pair {
+// CHECK-NEXT:     ^const u8 name;
+// CHECK-NEXT:     ?^Pair next;
+// CHECK-NEXT:     [2]i16 values;
+// CHECK-NEXT: }
+// CHECK: extern i32 write(i32, ^const u8, usize);
+// CHECK: export const u32 flags = 255;
+// CHECK: ^fun(i32, i32) -> i32 op = null_op;
+// CHECK: i32 null_op(i32 a, i32 b) {
+// CHECK-NEXT:     return a;
+// CHECK-NEXT: }
+// CHECK: export i32 main() {
+// CHECK-NEXT:     i32 x = (1 + 2) * 3 - (4 - 5) - 6 / (7 % 2);
+// CHECK-NEXT:     bool b = (x < 3) == (x > 1) || !(x == 2) && x != 0;
+// CHECK-NEXT:     if (b) {
+// CHECK-NEXT:         x = - -x;
+// CHECK-NEXT:     } else if (x > 9) {
+// CHECK-NEXT:         x = ~x;
+// CHECK-NEXT:     } else {
+// CHECK-NEXT:         x += 1;
+// CHECK-NEXT:     }
+// CHECK-NEXT:     for (i32 i = 0;; i <<= 1) {
+// CHECK-NEXT:         if (i > 100) {
+// CHECK-NEXT:             break;
+// CHECK-NEXT:         }
+// CHECK-NEXT:         continue;
+// CHECK-NEXT:     }
+// CHECK-NEXT:     while (false) {
+// CHECK-NEXT:     }
+// CHECK-NEXT:     Pair p = Pair{name: "a\tb\n\"q\"", values: [2]i16{-1, 'x'}};
+// CHECK-NEXT:     u8 c = (x as u8 + 1) as u8;
+// CHECK-NEXT:     p.next = &p;
+// CHECK-NEXT:     p.next^.values[0] = (@sizeof(Pair) + @alignof(Pair)) as i16;
+// CHECK-NEXT:     return op(x, c as i32) + x as i64 as i32;
+// CHECK-NEXT: }

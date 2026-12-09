@@ -54,6 +54,11 @@ add_library(alpine
   src/obj/elf.cpp
   src/link/linker.cpp
   src/codegen/codegen.cpp
+  src/hil/checker.cpp
+  src/hil/lower.cpp
+  src/hil/parser.cpp
+  src/hil/printer.cpp
+  src/hil/type.cpp
 )
 add_library(alpine::alpine ALIAS alpine)
 target_include_directories(alpine PUBLIC

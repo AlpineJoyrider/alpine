@@ -1,0 +1,8 @@
+// RUN: fail
+// Comparisons do not chain; a < b < c is a syntax error.
+
+bool between(i32 a, i32 b, i32 c) {
+    return a < b < c;
+}
+
+// CHECK: 5:18: error: comparisons cannot be chained; use && to combine them

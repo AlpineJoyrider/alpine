@@ -1,0 +1,1049 @@
+#include "alpine/hil/lower.hpp"
+
+#include "alpine/hil/checker.hpp"
+#include "alpine/hil/parser.hpp"
+#include "alpine/lil/builder.hpp"
+#include "alpine/lil/dominators.hpp"
+#include "alpine/lil/verifier.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace alpine::hil {
+
+namespace {
+
+using lil::opcode;
+
+/// Copies and zeroing of arrays up to this many elements are unrolled; longer ones loop.
+constexpr u64 unroll_limit = 16;
+
+u32 float_bits(float_format f) {
+    switch (f) {
+    case float_format::f16:
+    case float_format::bf16:
+        return 16;
+    case float_format::f32:
+        return 32;
+    case float_format::f64:
+        return 64;
+    case float_format::f128:
+        return 128;
+    }
+    ALPINE_UNREACHABLE("bad float format");
+}
+
+class lowering {
+public:
+    lowering(const module& h, lil::module& m) : h_(h), m_(m), t_(m.types()), b_(m), entry_b_(m) {}
+
+    void run() {
+        for (const decl* d : h_.decls) {
+            if (d->kind == decl_kind::function) {
+                declare_function(static_cast<const function_decl*>(d));
+            } else if (d->kind == decl_kind::variable) {
+                declare_global(static_cast<const variable_decl*>(d));
+            }
+        }
+        for (const decl* d : h_.decls) {
+            if (d->kind == decl_kind::variable) {
+                define_global(static_cast<const variable_decl*>(d));
+            }
+        }
+        for (const decl* d : h_.decls) {
+            if (d->kind == decl_kind::function &&
+                static_cast<const function_decl*>(d)->body != nullptr) {
+                define_function(static_cast<const function_decl*>(d));
+            }
+        }
+    }
+
+private:
+    // -- Types --------------------------------------------------------------------------------
+
+    const lil::type* lil_type(const type* t) {
+        switch (t->kind()) {
+        case type_kind::void_type:
+        case type_kind::never:
+            return t_.void_type();
+        case type_kind::boolean:
+            return t_.i1();
+        case type_kind::integer:
+            return t_.integer(t->width());
+        case type_kind::floating:
+            return t_.floating(t->format());
+        case type_kind::pointer:
+            return t_.ptr();
+        case type_kind::array:
+            return t_.array(lil_type(t->element()), t->count());
+        case type_kind::structure: {
+            std::vector<const lil::type*> fields;
+            for (const field_decl& f : t->decl()->fields) {
+                fields.push_back(lil_type(f.ty));
+            }
+            return t_.structure(fields);
+        }
+        case type_kind::function:
+            return lil_signature(t);
+        case type_kind::error:
+            break;
+        }
+        ALPINE_UNREACHABLE("lowering an unchecked type");
+    }
+
+    /// The LIL signature of a HIL function type: aggregates travel by address, and an aggregate
+    /// result is written through a hidden first parameter.
+    const lil::type* lil_signature(const type* f) {
+        std::vector<const lil::type*> params;
+        const type* result = f->return_type();
+        if (result->is_aggregate()) {
+            params.push_back(t_.ptr());
+        }
+        for (const type* p : f->params()) {
+            params.push_back(p->is_aggregate() ? t_.ptr() : lil_type(p));
+        }
+        return t_.function(result->is_aggregate() ? t_.void_type() : lil_type(result), params);
+    }
+
+    u64 size_of(const type* t) { return m_.layout().alloc_size(lil_type(t)); }
+    u64 align_of(const type* t) { return m_.layout().alignment(lil_type(t)); }
+    u64 field_offset(const type* s, u32 index) {
+        return m_.layout().field_offsets(lil_type(s))[index];
+    }
+    const lil::type* index_type() { return t_.integer(m_.layout().pointer_bits()); }
+
+    // -- Declarations -------------------------------------------------------------------------
+
+    void declare_function(const function_decl* f) {
+        lil::linkage l =
+            f->is_export || f->is_extern ? lil::linkage::external : lil::linkage::internal;
+        lil::function* fn = m_.create_function(f->name, lil_signature(f->ty), l);
+        fn->set_location(f->location);
+        functions_[f] = fn;
+    }
+
+    void declare_global(const variable_decl* v) {
+        lil::linkage l =
+            v->is_export || v->is_extern ? lil::linkage::external : lil::linkage::internal;
+        lil::global_variable* g = m_.create_global(v->name, lil_type(v->ty), l, v->is_const);
+        variables_[v] = g;
+    }
+
+    void define_global(const variable_decl* v) {
+        if (v->is_extern) {
+            return;
+        }
+        auto* g = static_cast<lil::global_variable*>(variables_.at(v));
+        if (v->init == nullptr) {
+            g->set_initializer({lil::initializer::kind::zero, nullptr, {}});
+        } else if (v->ty->is_aggregate()) {
+            std::string bytes(size_of(v->ty), '\0');
+            encode(bytes, 0, v->ty, v->init);
+            g->set_initializer({lil::initializer::kind::bytes, nullptr, m_.intern(bytes)});
+        } else {
+            g->set_initializer({lil::initializer::kind::constant, constant(v->init, v->ty), {}});
+        }
+    }
+
+    /// The value of a constant scalar expression (the checker allows only these in globals).
+    lil::value* constant(const expr* e, const type* t) {
+        switch (e->kind) {
+        case expr_kind::int_literal:
+            return int_literal(e->as<int_literal_expr>(), t);
+        case expr_kind::float_literal:
+            return m_.get_float(lil_type(t), e->as<float_literal_expr>().value);
+        case expr_kind::bool_literal:
+            return m_.get_bool(e->as<bool_literal_expr>().value);
+        case expr_kind::null_literal:
+            return m_.get_null();
+        case expr_kind::string_literal:
+            return string_global(e->as<string_literal_expr>().value);
+        case expr_kind::name:
+            return functions_.at(static_cast<const function_decl*>(e->as<name_expr>().target));
+        case expr_kind::unary: {
+            const auto& u = e->as<unary_expr>();
+            if (u.op == unary_op::address_of) {
+                return variables_.at(
+                    static_cast<const variable_decl*>(u.operand->as<name_expr>().target));
+            }
+            if (u.operand->kind == expr_kind::int_literal) {
+                return int_literal(u.operand->as<int_literal_expr>(), t);
+            }
+            return m_.get_float(lil_type(t), -u.operand->as<float_literal_expr>().value);
+        }
+        case expr_kind::intrinsic:
+            return intrinsic_constant(e->as<intrinsic_expr>());
+        default:
+            break;
+        }
+        ALPINE_UNREACHABLE("not a constant expression");
+    }
+
+    lil::value* intrinsic_constant(const intrinsic_expr& i) {
+        const type* arg = i.type_arg->resolved;
+        u64 v = i.which == intrinsic_kind::size_of ? size_of(arg) : align_of(arg);
+        return m_.get_int(index_type(), v);
+    }
+
+    /// Writes the bytes of a constant into a global's initializer.
+    void encode(std::string& out, u64 offset, const type* t, const expr* e) {
+        if (e->kind == expr_kind::aggregate) {
+            const auto& a = e->as<aggregate_expr>();
+            for (const auto& element : a.elements) {
+                if (t->is_array()) {
+                    encode(out, offset + element.index * size_of(t->element()), t->element(),
+                           element.value);
+                } else {
+                    const type* field = t->decl()->fields[element.index].ty;
+                    encode(out, offset + field_offset(t, element.index), field, element.value);
+                }
+            }
+            return;
+        }
+        lil::value* v = constant(e, t);
+        apint bits = apint::zero(1);
+        if (v->kind() == lil::value_kind::constant_int) {
+            bits = static_cast<lil::constant_int*>(v)->get();
+        } else if (v->kind() == lil::value_kind::constant_float) {
+            bits = static_cast<lil::constant_float*>(v)->bits();
+        } else {
+            return; // null: already zero
+        }
+        u64 store = m_.layout().store_size(lil_type(t));
+        for (u64 i = 0; i < store && i * 8 < bits.width(); ++i) {
+            out[offset + i] =
+                static_cast<char>(bits.lshr(static_cast<u32>(i * 8)).low_u64() & 0xff);
+        }
+    }
+
+    lil::value* string_global(std::string_view text) {
+        auto found = strings_.find(std::string(text));
+        if (found != strings_.end()) {
+            return found->second;
+        }
+        std::string bytes(text);
+        bytes.push_back('\0');
+        std::string name = ".str." + std::to_string(strings_.size());
+        lil::global_variable* g =
+            m_.create_global(name, t_.array(t_.i8(), bytes.size()), lil::linkage::internal, true);
+        g->set_initializer({lil::initializer::kind::bytes, nullptr, m_.intern(bytes)});
+        strings_.emplace(std::string(text), g);
+        return g;
+    }
+
+    lil::value* int_literal(const int_literal_expr& lit, const type* t) {
+        if (t->is_float()) {
+            double v = lit.value.fits_u64() ? static_cast<double>(lit.value.low_u64())
+                                            : std::strtod(lit.value.to_string(10).c_str(), nullptr);
+            return m_.get_float(lil_type(t), lit.negative ? -v : v);
+        }
+        u32 width = t->is_bool() ? 1 : t->width();
+        apint v = lit.value.zext_or_trunc(width);
+        return m_.get_int(lil_type(t), lit.negative ? v.neg() : v);
+    }
+
+    // -- Function bodies ----------------------------------------------------------------------
+
+    void define_function(const function_decl* f) {
+        fn_ = functions_.at(f);
+        current_ = f;
+        lil::basic_block* entry = fn_->create_block("entry");
+        entry_b_.set_insert_point(entry);
+        b_.set_insert_point(entry);
+        u32 arg = 0;
+        sret_ = nullptr;
+        if (f->ty->return_type()->is_aggregate()) {
+            sret_ = fn_->arg(arg++);
+            sret_->set_name("result");
+        }
+        for (const variable_decl* p : f->params) {
+            lil::argument* a = fn_->arg(arg++);
+            a->set_name(p->name);
+            if (p->ty->is_aggregate()) {
+                variables_[p] = a; // the caller's copy
+            } else {
+                lil::value* slot = entry_b_.alloca_(lil_type(p->ty), 0, p->name);
+                entry_b_.store(a, slot);
+                variables_[p] = slot;
+            }
+        }
+        lil::basic_block* body = fn_->create_block("body");
+        start(body);
+        lower_stmt(f->body);
+        // Falling off the end: the checker allows this only in void functions.
+        if (f->ty->return_type()->is_void()) {
+            b_.ret();
+        } else {
+            b_.unreachable();
+        }
+        entry_b_.jmp({body});
+        remove_unreachable_blocks();
+        fn_ = nullptr;
+    }
+
+    /// Code after return, break, continue and never calls lands in blocks that nothing reaches.
+    /// Values from those blocks are used only by other unreachable blocks, so drop every operand
+    /// first, then the blocks.
+    void remove_unreachable_blocks() {
+        lil::dominator_tree dom(*fn_);
+        std::vector<lil::basic_block*> dead;
+        for (lil::basic_block& block : fn_->blocks()) {
+            if (!dom.reachable(&block)) {
+                dead.push_back(&block);
+            }
+        }
+        for (lil::basic_block* block : dead) {
+            for (lil::instruction& inst : block->instructions()) {
+                for (usize i = 0; i < inst.operand_count(); ++i) {
+                    inst.set_operand(i, nullptr);
+                }
+            }
+        }
+        for (lil::basic_block* block : dead) {
+            while (lil::instruction* inst = block->instructions().back()) {
+                inst->erase_from_parent();
+            }
+            fn_->blocks().remove(block);
+        }
+    }
+
+    void start(lil::basic_block* block) { b_.set_insert_point(block); }
+
+    /// After a terminator, later code goes into a fresh block that nothing branches to.
+    void start_dead() { start(fn_->create_block("dead")); }
+
+    lil::value* temporary(const type* t, std::string_view name = "tmp") {
+        return entry_b_.alloca_(lil_type(t), 0, name);
+    }
+
+    // -- Statements ---------------------------------------------------------------------------
+
+    void lower_stmt(const stmt* s) {
+        switch (s->kind) {
+        case stmt_kind::block:
+            for (const stmt* inner : s->as<block_stmt>().stmts) {
+                lower_stmt(inner);
+            }
+            return;
+        case stmt_kind::declaration: {
+            const variable_decl* v = s->as<declaration_stmt>().variable;
+            lil::value* slot = temporary(v->ty, v->name);
+            variables_[v] = slot;
+            if (v->init == nullptr) {
+                zero(slot, v->ty);
+            } else {
+                store_value(slot, v->ty, v->init, false);
+            }
+            return;
+        }
+        case stmt_kind::expression: {
+            const expr* e = s->as<expression_stmt>().value;
+            if (e->ty->is_aggregate()) {
+                aggregate_address(e);
+            } else {
+                value(e);
+            }
+            return;
+        }
+        case stmt_kind::assign:
+            lower_assign(s->as<assign_stmt>());
+            return;
+        case stmt_kind::if_: {
+            const auto& i = s->as<if_stmt>();
+            lil::value* c = value(i.condition);
+            lil::basic_block* then_block = fn_->create_block("if.then");
+            lil::basic_block* else_block =
+                i.else_branch != nullptr ? fn_->create_block("if.else") : nullptr;
+            lil::basic_block* done = fn_->create_block("if.end");
+            b_.br(c, {then_block}, {else_block != nullptr ? else_block : done});
+            start(then_block);
+            lower_stmt(i.then_branch);
+            b_.jmp({done});
+            if (else_block != nullptr) {
+                start(else_block);
+                lower_stmt(i.else_branch);
+                b_.jmp({done});
+            }
+            start(done);
+            return;
+        }
+        case stmt_kind::while_: {
+            const auto& w = s->as<while_stmt>();
+            lower_loop(nullptr, w.condition, nullptr, w.body, "while");
+            return;
+        }
+        case stmt_kind::for_: {
+            const auto& f = s->as<for_stmt>();
+            lower_loop(f.init, f.condition, f.step, f.body, "for");
+            return;
+        }
+        case stmt_kind::break_:
+            b_.jmp({loops_.back().break_to});
+            start_dead();
+            return;
+        case stmt_kind::continue_:
+            b_.jmp({loops_.back().continue_to});
+            start_dead();
+            return;
+        case stmt_kind::return_: {
+            const auto& r = s->as<return_stmt>();
+            const type* result = current_->ty->return_type();
+            if (r.value == nullptr) {
+                b_.ret();
+            } else if (result->is_aggregate()) {
+                store_value(sret_, result, r.value, false); // nothing else can see the result slot
+                b_.ret();
+            } else {
+                lil::value* v = value_as(r.value, result);
+                if (r.value->ty->is_never()) {
+                    return;
+                }
+                b_.ret(v);
+            }
+            start_dead();
+            return;
+        }
+        }
+        ALPINE_UNREACHABLE("bad statement kind");
+    }
+
+    void lower_loop(const stmt* init, const expr* condition, const stmt* step, const stmt* body,
+                    std::string_view name) {
+        std::string n(name);
+        if (init != nullptr) {
+            lower_stmt(init);
+        }
+        lil::basic_block* cond_block = fn_->create_block(m_.intern(n + ".cond"));
+        lil::basic_block* body_block = fn_->create_block(m_.intern(n + ".body"));
+        lil::basic_block* step_block =
+            step != nullptr ? fn_->create_block(m_.intern(n + ".step")) : nullptr;
+        lil::basic_block* done = fn_->create_block(m_.intern(n + ".end"));
+        b_.jmp({cond_block});
+        start(cond_block);
+        if (condition != nullptr) {
+            b_.br(value(condition), {body_block}, {done});
+        } else {
+            b_.jmp({body_block});
+        }
+        loops_.push_back({done, step_block != nullptr ? step_block : cond_block});
+        start(body_block);
+        lower_stmt(body);
+        loops_.pop_back();
+        if (step_block != nullptr) {
+            b_.jmp({step_block});
+            start(step_block);
+            lower_stmt(step);
+        }
+        b_.jmp({cond_block});
+        start(done);
+    }
+
+    void lower_assign(const assign_stmt& a) {
+        const type* t = a.target->ty;
+        lil::value* target = address(a.target);
+        if (!a.compound) {
+            store_value(target, t, a.value, true);
+            return;
+        }
+        lil::value* old = b_.load(lil_type(t), target);
+        lil::value* rhs = a.op == binary_op::shl || a.op == binary_op::shr ? value(a.value)
+                                                                           : value_as(a.value, t);
+        lil::value* result = arithmetic(a.op, old, rhs, t, a.value->ty);
+        b_.store(result, target);
+    }
+
+    /// Stores the value of e (of type t) at address. may_alias: the destination may be read by
+    /// e itself, so aggregate literals are built in a temporary first.
+    void store_value(lil::value* address, const type* t, const expr* e, bool may_alias) {
+        if (t->is_aggregate()) {
+            if (e->kind == expr_kind::aggregate && !may_alias) {
+                fill(address, e->as<aggregate_expr>());
+            } else if (e->kind == expr_kind::call) {
+                if (may_alias) {
+                    copy(address, call(e->as<call_expr>(), nullptr), t);
+                } else {
+                    call(e->as<call_expr>(), address);
+                }
+            } else {
+                copy(address, aggregate_address(e), t);
+            }
+            return;
+        }
+        lil::value* v = value_as(e, t);
+        if (!e->ty->is_never()) {
+            b_.store(v, address);
+        }
+    }
+
+    // -- Aggregates ---------------------------------------------------------------------------
+
+    lil::value* offset(lil::value* base, u64 bytes) {
+        if (bytes == 0) {
+            return base;
+        }
+        return b_.ptradd(base, m_.get_int(index_type(), bytes));
+    }
+
+    /// Runs body(element_address) for each element of an array: unrolled when short, a loop
+    /// when long.
+    template <typename Body>
+    void for_each_element(lil::value* base, const type* array, Body body) {
+        u64 stride = size_of(array->element());
+        if (array->count() <= unroll_limit) {
+            for (u64 i = 0; i < array->count(); ++i) {
+                body(offset(base, i * stride));
+            }
+            return;
+        }
+        const lil::type* it = index_type();
+        lil::basic_block* loop = fn_->create_block("elements");
+        lil::block_param* i = loop->add_param(it, "i");
+        lil::basic_block* done = fn_->create_block("elements.end");
+        std::array<lil::value*, 1> first{m_.get_int(it, 0)};
+        b_.jmp({loop, first});
+        start(loop);
+        lil::value* element = b_.ptradd(base, b_.mul(i, m_.get_int(it, stride)));
+        body(element);
+        lil::value* next = b_.add(i, m_.get_int(it, 1));
+        lil::value* more = b_.icmp(lil::int_predicate::ult, next, m_.get_int(it, array->count()));
+        std::array<lil::value*, 1> next_args{next};
+        b_.br(more, {loop, next_args}, {done});
+        start(done);
+    }
+
+    void copy(lil::value* to, lil::value* from, const type* t) {
+        if (t->is_struct()) {
+            const auto& fields = t->decl()->fields;
+            for (u32 i = 0; i < fields.size(); ++i) {
+                u64 at = field_offset(t, i);
+                copy(offset(to, at), offset(from, at), fields[i].ty);
+            }
+        } else if (t->is_array()) {
+            u64 stride = size_of(t->element());
+            if (t->count() <= unroll_limit) {
+                for (u64 i = 0; i < t->count(); ++i) {
+                    copy(offset(to, i * stride), offset(from, i * stride), t->element());
+                }
+                return;
+            }
+            // Walk both arrays with one index.
+            lil::value* delta = b_.cast(opcode::ptrtoint, from, index_type());
+            lil::value* base = b_.cast(opcode::ptrtoint, to, index_type());
+            lil::value* distance = b_.sub(delta, base);
+            for_each_element(to, t, [&](lil::value* element) {
+                copy(element, b_.ptradd(element, distance), t->element());
+            });
+        } else {
+            b_.store(b_.load(lil_type(t), from), to);
+        }
+    }
+
+    lil::value* zero_value(const type* t) {
+        if (t->is_bool()) {
+            return m_.get_bool(false);
+        }
+        if (t->is_integer()) {
+            return m_.get_int(lil_type(t), 0);
+        }
+        if (t->is_float()) {
+            return m_.get_float(lil_type(t), 0.0);
+        }
+        return m_.get_null();
+    }
+
+    void zero(lil::value* to, const type* t) {
+        if (t->is_struct()) {
+            const auto& fields = t->decl()->fields;
+            for (u32 i = 0; i < fields.size(); ++i) {
+                zero(offset(to, field_offset(t, i)), fields[i].ty);
+            }
+        } else if (t->is_array()) {
+            for_each_element(to, t, [&](lil::value* element) { zero(element, t->element()); });
+        } else {
+            b_.store(zero_value(t), to);
+        }
+    }
+
+    /// Writes an aggregate literal into memory; missing fields and elements become zero.
+    void fill(lil::value* to, const aggregate_expr& a) {
+        const type* t = a.ty;
+        if (t->is_struct()) {
+            const auto& fields = t->decl()->fields;
+            std::vector<const expr*> given(fields.size(), nullptr);
+            for (const auto& element : a.elements) {
+                given[element.index] = element.value;
+            }
+            for (u32 i = 0; i < fields.size(); ++i) {
+                lil::value* at = offset(to, field_offset(t, i));
+                if (given[i] != nullptr) {
+                    store_value(at, fields[i].ty, given[i], false);
+                } else {
+                    zero(at, fields[i].ty);
+                }
+            }
+            return;
+        }
+        if (a.elements.size() < t->count()) {
+            zero(to, t);
+        }
+        u64 stride = size_of(t->element());
+        for (const auto& element : a.elements) {
+            store_value(offset(to, element.index * stride), t->element(), element.value, false);
+        }
+    }
+
+    /// The address of an aggregate value: the object itself for places, otherwise a temporary.
+    lil::value* aggregate_address(const expr* e) {
+        switch (e->kind) {
+        case expr_kind::aggregate: {
+            lil::value* slot = temporary(e->ty);
+            fill(slot, e->as<aggregate_expr>());
+            return slot;
+        }
+        case expr_kind::call:
+            return call(e->as<call_expr>(), nullptr);
+        default:
+            return address(e);
+        }
+    }
+
+    // -- Places -------------------------------------------------------------------------------
+
+    /// Converts an index of any integer type to the pointer-sized index type.
+    lil::value* widen_index(const expr* index) {
+        lil::value* i = value(index);
+        u32 from = index->ty->width();
+        u32 to = m_.layout().pointer_bits();
+        if (from == to) {
+            return i;
+        }
+        if (from > to) {
+            return b_.cast(opcode::trunc, i, index_type());
+        }
+        return b_.cast(index->ty->is_signed() ? opcode::sext : opcode::zext, i, index_type());
+    }
+
+    lil::value* address(const expr* e) {
+        switch (e->kind) {
+        case expr_kind::name:
+            return variables_.at(static_cast<const variable_decl*>(e->as<name_expr>().target));
+        case expr_kind::deref:
+            return value(e->as<deref_expr>().pointer);
+        case expr_kind::index: {
+            const auto& ix = e->as<index_expr>();
+            lil::value* base =
+                ix.base->ty->is_pointer() ? value(ix.base) : aggregate_address(ix.base);
+            lil::value* i = widen_index(ix.index);
+            u64 stride = size_of(e->ty);
+            lil::value* bytes = stride == 1 ? i : b_.mul(i, m_.get_int(index_type(), stride));
+            return b_.ptradd(base, bytes);
+        }
+        case expr_kind::field: {
+            const auto& f = e->as<field_expr>();
+            lil::value* base = f.through_pointer ? value(f.base) : aggregate_address(f.base);
+            const type* s = f.through_pointer ? f.base->ty->pointee() : f.base->ty;
+            return offset(base, field_offset(s, f.field_index));
+        }
+        default:
+            return aggregate_address(e);
+        }
+    }
+
+    // -- Values -------------------------------------------------------------------------------
+
+    /// The value of e, which has type t or never. A never value lowers to its side effects and
+    /// stands in as poison in the dead code after it.
+    lil::value* value_as(const expr* e, const type* t) {
+        lil::value* v = value(e);
+        if (e->ty->is_never()) {
+            return m_.get_poison(lil_type(t));
+        }
+        return v;
+    }
+
+    lil::value* value(const expr* e) {
+        b_.set_location(e->location);
+        switch (e->kind) {
+        case expr_kind::int_literal:
+            return int_literal(e->as<int_literal_expr>(), e->ty);
+        case expr_kind::float_literal:
+            return m_.get_float(lil_type(e->ty), e->as<float_literal_expr>().value);
+        case expr_kind::bool_literal:
+            return m_.get_bool(e->as<bool_literal_expr>().value);
+        case expr_kind::null_literal:
+            return m_.get_null();
+        case expr_kind::string_literal:
+            return string_global(e->as<string_literal_expr>().value);
+        case expr_kind::name: {
+            const decl* d = e->as<name_expr>().target;
+            if (d->kind == decl_kind::function) {
+                return functions_.at(static_cast<const function_decl*>(d));
+            }
+            return b_.load(lil_type(e->ty), address(e));
+        }
+        case expr_kind::unary:
+            return unary(e->as<unary_expr>());
+        case expr_kind::binary:
+            return binary(e->as<binary_expr>());
+        case expr_kind::call:
+            return call(e->as<call_expr>(), nullptr);
+        case expr_kind::index:
+        case expr_kind::field:
+        case expr_kind::deref:
+            return b_.load(lil_type(e->ty), address(e));
+        case expr_kind::cast:
+            return cast(e->as<cast_expr>());
+        case expr_kind::aggregate:
+            return aggregate_address(e);
+        case expr_kind::intrinsic: {
+            const auto& i = e->as<intrinsic_expr>();
+            if (i.which == intrinsic_kind::trap) {
+                b_.trap();
+                start_dead();
+                return nullptr;
+            }
+            return intrinsic_constant(i);
+        }
+        }
+        ALPINE_UNREACHABLE("bad expression kind");
+    }
+
+    lil::value* unary(const unary_expr& u) {
+        switch (u.op) {
+        case unary_op::neg:
+            if (u.operand->kind == expr_kind::int_literal) {
+                return value(u.operand); // the literal carries the sign
+            }
+            if (u.ty->is_float()) {
+                return b_.fneg(value(u.operand));
+            }
+            return b_.sub(m_.get_int(lil_type(u.ty), 0), value(u.operand));
+        case unary_op::bit_not:
+            return b_.binary(opcode::xor_, value(u.operand),
+                             m_.get_int(lil_type(u.ty), apint::all_ones(u.ty->width())));
+        case unary_op::logical_not:
+            return b_.binary(opcode::xor_, value(u.operand), m_.get_bool(true));
+        case unary_op::address_of:
+            return address(u.operand);
+        }
+        ALPINE_UNREACHABLE("bad unary operator");
+    }
+
+    lil::value* binary(const binary_expr& e) {
+        if (e.op == binary_op::logical_and || e.op == binary_op::logical_or) {
+            return logical(e);
+        }
+        // The operands share a type, except that one may be never.
+        const type* operand_type = e.lhs->ty->is_never() ? e.rhs->ty : e.lhs->ty;
+        if (e.op == binary_op::shl || e.op == binary_op::shr) {
+            lil::value* l = value(e.lhs);
+            lil::value* r = value(e.rhs);
+            return arithmetic(e.op, l, r, e.lhs->ty, e.rhs->ty);
+        }
+        lil::value* l = value_as(e.lhs, operand_type);
+        lil::value* r = value_as(e.rhs, operand_type);
+        if (is_comparison(e.op)) {
+            return compare(e.op, l, r, operand_type);
+        }
+        return arithmetic(e.op, l, r, operand_type, operand_type);
+    }
+
+    lil::value* logical(const binary_expr& e) {
+        bool is_and = e.op == binary_op::logical_and;
+        lil::value* l = value(e.lhs);
+        lil::basic_block* rhs_block = fn_->create_block(is_and ? "and.rhs" : "or.rhs");
+        lil::basic_block* done = fn_->create_block(is_and ? "and.end" : "or.end");
+        lil::block_param* result = done->add_param(t_.i1());
+        std::array<lil::value*, 1> short_value{m_.get_bool(!is_and)};
+        if (is_and) {
+            b_.br(l, {rhs_block}, {done, short_value});
+        } else {
+            b_.br(l, {done, short_value}, {rhs_block});
+        }
+        start(rhs_block);
+        std::array<lil::value*, 1> r{value_as(e.rhs, e.ty)};
+        b_.jmp({done, r});
+        start(done);
+        return result;
+    }
+
+    lil::value* compare(binary_op op, lil::value* l, lil::value* r, const type* t) {
+        if (t->is_float()) {
+            lil::float_predicate p = lil::float_predicate::oeq;
+            switch (op) {
+            case binary_op::eq:
+                p = lil::float_predicate::oeq;
+                break;
+            case binary_op::ne:
+                p = lil::float_predicate::une;
+                break;
+            case binary_op::lt:
+                p = lil::float_predicate::olt;
+                break;
+            case binary_op::le:
+                p = lil::float_predicate::ole;
+                break;
+            case binary_op::gt:
+                p = lil::float_predicate::ogt;
+                break;
+            case binary_op::ge:
+                p = lil::float_predicate::oge;
+                break;
+            default:
+                ALPINE_UNREACHABLE("not a comparison");
+            }
+            return b_.fcmp(p, l, r);
+        }
+        bool is_signed = t->is_integer() && t->is_signed();
+        using ip = lil::int_predicate;
+        ip p = ip::eq;
+        switch (op) {
+        case binary_op::eq:
+            p = ip::eq;
+            break;
+        case binary_op::ne:
+            p = ip::ne;
+            break;
+        case binary_op::lt:
+            p = is_signed ? ip::slt : ip::ult;
+            break;
+        case binary_op::le:
+            p = is_signed ? ip::sle : ip::ule;
+            break;
+        case binary_op::gt:
+            p = is_signed ? ip::sgt : ip::ugt;
+            break;
+        case binary_op::ge:
+            p = is_signed ? ip::sge : ip::uge;
+            break;
+        default:
+            ALPINE_UNREACHABLE("not a comparison");
+        }
+        return b_.icmp(p, l, r);
+    }
+
+    /// l op r, where l has type t; for shifts r has its own integer type amount_type.
+    lil::value* arithmetic(binary_op op, lil::value* l, lil::value* r, const type* t,
+                           const type* amount_type) {
+        if (t->is_float()) {
+            opcode o = opcode::fadd;
+            switch (op) {
+            case binary_op::add:
+                o = opcode::fadd;
+                break;
+            case binary_op::sub:
+                o = opcode::fsub;
+                break;
+            case binary_op::mul:
+                o = opcode::fmul;
+                break;
+            case binary_op::div:
+                o = opcode::fdiv;
+                break;
+            case binary_op::rem:
+                o = opcode::frem;
+                break;
+            default:
+                ALPINE_UNREACHABLE("not a float operator");
+            }
+            return b_.binary(o, l, r);
+        }
+        bool is_signed = t->is_signed();
+        switch (op) {
+        case binary_op::add:
+            return b_.add(l, r);
+        case binary_op::sub:
+            return b_.sub(l, r);
+        case binary_op::mul:
+            return b_.mul(l, r);
+        case binary_op::div:
+            return b_.binary(is_signed ? opcode::sdiv : opcode::udiv, l, r);
+        case binary_op::rem:
+            return b_.binary(is_signed ? opcode::srem : opcode::urem, l, r);
+        case binary_op::bit_and:
+            return b_.binary(opcode::and_, l, r);
+        case binary_op::bit_or:
+            return b_.binary(opcode::or_, l, r);
+        case binary_op::bit_xor:
+            return b_.binary(opcode::xor_, l, r);
+        case binary_op::shl:
+        case binary_op::shr:
+            return shift(op, l, r, t, amount_type);
+        default:
+            ALPINE_UNREACHABLE("not an arithmetic operator");
+        }
+    }
+
+    /// Shifting by the width or more traps, so every HIL shift is defined.
+    lil::value* shift(binary_op op, lil::value* l, lil::value* amount, const type* t,
+                      const type* amount_type) {
+        u32 width = t->width();
+        u32 amount_width = amount_type->width();
+        bool can_overflow = amount_width >= 32 || (u64{1} << amount_width) > width;
+        if (can_overflow) {
+            lil::value* limit = m_.get_int(lil_type(amount_type), width);
+            lil::value* too_far = b_.icmp(lil::int_predicate::uge, amount, limit);
+            lil::basic_block* trap = fn_->create_block("shift.trap");
+            lil::basic_block* ok = fn_->create_block("shift.ok");
+            b_.br(too_far, {trap}, {ok});
+            start(trap);
+            b_.trap();
+            start(ok);
+        }
+        if (amount_width > width) {
+            amount = b_.cast(opcode::trunc, amount, lil_type(t));
+        } else if (amount_width < width) {
+            amount = b_.cast(opcode::zext, amount, lil_type(t));
+        }
+        opcode o = op == binary_op::shl ? opcode::shl
+                   : t->is_signed()     ? opcode::ashr
+                                        : opcode::lshr;
+        return b_.binary(o, l, amount);
+    }
+
+    lil::value* call(const call_expr& c, lil::value* result_slot) {
+        const type* f = c.callee->ty->pointee();
+        lil::value* callee = nullptr;
+        if (c.callee->kind == expr_kind::name &&
+            c.callee->as<name_expr>().target->kind == decl_kind::function) {
+            callee =
+                functions_.at(static_cast<const function_decl*>(c.callee->as<name_expr>().target));
+        } else {
+            callee = value(c.callee);
+        }
+        std::vector<lil::value*> args;
+        const type* result = f->return_type();
+        if (result->is_aggregate()) {
+            if (result_slot == nullptr) {
+                result_slot = temporary(result, "call.result");
+            }
+            args.push_back(result_slot);
+        }
+        for (usize i = 0; i < c.args.size(); ++i) {
+            const type* p = f->params()[i];
+            if (p->is_aggregate()) {
+                lil::value* copy_slot = temporary(p, "arg");
+                store_value(copy_slot, p, c.args[i], false);
+                args.push_back(copy_slot);
+            } else {
+                args.push_back(value_as(c.args[i], p));
+            }
+        }
+        b_.set_location(c.location);
+        lil::instruction* inst = b_.call(lil_signature(f), callee, args);
+        if (result->is_never()) {
+            b_.unreachable();
+            start_dead();
+            return nullptr;
+        }
+        return result->is_aggregate() ? result_slot : inst;
+    }
+
+    lil::value* cast(const cast_expr& c) {
+        const type* from = c.operand->ty;
+        const type* to = c.ty;
+        lil::value* v = value_as(c.operand, from->is_never() ? to : from);
+        if (from->is_never() || lil_type(from) == lil_type(to)) {
+            return v;
+        }
+        if (to->is_integer() && (from->is_integer() || from->is_bool())) {
+            u32 from_width = from->is_bool() ? 1 : from->width();
+            if (from_width > to->width()) {
+                return b_.cast(opcode::trunc, v, lil_type(to));
+            }
+            bool sign = from->is_integer() && from->is_signed();
+            return b_.cast(sign ? opcode::sext : opcode::zext, v, lil_type(to));
+        }
+        if (to->is_float() && from->is_integer()) {
+            return b_.cast(from->is_signed() ? opcode::sitofp : opcode::uitofp, v, lil_type(to));
+        }
+        if (to->is_integer() && from->is_float()) {
+            return float_to_int(v, from, to);
+        }
+        if (to->is_float() && from->is_float()) {
+            u32 a = float_bits(from->format());
+            u32 b = float_bits(to->format());
+            if (a < b) {
+                return b_.cast(opcode::fpext, v, lil_type(to));
+            }
+            if (a > b) {
+                return b_.cast(opcode::fptrunc, v, lil_type(to));
+            }
+            // f16 <-> bf16: through f32, which holds both exactly.
+            lil::value* wide = b_.cast(opcode::fpext, v, t_.floating(float_format::f32));
+            return b_.cast(opcode::fptrunc, wide, lil_type(to));
+        }
+        if (to->is_integer() && from->is_pointer()) {
+            return b_.cast(opcode::ptrtoint, v, lil_type(to));
+        }
+        if (to->is_pointer() && from->is_integer()) {
+            return b_.cast(opcode::inttoptr, v, lil_type(to));
+        }
+        return v; // pointer to pointer
+    }
+
+    /// Float to integer saturates: NaN becomes 0, and values out of range become the nearest
+    /// end of the range.
+    lil::value* float_to_int(lil::value* x, const type* from, const type* to) {
+        const lil::type* ft = lil_type(from);
+        const lil::type* it = lil_type(to);
+        u32 w = to->width();
+        bool is_signed = to->is_signed();
+        lil::value* converted = b_.cast(is_signed ? opcode::fptosi : opcode::fptoui, x, it);
+        lil::value* low =
+            m_.get_float(ft, is_signed ? -std::ldexp(1.0, static_cast<int>(w - 1)) : 0.0);
+        lil::value* high =
+            m_.get_float(ft, std::ldexp(1.0, static_cast<int>(is_signed ? w - 1 : w)));
+        lil::value* min = m_.get_int(it, is_signed ? apint::signed_min(w) : apint::zero(w));
+        lil::value* max = m_.get_int(it, is_signed ? apint::signed_max(w) : apint::all_ones(w));
+        lil::value* r = b_.select(b_.fcmp(lil::float_predicate::oge, x, high), max, converted);
+        r = b_.select(b_.fcmp(lil::float_predicate::olt, x, low), min, r);
+        return b_.select(b_.fcmp(lil::float_predicate::uno, x, x), m_.get_int(it, 0), r);
+    }
+
+    struct loop_targets {
+        lil::basic_block* break_to;
+        lil::basic_block* continue_to;
+    };
+
+    const module& h_;
+    lil::module& m_;
+    lil::type_table& t_;
+    lil::builder b_;
+    lil::builder entry_b_; ///< Appends stack slots to the entry block.
+    std::unordered_map<const function_decl*, lil::function*> functions_;
+    std::unordered_map<const variable_decl*, lil::value*> variables_;
+    std::map<std::string, lil::global_variable*> strings_;
+    std::vector<loop_targets> loops_;
+    lil::function* fn_ = nullptr;
+    const function_decl* current_ = nullptr;
+    lil::value* sret_ = nullptr;
+};
+
+} // namespace
+
+std::unique_ptr<lil::module> lower(const module& m, context& ctx) {
+    auto result = std::make_unique<lil::module>(ctx, m.name(), m.target());
+    lowering(m, *result).run();
+    return result;
+}
+
+std::unique_ptr<lil::module> compile(context& ctx, const source_manager& sources, u32 file,
+                                     diagnostic_engine& diags) {
+    std::unique_ptr<module> m = parse(sources, file, diags);
+    if (m == nullptr || !check(*m, diags)) {
+        return nullptr;
+    }
+    std::unique_ptr<lil::module> result = lower(*m, ctx);
+    if (!lil::verify(*result, diags)) {
+        return nullptr;
+    }
+    return result;
+}
+
+} // namespace alpine::hil

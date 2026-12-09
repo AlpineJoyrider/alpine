@@ -1,0 +1,32 @@
+// RUN: lower
+// How HIL maps to LIL: stack slots for locals, sign-aware operations, hidden result pointers.
+
+struct Pair { i32 a; i32 b; }
+
+export i32 negate_or_halve(i32 x, u32 y) {
+    if (x < 0) {
+        return -x;
+    }
+    return (y / 2) as i32;
+}
+
+Pair make(i32 a) {
+    return Pair{a, 2};
+}
+
+// CHECK: export func @negate_or_halve(i32 %x, i32 %y) -> i32 {
+// CHECK-NEXT: entry:
+// CHECK-NEXT: %x.1 = alloca i32
+// CHECK-NEXT: store i32 %x, %x.1
+// CHECK: %1 = icmp.slt i32 %0, 0
+// CHECK-NEXT: br %1, if.then, if.end
+// CHECK: %3 = sub i32 0, %2
+// CHECK-NEXT: ret %3
+// CHECK: %5 = udiv i32 %4, 2
+// CHECK-NEXT: ret %5
+// CHECK-NEXT: }
+// CHECK: func @make(ptr %result, i32 %a) {
+// CHECK: store i32 %0, %result
+// CHECK-NEXT: %1 = ptradd %result, i64 4
+// CHECK-NEXT: store i32 2, %1
+// CHECK-NEXT: ret

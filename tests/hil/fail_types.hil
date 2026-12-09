@@ -1,0 +1,54 @@
+// RUN: fail
+// The checker reports every type error, not just the first.
+
+struct S { i32 a; }
+
+i32 f(i32 x) { return x; }
+
+export i32 main() {
+    i32 a = 1;
+    i64 b = a;
+    u8 c = 256;
+    i8 d = -129;
+    u8 e = -1;
+    bool g = 1;
+    ^i32 p = null;
+    ?^i32 q = null;
+    i32 h = q^ + p^;
+    a = f(1, 2);
+    a = f(true);
+    S s = S{b: 1};
+    s.z = 1;
+    a = s;
+    a + 1;
+    undefined = 3;
+    3 = a;
+    const i32 k = 1;
+    k = 2;
+    ^const i32 r = &k;
+    r^ = 5;
+    f64 x = 1.5;
+    i32 y = x + a;
+    a = a << 1.0;
+    return 0;
+}
+
+// CHECK: 10:13: error: the initializer has type 'i32', but 'i64' is expected
+// CHECK: 11:12: error: the literal 256 does not fit in 'u8'
+// CHECK: 12:13: error: the literal -129 does not fit in 'i8'
+// CHECK: 13:13: error: the literal -1 does not fit in 'u8'
+// CHECK: 14:14: error: the initializer has type 'i32', but 'bool' is expected
+// CHECK: 15:14: error: null is not a valid '^i32'; only nullable pointers (?^T) can be null
+// CHECK: 18:10: error: the call passes 2 arguments, but the function takes 1
+// CHECK: 19:11: error: argument 1 has type 'bool', but 'i32' is expected
+// CHECK: 20:13: error: struct 'S' has no field 'b'
+// CHECK: 21:7: error: struct 'S' has no field 'z'
+// CHECK: 22:9: error: the assigned value has type 'S', but 'i32' is expected
+// CHECK: 23:7: error: this expression has no effect
+// CHECK: 24:5: error: unknown name 'undefined'
+// CHECK: 25:5: error: cannot assign to this expression
+// CHECK: 27:5: error: cannot assign to constant 'k'
+// CHECK: 29:6: error: cannot assign through a pointer to const
+// CHECK: 31:15: error: the operands of '+' have different types, 'f64' and 'i32'
+// CHECK: 32:11: error: '<<' needs integer operands, not 'i32' and 'f64'
+// CHECK-NOT: error:

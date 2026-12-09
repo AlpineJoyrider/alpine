@@ -1,0 +1,90 @@
+// RUN: run main
+// Branches, loops, break and continue, short-circuit evaluation and recursion.
+
+extern void print_i64(i64 v);
+
+i32 calls = 0;
+
+bool noisy(bool v) {
+    calls += 1;
+    return v;
+}
+
+i64 fib(i64 n) {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+i64 classify(i64 n) {
+    if (n < 0) {
+        return -1;
+    } else if (n == 0) {
+        return 0;
+    } else if (n < 10) {
+        return 1;
+    }
+    return 2;
+}
+
+i32 collatz_steps(u64 n) {
+    i32 steps = 0;
+    while (n != 1) {
+        if (n % 2 == 0) {
+            n /= 2;
+        } else {
+            n = 3 * n + 1;
+        }
+        steps += 1;
+    }
+    return steps;
+}
+
+export i32 main() {
+    print_i64(fib(20));
+    print_i64(classify(-5) * 100 + classify(0) * 10 + classify(7) + classify(99));
+    print_i64(collatz_steps(27) as i64);
+
+    // Nested loops with break and continue: count pairs with i < j and i + j odd.
+    i64 pairs = 0;
+    for (i32 i = 0; i < 10; i += 1) {
+        for (i32 j = 0; ; j += 1) {
+            if (j >= 10) {
+                break;
+            }
+            if (j <= i) {
+                continue;
+            }
+            if ((i + j) % 2 == 1) {
+                pairs += 1;
+            }
+        }
+    }
+    print_i64(pairs);
+
+    // && and || skip the right side when the left side decides.
+    bool r1 = noisy(false) && noisy(true);
+    bool r2 = noisy(true) || noisy(false);
+    bool r3 = noisy(true) && !noisy(false);
+    print_i64(calls as i64);
+    print_i64(r1 as i64 * 100 + r2 as i64 * 10 + r3 as i64);
+
+    // A loop that only ends through break.
+    i32 n = 0;
+    while (true) {
+        n += 7;
+        if (n > 50) {
+            break;
+        }
+    }
+    return n;
+}
+
+// CHECK: print: 6765
+// CHECK-NEXT: print: -97
+// CHECK-NEXT: print: 111
+// CHECK-NEXT: print: 25
+// CHECK-NEXT: print: 4
+// CHECK-NEXT: print: 11
+// CHECK-NEXT: result: 56

@@ -1,0 +1,70 @@
+// RUN: run main
+// Global initializers, wide integers and struct-returning function pointers.
+
+extern void print_i64(i64 v);
+
+struct Config {
+    bool verbose;
+    i16 level;
+    [3]i64 limits;
+    f32 scale;
+}
+
+const Config defaults = Config{verbose: true, level: -3, limits: [3]i64{10, -20}, scale: 0.5};
+^const u8 greeting = "hi";
+i64 counter = 0;
+^i64 counter_address = &counter;
+const usize config_size = @sizeof(Config);
+const u64 largest = 18446744073709551615;
+const i64 smallest = -9223372036854775808;
+[20]u16 zeros_then_seven = [20]u16{};
+
+Config tweak(Config c) {
+    c.level += 10;
+    return c;
+}
+
+export i32 main() {
+    print_i64(defaults.verbose as i64);
+    print_i64(defaults.level as i64);
+    print_i64(defaults.limits[0] + defaults.limits[1] + defaults.limits[2]);
+    print_i64((defaults.scale * 10.0) as i64);
+    print_i64(greeting[0] as i64 * 1000 + greeting[1] as i64 + greeting[2] as i64);
+    counter_address^ = 7;
+    print_i64(counter);
+    print_i64(config_size as i64);
+    print_i64((largest >> 60) as i64);
+    print_i64(smallest / 1000000000000000000);
+    zeros_then_seven[19] = 7;
+    u16 total = 0;
+    for (usize i = 0; i < 20; i += 1) {
+        total += zeros_then_seven[i];
+    }
+    print_i64(total as i64);
+    ^fun(Config) -> Config f = tweak;
+    Config c = f(defaults);
+    print_i64(c.level as i64);
+    print_i64(defaults.level as i64);
+    // 128-bit arithmetic.
+    u128 wide = 1 as u128 << 100;
+    print_i64((wide >> 90) as i64);
+    i128 product = (smallest as i128) * 4;
+    print_i64((product >> 64) as i64);
+    return 0;
+}
+
+// CHECK: print: 1
+// CHECK-NEXT: print: -3
+// CHECK-NEXT: print: -10
+// CHECK-NEXT: print: 5
+// CHECK-NEXT: print: 104105
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: 40
+// CHECK-NEXT: print: 15
+// CHECK-NEXT: print: -9
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: -3
+// CHECK-NEXT: print: 1024
+// CHECK-NEXT: print: -2
+// CHECK-NEXT: result: 0

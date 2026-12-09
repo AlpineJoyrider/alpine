@@ -1,0 +1,16 @@
+// RUN: run main
+// Division by zero traps, natively as well.
+
+extern void print_i64(i64 v);
+
+i32 divide(i32 a, i32 b) {
+    return a / b;
+}
+
+export i32 main() {
+    print_i64(divide(7, 2) as i64);
+    return divide(1, 0);
+}
+
+// CHECK: print: 3
+// CHECK-NEXT: error:

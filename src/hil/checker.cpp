@@ -1,0 +1,1064 @@
+#include "alpine/hil/checker.hpp"
+
+#include "alpine/hil/parser.hpp"
+
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace alpine::hil {
+
+namespace {
+
+std::string quote(const type* t) {
+    return "'" + t->to_string() + "'";
+}
+
+/// Is an expression's type still open, to be decided by its context?
+bool is_untyped(const expr* e) {
+    switch (e->kind) {
+    case expr_kind::int_literal:
+    case expr_kind::float_literal:
+    case expr_kind::null_literal:
+        return true;
+    case expr_kind::unary: {
+        const auto& u = e->as<unary_expr>();
+        return (u.op == unary_op::neg || u.op == unary_op::bit_not) && is_untyped(u.operand);
+    }
+    case expr_kind::binary: {
+        const auto& b = e->as<binary_expr>();
+        if (is_comparison(b.op) || b.op == binary_op::logical_and ||
+            b.op == binary_op::logical_or) {
+            return false;
+        }
+        if (b.op == binary_op::shl || b.op == binary_op::shr) {
+            return is_untyped(b.lhs);
+        }
+        return is_untyped(b.lhs) && is_untyped(b.rhs);
+    }
+    default:
+        return false;
+    }
+}
+
+class checker {
+public:
+    checker(module& m, diagnostic_engine& diags) : m_(m), t_(m.types()), diags_(diags) {}
+
+    bool run() {
+        collect();
+        for (decl* d : m_.decls) {
+            if (d->kind == decl_kind::structure) {
+                resolve_struct(static_cast<struct_decl*>(d));
+            }
+        }
+        for (decl* d : m_.decls) {
+            if (d->kind == decl_kind::function) {
+                check_signature(static_cast<function_decl*>(d));
+            } else if (d->kind == decl_kind::variable) {
+                check_global_type(static_cast<variable_decl*>(d));
+            }
+        }
+        for (decl* d : m_.decls) {
+            if (d->kind == decl_kind::function) {
+                check_body(static_cast<function_decl*>(d));
+            } else if (d->kind == decl_kind::variable) {
+                check_global_init(static_cast<variable_decl*>(d));
+            }
+        }
+        return !failed_;
+    }
+
+private:
+    void error(source_location at, std::string message) {
+        diags_.error(at, std::move(message));
+        failed_ = true;
+    }
+
+    // -- Names --------------------------------------------------------------------------------
+
+    void collect() {
+        for (decl* d : m_.decls) {
+            if (is_keyword(d->name) || is_primitive_type_name(d->name)) {
+                error(d->location,
+                      "'" + std::string(d->name) + "' is reserved and cannot be a name");
+                continue;
+            }
+            auto [it, inserted] = globals_.try_emplace(d->name, d);
+            if (!inserted) {
+                error(d->location, "'" + std::string(d->name) + "' is already declared");
+            }
+        }
+    }
+
+    decl* lookup(std::string_view name) {
+        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
+            auto found = it->find(name);
+            if (found != it->end()) {
+                return found->second;
+            }
+        }
+        auto found = globals_.find(name);
+        return found == globals_.end() ? nullptr : found->second;
+    }
+
+    void declare_local(variable_decl* v) {
+        if (is_keyword(v->name) || is_primitive_type_name(v->name)) {
+            error(v->location, "'" + std::string(v->name) + "' is reserved and cannot be a name");
+            return;
+        }
+        auto [it, inserted] = scopes_.back().try_emplace(v->name, v);
+        if (!inserted) {
+            error(v->location, "'" + std::string(v->name) + "' is already declared in this scope");
+        }
+    }
+
+    // -- Types --------------------------------------------------------------------------------
+
+    const type* primitive(std::string_view name) {
+        if (name == "void") {
+            return t_.void_type();
+        }
+        if (name == "never") {
+            return t_.never();
+        }
+        if (name == "bool") {
+            return t_.boolean();
+        }
+        if (name == "usize") {
+            return t_.usize();
+        }
+        if (name == "isize") {
+            return t_.isize();
+        }
+        static constexpr std::pair<std::string_view, float_format> floats[] = {
+            {"f16", float_format::f16},
+            {"bf16", float_format::bf16},
+            {"f32", float_format::f32},
+            {"f64", float_format::f64},
+            {"f128", float_format::f128}};
+        for (auto [text, format] : floats) {
+            if (name == text) {
+                return t_.floating(format);
+            }
+        }
+        u32 width = 0;
+        for (char c : name.substr(1)) {
+            width = width * 10 + static_cast<u32>(c - '0');
+        }
+        return t_.integer(width, name[0] == 'i');
+    }
+
+    /// Resolves type syntax. Value types (fields, elements, variables) must be complete, which
+    /// resolves the fields of the structs they contain and finds structs that contain themselves.
+    const type* resolve(type_expr* te) {
+        te->resolved = resolve_inner(te);
+        return te->resolved;
+    }
+
+    const type* resolve_inner(type_expr* te) {
+        switch (te->kind) {
+        case type_expr_kind::named: {
+            if (is_primitive_type_name(te->name)) {
+                return primitive(te->name);
+            }
+            auto found = globals_.find(te->name);
+            if (found == globals_.end()) {
+                error(te->location, "unknown type '" + std::string(te->name) + "'");
+                return t_.error();
+            }
+            if (found->second->kind != decl_kind::structure) {
+                error(te->location, "'" + std::string(te->name) + "' is not a type");
+                return t_.error();
+            }
+            return t_.structure(static_cast<struct_decl*>(found->second));
+        }
+        case type_expr_kind::pointer: {
+            const type* pointee = resolve(te->element);
+            if (pointee->is_error()) {
+                return pointee;
+            }
+            if (pointee->is_never()) {
+                error(te->location, "a pointer cannot point to 'never'");
+                return t_.error();
+            }
+            return t_.pointer(pointee, te->nullable, te->is_const);
+        }
+        case type_expr_kind::array: {
+            const type* element = resolve(te->element);
+            if (element->is_error()) {
+                return element;
+            }
+            if (!element->is_object()) {
+                error(te->element->location, "an array cannot hold " + quote(element));
+                return t_.error();
+            }
+            if (te->count == 0) {
+                error(te->location, "an array needs at least one element");
+                return t_.error();
+            }
+            return t_.array(element, te->count);
+        }
+        case type_expr_kind::function: {
+            const type* result = te->element == nullptr ? t_.void_type() : resolve(te->element);
+            std::vector<const type*> params;
+            bool bad = result->is_error();
+            for (type_expr* p : te->params) {
+                const type* pt = resolve(p);
+                if (!pt->is_error() && !pt->is_object()) {
+                    error(p->location, "a parameter cannot have type " + quote(pt));
+                    pt = t_.error();
+                }
+                bad = bad || pt->is_error();
+                params.push_back(pt);
+            }
+            return bad ? t_.error() : t_.function(result, params);
+        }
+        }
+        ALPINE_UNREACHABLE("bad type syntax");
+    }
+
+    /// Resolves a type that is stored by value and makes sure it is complete.
+    const type* resolve_value(type_expr* te, std::string_view what) {
+        const type* t = resolve(te);
+        if (t->is_error()) {
+            return t;
+        }
+        if (!t->is_object()) {
+            error(te->location, std::string(what) + " cannot have type " + quote(t));
+            return t_.error();
+        }
+        if (!complete(t, te->location)) {
+            return t_.error();
+        }
+        return t;
+    }
+
+    bool complete(const type* t, source_location at) {
+        while (t->is_array()) {
+            t = t->element();
+        }
+        if (!t->is_struct()) {
+            return true;
+        }
+        struct_decl* s = t->decl();
+        if (s->status == struct_decl::state::resolving) {
+            error(at,
+                  "struct '" + std::string(s->name) + "' contains itself; use a pointer instead");
+            return false;
+        }
+        resolve_struct(s);
+        return s->ty != nullptr && !s->ty->is_error();
+    }
+
+    void resolve_struct(struct_decl* s) {
+        if (s->status != struct_decl::state::unresolved) {
+            return;
+        }
+        s->status = struct_decl::state::resolving;
+        bool ok = true;
+        for (usize i = 0; i < s->fields.size(); ++i) {
+            field_decl& f = s->fields[i];
+            for (usize j = 0; j < i; ++j) {
+                if (s->fields[j].name == f.name) {
+                    error(f.location, "field '" + std::string(f.name) + "' is already declared");
+                }
+            }
+            f.ty = resolve_value(f.type_syntax, "a field");
+            ok = ok && !f.ty->is_error();
+        }
+        s->status = struct_decl::state::resolved;
+        s->ty = ok ? t_.structure(s) : t_.error();
+    }
+
+    void check_signature(function_decl* f) {
+        const type* result = resolve(f->return_syntax);
+        bool bad = result->is_error();
+        if (!bad && result->is_function()) {
+            error(f->return_syntax->location,
+                  "a function cannot return a function; return a pointer");
+            bad = true;
+        }
+        if (!bad && result->is_aggregate() && !complete(result, f->return_syntax->location)) {
+            bad = true;
+        }
+        std::vector<const type*> params;
+        for (variable_decl* p : f->params) {
+            p->ty = resolve_value(p->type_syntax, "a parameter");
+            bad = bad || p->ty->is_error();
+            params.push_back(p->ty);
+        }
+        if (bad) {
+            f->ty = t_.error();
+            return;
+        }
+        if (f->is_extern || f->is_export) {
+            // Aggregates in C-visible signatures need the target's C ABI rules.
+            auto by_value = [](const type* t) { return t->is_aggregate(); };
+            bool aggregate = by_value(result);
+            for (const type* p : params) {
+                aggregate = aggregate || by_value(p);
+            }
+            if (aggregate) {
+                error(f->location,
+                      "extern and export functions cannot pass structs or arrays by value "
+                      "yet; pass a pointer instead");
+            }
+        }
+        f->ty = t_.function(result, params);
+    }
+
+    void check_global_type(variable_decl* v) {
+        v->ty = resolve_value(v->type_syntax, "a global");
+        if (v->is_const && v->init == nullptr && !v->is_extern) {
+            error(v->location, "constant '" + std::string(v->name) + "' needs an initializer");
+        }
+    }
+
+    void check_global_init(variable_decl* v) {
+        if (v->init == nullptr || v->ty->is_error()) {
+            return;
+        }
+        coerce(v->init, v->ty, "the initializer");
+        if (!v->init->ty->is_error()) {
+            check_constant(v->init, false);
+        }
+    }
+
+    /// Global initializers must be known when the program is linked.
+    void check_constant(const expr* e, bool inside_aggregate) {
+        switch (e->kind) {
+        case expr_kind::int_literal:
+        case expr_kind::float_literal:
+        case expr_kind::bool_literal:
+        case expr_kind::null_literal:
+            return;
+        case expr_kind::string_literal:
+            if (inside_aggregate) {
+                error(e->location,
+                      "pointers inside global structs and arrays are not supported yet");
+            }
+            return;
+        case expr_kind::intrinsic:
+            if (e->as<intrinsic_expr>().which != intrinsic_kind::trap) {
+                return;
+            }
+            break;
+        case expr_kind::unary: {
+            const auto& u = e->as<unary_expr>();
+            if (u.op == unary_op::neg && u.operand->kind == expr_kind::int_literal) {
+                return;
+            }
+            if (u.op == unary_op::address_of && u.operand->kind == expr_kind::name &&
+                u.operand->as<name_expr>().target != nullptr &&
+                u.operand->as<name_expr>().target->kind == decl_kind::variable &&
+                static_cast<variable_decl*>(u.operand->as<name_expr>().target)->which ==
+                    variable_kind::global) {
+                if (inside_aggregate) {
+                    error(e->location,
+                          "pointers inside global structs and arrays are not supported yet");
+                }
+                return;
+            }
+            if (u.op == unary_op::neg && u.operand->kind == expr_kind::float_literal) {
+                return;
+            }
+            break;
+        }
+        case expr_kind::name:
+            if (e->as<name_expr>().target != nullptr &&
+                e->as<name_expr>().target->kind == decl_kind::function) {
+                if (inside_aggregate) {
+                    error(e->location,
+                          "pointers inside global structs and arrays are not supported yet");
+                }
+                return;
+            }
+            break;
+        case expr_kind::aggregate:
+            for (const auto& element : e->as<aggregate_expr>().elements) {
+                check_constant(element.value, true);
+            }
+            return;
+        default:
+            break;
+        }
+        error(e->location, "a global's initializer must be a constant");
+    }
+
+    // -- Conversions --------------------------------------------------------------------------
+
+    /// The implicit conversions: adding const or nullability to a pointer, and from never.
+    static bool assignable(const type* from, const type* to) {
+        if (from == to || from->is_error() || to->is_error() || from->is_never()) {
+            return true;
+        }
+        if (from->is_pointer() && to->is_pointer() && from->pointee() == to->pointee()) {
+            return (!from->is_nullable() || to->is_nullable()) &&
+                   (!from->is_const() || to->is_const());
+        }
+        return false;
+    }
+
+    /// Checks e against an expected type and reports a mismatch.
+    const type* coerce(expr* e, const type* to, std::string_view what) {
+        const type* from = check_expr(e, to);
+        if (!assignable(from, to)) {
+            error(e->location, std::string(what) + " has type " + quote(from) + ", but " +
+                                   quote(to) + " is expected");
+        }
+        return to;
+    }
+
+    // -- Expressions --------------------------------------------------------------------------
+
+    const type* check_expr(expr* e, const type* expected) {
+        e->ty = check_expr_inner(e, expected);
+        return e->ty;
+    }
+
+    const type* check_int_literal(int_literal_expr& lit, const type* expected) {
+        if (expected != nullptr && expected->is_float()) {
+            return expected;
+        }
+        const type* t =
+            expected != nullptr && expected->is_integer() ? expected : t_.integer(32, true);
+        u32 bits = lit.value.active_bits();
+        bool fits = false;
+        if (!t->is_signed()) {
+            fits = (!lit.negative || lit.value.is_zero()) && bits <= t->width();
+        } else if (!lit.negative) {
+            fits = bits <= t->width() - 1;
+        } else {
+            fits = bits <= t->width() - 1 || (bits == t->width() && lit.value.is_power_of_two());
+        }
+        if (!fits) {
+            error(lit.location, "the literal " + std::string(lit.negative ? "-" : "") +
+                                    lit.value.to_string(10) + " does not fit in " + quote(t));
+        }
+        return t;
+    }
+
+    const type* check_expr_inner(expr* e, const type* expected) {
+        switch (e->kind) {
+        case expr_kind::int_literal:
+            return check_int_literal(e->as<int_literal_expr>(), expected);
+        case expr_kind::float_literal:
+            return expected != nullptr && expected->is_float() ? expected
+                                                               : t_.floating(float_format::f64);
+        case expr_kind::bool_literal:
+            return t_.boolean();
+        case expr_kind::null_literal:
+            if (expected != nullptr && expected->is_pointer() && expected->is_nullable()) {
+                return expected;
+            }
+            if (expected != nullptr && expected->is_pointer()) {
+                error(e->location, "null is not a valid " + quote(expected) +
+                                       "; only nullable pointers (?^T) can be null");
+                return t_.error();
+            }
+            error(e->location, "null needs a nullable pointer type from its context");
+            return t_.error();
+        case expr_kind::string_literal:
+            return t_.pointer(t_.integer(8, false), false, true);
+        case expr_kind::name:
+            return check_name(e->as<name_expr>());
+        case expr_kind::unary:
+            return check_unary(e->as<unary_expr>(), expected);
+        case expr_kind::binary:
+            return check_binary(e->as<binary_expr>(), expected);
+        case expr_kind::call:
+            return check_call(e->as<call_expr>());
+        case expr_kind::index:
+            return check_index(e->as<index_expr>());
+        case expr_kind::field:
+            return check_field(e->as<field_expr>());
+        case expr_kind::deref: {
+            auto& d = e->as<deref_expr>();
+            const type* p = check_expr(d.pointer, nullptr);
+            if (p->is_error()) {
+                return p;
+            }
+            if (!p->is_pointer()) {
+                error(d.location, "only pointers can be dereferenced, not " + quote(p));
+                return t_.error();
+            }
+            if (!p->pointee()->is_object()) {
+                error(d.location, "cannot dereference " + quote(p));
+                return t_.error();
+            }
+            return p->pointee();
+        }
+        case expr_kind::cast:
+            return check_cast(e->as<cast_expr>());
+        case expr_kind::aggregate:
+            return check_aggregate(e->as<aggregate_expr>());
+        case expr_kind::intrinsic: {
+            auto& i = e->as<intrinsic_expr>();
+            if (i.which == intrinsic_kind::trap) {
+                return t_.never();
+            }
+            const type* t = resolve_value(i.type_arg, "@sizeof and @alignof");
+            return t->is_error() ? t : t_.usize();
+        }
+        }
+        ALPINE_UNREACHABLE("bad expression kind");
+    }
+
+    const type* check_name(name_expr& n) {
+        decl* d = lookup(n.name);
+        if (d == nullptr) {
+            error(n.location, "unknown name '" + std::string(n.name) + "'");
+            return t_.error();
+        }
+        n.target = d;
+        switch (d->kind) {
+        case decl_kind::variable: {
+            const type* t = static_cast<variable_decl*>(d)->ty;
+            return t == nullptr ? t_.error() : t;
+        }
+        case decl_kind::function: {
+            const type* f = static_cast<function_decl*>(d)->ty;
+            return f == nullptr || f->is_error() ? t_.error() : t_.pointer(f);
+        }
+        case decl_kind::structure:
+            error(n.location, "'" + std::string(n.name) + "' is a type, not a value");
+            return t_.error();
+        }
+        ALPINE_UNREACHABLE("bad declaration kind");
+    }
+
+    struct place_info {
+        bool is_place = false;
+        bool writable = false;
+    };
+
+    /// Can e be assigned to or have its address taken?
+    place_info place_of(const expr* e) const {
+        switch (e->kind) {
+        case expr_kind::name: {
+            const decl* d = e->as<name_expr>().target;
+            if (d != nullptr && d->kind == decl_kind::variable) {
+                return {true, !static_cast<const variable_decl*>(d)->is_const};
+            }
+            return {};
+        }
+        case expr_kind::deref: {
+            const type* p = e->as<deref_expr>().pointer->ty;
+            return {true, p != nullptr && p->is_pointer() && !p->is_const()};
+        }
+        case expr_kind::index: {
+            const expr* base = e->as<index_expr>().base;
+            if (base->ty->is_pointer()) {
+                return {true, !base->ty->is_const()};
+            }
+            return place_of(base);
+        }
+        case expr_kind::field: {
+            const auto& f = e->as<field_expr>();
+            if (f.through_pointer) {
+                return {true, !f.base->ty->is_const()};
+            }
+            return place_of(f.base);
+        }
+        default:
+            return {};
+        }
+    }
+
+    const type* check_unary(unary_expr& u, const type* expected) {
+        if (u.op == unary_op::neg && u.operand->kind == expr_kind::int_literal) {
+            auto& lit = u.operand->as<int_literal_expr>();
+            lit.negative = true;
+            return check_expr(u.operand, expected);
+        }
+        if (u.op == unary_op::address_of) {
+            const type* t = check_expr(u.operand, nullptr);
+            if (t->is_error()) {
+                return t;
+            }
+            place_info p = place_of(u.operand);
+            if (!p.is_place && u.operand->kind == expr_kind::name) {
+                error(u.location,
+                      "'" + std::string(u.operand->as<name_expr>().name) +
+                          "' is a function, which is already a pointer; leave out the '&'");
+                return t_.error();
+            }
+            if (!p.is_place) {
+                error(u.location, "can only take the address of a variable, field, element or p^");
+                return t_.error();
+            }
+            return t_.pointer(t, false, !p.writable);
+        }
+        const type* hint = expected != nullptr && expected->is_numeric() ? expected : nullptr;
+        const type* t = check_expr(u.operand, hint);
+        if (t->is_error()) {
+            return t;
+        }
+        switch (u.op) {
+        case unary_op::neg:
+            if (!t->is_numeric()) {
+                error(u.location, "'-' needs an integer or float operand, not " + quote(t));
+                return t_.error();
+            }
+            return t;
+        case unary_op::bit_not:
+            if (!t->is_integer()) {
+                error(u.location, "'~' needs an integer operand, not " + quote(t));
+                return t_.error();
+            }
+            return t;
+        case unary_op::logical_not:
+            if (!t->is_bool()) {
+                error(u.location, "'!' needs a bool operand, not " + quote(t));
+                return t_.error();
+            }
+            return t;
+        case unary_op::address_of:
+            break;
+        }
+        ALPINE_UNREACHABLE("bad unary operator");
+    }
+
+    const type* check_binary(binary_expr& b, const type* expected) {
+        if (b.op == binary_op::logical_and || b.op == binary_op::logical_or) {
+            coerce(b.lhs, t_.boolean(),
+                   "the left operand of '" + std::string(spelling(b.op)) + "'");
+            coerce(b.rhs, t_.boolean(),
+                   "the right operand of '" + std::string(spelling(b.op)) + "'");
+            return t_.boolean();
+        }
+        bool comparison = is_comparison(b.op);
+        const type* hint =
+            comparison || expected == nullptr || !expected->is_numeric() ? nullptr : expected;
+        if (b.op == binary_op::shl || b.op == binary_op::shr) {
+            const type* lt = check_expr(b.lhs, hint);
+            const type* rt = check_expr(b.rhs, lt->is_integer() ? lt : nullptr);
+            if (lt->is_error() || rt->is_error()) {
+                return t_.error();
+            }
+            if (!lt->is_integer() || !rt->is_integer()) {
+                error(b.location, "'" + std::string(spelling(b.op)) +
+                                      "' needs integer operands, not " + quote(lt) + " and " +
+                                      quote(rt));
+                return t_.error();
+            }
+            return lt;
+        }
+        const type* lt = nullptr;
+        const type* rt = nullptr;
+        if (is_untyped(b.lhs) && !is_untyped(b.rhs)) {
+            rt = check_expr(b.rhs, hint);
+            lt = check_expr(b.lhs, rt);
+        } else {
+            lt = check_expr(b.lhs, hint);
+            rt = check_expr(b.rhs, lt);
+        }
+        if (lt->is_error() || rt->is_error()) {
+            return t_.error();
+        }
+        const type* common = lt;
+        if (lt != rt) {
+            if (assignable(rt, lt)) {
+                common = lt;
+            } else if (assignable(lt, rt)) {
+                common = rt;
+            } else {
+                error(b.location, "the operands of '" + std::string(spelling(b.op)) +
+                                      "' have different types, " + quote(lt) + " and " + quote(rt));
+                return t_.error();
+            }
+        }
+        if (comparison) {
+            bool ordered = b.op != binary_op::eq && b.op != binary_op::ne;
+            if (common->is_numeric() || common->is_pointer() || (!ordered && common->is_bool())) {
+                return t_.boolean();
+            }
+            error(b.location, "values of type " + quote(common) + " cannot be compared with '" +
+                                  std::string(spelling(b.op)) + "'");
+            return t_.error();
+        }
+        bool bitwise =
+            b.op == binary_op::bit_and || b.op == binary_op::bit_or || b.op == binary_op::bit_xor;
+        if (bitwise ? !common->is_integer() : !common->is_numeric()) {
+            error(b.location, "'" + std::string(spelling(b.op)) + "' needs " +
+                                  (bitwise ? "integer" : "integer or float") + " operands, not " +
+                                  quote(common));
+            return t_.error();
+        }
+        return common;
+    }
+
+    const type* check_call(call_expr& c) {
+        const type* callee = check_expr(c.callee, nullptr);
+        if (callee->is_error()) {
+            for (expr* a : c.args) {
+                check_expr(a, nullptr);
+            }
+            return callee;
+        }
+        if (!callee->is_pointer() || !callee->pointee()->is_function()) {
+            error(c.location, "cannot call a value of type " + quote(callee));
+            for (expr* a : c.args) {
+                check_expr(a, nullptr);
+            }
+            return t_.error();
+        }
+        const type* f = callee->pointee();
+        if (c.args.size() != f->params().size()) {
+            error(c.location, "the call passes " + std::to_string(c.args.size()) + " argument" +
+                                  (c.args.size() == 1 ? "" : "s") + ", but the function takes " +
+                                  std::to_string(f->params().size()));
+            for (expr* a : c.args) {
+                check_expr(a, nullptr);
+            }
+            return f->return_type();
+        }
+        for (usize i = 0; i < c.args.size(); ++i) {
+            coerce(c.args[i], f->params()[i], "argument " + std::to_string(i + 1));
+        }
+        return f->return_type();
+    }
+
+    const type* check_index(index_expr& ix) {
+        const type* base = check_expr(ix.base, nullptr);
+        const type* index = check_expr(ix.index, t_.usize());
+        if (base->is_error() || index->is_error()) {
+            return t_.error();
+        }
+        if (!index->is_integer()) {
+            error(ix.index->location, "an index must be an integer, not " + quote(index));
+            return t_.error();
+        }
+        if (base->is_array()) {
+            return base->element();
+        }
+        if (base->is_pointer() && base->pointee()->is_object()) {
+            return base->pointee();
+        }
+        error(ix.location, "cannot index a value of type " + quote(base));
+        return t_.error();
+    }
+
+    const type* check_field(field_expr& f) {
+        const type* base = check_expr(f.base, nullptr);
+        if (base->is_error()) {
+            return base;
+        }
+        const type* s = base;
+        if (base->is_pointer() && base->pointee()->is_struct()) {
+            s = base->pointee();
+            f.through_pointer = true;
+        }
+        if (!s->is_struct()) {
+            error(f.location, "a value of type " + quote(base) + " has no fields");
+            return t_.error();
+        }
+        struct_decl* d = s->decl();
+        for (u32 i = 0; i < d->fields.size(); ++i) {
+            if (d->fields[i].name == f.name) {
+                f.field_index = i;
+                return d->fields[i].ty == nullptr ? t_.error() : d->fields[i].ty;
+            }
+        }
+        error(f.location,
+              "struct '" + std::string(d->name) + "' has no field '" + std::string(f.name) + "'");
+        return t_.error();
+    }
+
+    const type* check_cast(cast_expr& c) {
+        const type* to = resolve(c.target);
+        const type* from = check_expr(c.operand, nullptr);
+        if (to->is_error() || from->is_error()) {
+            return t_.error();
+        }
+        bool ok = false;
+        if (from == to) {
+            ok = true;
+        } else if (to->is_integer()) {
+            ok = from->is_integer() || from->is_bool() || from->is_float() || from->is_pointer();
+        } else if (to->is_float()) {
+            ok = from->is_integer() || from->is_float();
+        } else if (to->is_pointer()) {
+            ok = from->is_pointer() || from->is_integer();
+        }
+        if (!ok) {
+            error(c.location, "cannot cast " + quote(from) + " to " + quote(to));
+            return t_.error();
+        }
+        return to;
+    }
+
+    const type* check_aggregate(aggregate_expr& a) {
+        const type* t = resolve_value(a.type_syntax, "a literal");
+        if (t->is_error()) {
+            for (auto& element : a.elements) {
+                check_expr(element.value, nullptr);
+            }
+            return t;
+        }
+        if (!t->is_aggregate()) {
+            error(a.location,
+                  "only structs and arrays can be written as literals with '{', not " + quote(t));
+            return t_.error();
+        }
+        std::vector<bool> seen;
+        if (t->is_array()) {
+            if (a.elements.size() > t->count()) {
+                error(a.location, "too many elements for " + quote(t));
+            }
+            for (usize i = 0; i < a.elements.size(); ++i) {
+                auto& element = a.elements[i];
+                if (!element.field.empty()) {
+                    error(element.location, "array elements cannot be named");
+                }
+                element.index = static_cast<u32>(i);
+                coerce(element.value, t->element(), "element " + std::to_string(i));
+            }
+            return t;
+        }
+        struct_decl* d = t->decl();
+        seen.assign(d->fields.size(), false);
+        bool named = !a.elements.empty() && !a.elements[0].field.empty();
+        for (usize i = 0; i < a.elements.size(); ++i) {
+            auto& element = a.elements[i];
+            if (element.field.empty() == named) {
+                error(element.location, "use either names for every field or for none");
+                check_expr(element.value, nullptr);
+                continue;
+            }
+            std::optional<u32> index;
+            if (named) {
+                for (u32 f = 0; f < d->fields.size(); ++f) {
+                    if (d->fields[f].name == element.field) {
+                        index = f;
+                    }
+                }
+                if (!index) {
+                    error(element.location, "struct '" + std::string(d->name) + "' has no field '" +
+                                                std::string(element.field) + "'");
+                    check_expr(element.value, nullptr);
+                    continue;
+                }
+            } else if (i < d->fields.size()) {
+                index = static_cast<u32>(i);
+            } else {
+                error(element.location,
+                      "too many fields for struct '" + std::string(d->name) + "'");
+                check_expr(element.value, nullptr);
+                continue;
+            }
+            if (seen[*index]) {
+                error(element.location,
+                      "field '" + std::string(d->fields[*index].name) + "' is given twice");
+            }
+            seen[*index] = true;
+            element.index = *index;
+            coerce(element.value, d->fields[*index].ty,
+                   "field '" + std::string(d->fields[*index].name) + "'");
+        }
+        return t;
+    }
+
+    // -- Statements ---------------------------------------------------------------------------
+
+    struct loop_info {
+        bool has_break = false;
+    };
+
+    void check_body(function_decl* f) {
+        if (f->body == nullptr || f->ty == nullptr || f->ty->is_error()) {
+            return;
+        }
+        current_ = f;
+        scopes_.emplace_back();
+        for (variable_decl* p : f->params) {
+            declare_local(p);
+        }
+        bool diverges = check_stmt(f->body);
+        scopes_.pop_back();
+        const type* result = f->ty->return_type();
+        if (!diverges && !result->is_void()) {
+            if (result->is_never()) {
+                error(f->location, "function '" + std::string(f->name) +
+                                       "' returns 'never' but can reach the end of its body");
+            } else {
+                error(f->location, "function '" + std::string(f->name) +
+                                       "' can reach the end of its body without returning a value");
+            }
+        }
+        current_ = nullptr;
+    }
+
+    /// Checks a statement; returns true if control never continues after it.
+    bool check_stmt(stmt* s) {
+        switch (s->kind) {
+        case stmt_kind::block: {
+            scopes_.emplace_back();
+            bool diverges = false;
+            for (stmt* inner : s->as<block_stmt>().stmts) {
+                diverges = check_stmt(inner) || diverges;
+            }
+            scopes_.pop_back();
+            return diverges;
+        }
+        case stmt_kind::declaration: {
+            variable_decl* v = s->as<declaration_stmt>().variable;
+            v->ty = resolve_value(v->type_syntax, "a variable");
+            if (v->init != nullptr) {
+                if (v->ty->is_error()) {
+                    check_expr(v->init, nullptr);
+                } else {
+                    coerce(v->init, v->ty, "the initializer");
+                }
+            } else if (v->is_const) {
+                error(v->location, "constant '" + std::string(v->name) + "' needs an initializer");
+            }
+            declare_local(v);
+            return v->init != nullptr && v->init->ty != nullptr && v->init->ty->is_never();
+        }
+        case stmt_kind::expression: {
+            expr* e = s->as<expression_stmt>().value;
+            const type* t = check_expr(e, nullptr);
+            bool effect = e->kind == expr_kind::call ||
+                          (e->kind == expr_kind::intrinsic &&
+                           e->as<intrinsic_expr>().which == intrinsic_kind::trap);
+            if (!effect && !t->is_error()) {
+                error(e->location, "this expression has no effect");
+            }
+            return t->is_never();
+        }
+        case stmt_kind::assign:
+            return check_assign(s->as<assign_stmt>());
+        case stmt_kind::if_: {
+            auto& i = s->as<if_stmt>();
+            coerce(i.condition, t_.boolean(), "the condition");
+            bool then_diverges = check_stmt(i.then_branch);
+            bool else_diverges = i.else_branch != nullptr && check_stmt(i.else_branch);
+            return then_diverges && else_diverges;
+        }
+        case stmt_kind::while_: {
+            auto& w = s->as<while_stmt>();
+            coerce(w.condition, t_.boolean(), "the condition");
+            return check_loop(w.body, w.condition);
+        }
+        case stmt_kind::for_: {
+            auto& f = s->as<for_stmt>();
+            scopes_.emplace_back();
+            if (f.init != nullptr) {
+                check_stmt(f.init);
+            }
+            if (f.condition != nullptr) {
+                coerce(f.condition, t_.boolean(), "the condition");
+            }
+            if (f.step != nullptr) {
+                check_stmt(f.step);
+            }
+            bool diverges = check_loop(f.body, f.condition);
+            scopes_.pop_back();
+            return diverges;
+        }
+        case stmt_kind::break_:
+        case stmt_kind::continue_:
+            if (loops_.empty()) {
+                error(s->location,
+                      std::string(s->kind == stmt_kind::break_ ? "'break'" : "'continue'") +
+                          " is only allowed inside a loop");
+            } else if (s->kind == stmt_kind::break_) {
+                loops_.back().has_break = true;
+            }
+            return true;
+        case stmt_kind::return_: {
+            auto& r = s->as<return_stmt>();
+            const type* result = current_->ty->return_type();
+            if (result->is_never()) {
+                error(r.location, "function '" + std::string(current_->name) +
+                                      "' returns 'never' and cannot return");
+                if (r.value != nullptr) {
+                    check_expr(r.value, nullptr);
+                }
+            } else if (r.value == nullptr) {
+                if (!result->is_void()) {
+                    error(r.location, "this function must return a value of type " + quote(result));
+                }
+            } else if (result->is_void()) {
+                error(r.value->location, "a void function cannot return a value");
+                check_expr(r.value, nullptr);
+            } else {
+                coerce(r.value, result, "the returned value");
+            }
+            return true;
+        }
+        }
+        ALPINE_UNREACHABLE("bad statement kind");
+    }
+
+    /// A loop diverges when its condition is missing or 'true' and nothing breaks out of it.
+    bool check_loop(stmt* body, const expr* condition) {
+        loops_.emplace_back();
+        check_stmt(body);
+        bool has_break = loops_.back().has_break;
+        loops_.pop_back();
+        bool forever = condition == nullptr || (condition->kind == expr_kind::bool_literal &&
+                                                condition->as<bool_literal_expr>().value);
+        return forever && !has_break;
+    }
+
+    bool check_assign(assign_stmt& a) {
+        const type* target = check_expr(a.target, nullptr);
+        if (target->is_error()) {
+            check_expr(a.value, nullptr);
+            return false;
+        }
+        place_info p = place_of(a.target);
+        if (!p.is_place) {
+            error(a.target->location, "cannot assign to this expression");
+        } else if (!p.writable) {
+            if (a.target->kind == expr_kind::name) {
+                error(a.target->location, "cannot assign to constant '" +
+                                              std::string(a.target->as<name_expr>().name) + "'");
+            } else {
+                error(a.target->location, "cannot assign through a pointer to const");
+            }
+        }
+        if (!a.compound) {
+            coerce(a.value, target, "the assigned value");
+            return a.value->ty != nullptr && a.value->ty->is_never();
+        }
+        std::string op = std::string(spelling(a.op)) + "=";
+        if (a.op == binary_op::shl || a.op == binary_op::shr) {
+            const type* amount = check_expr(a.value, target->is_integer() ? target : nullptr);
+            if (!amount->is_error() && (!target->is_integer() || !amount->is_integer())) {
+                error(a.location, "'" + op + "' needs integer operands");
+            }
+            return false;
+        }
+        bool bitwise =
+            a.op == binary_op::bit_and || a.op == binary_op::bit_or || a.op == binary_op::bit_xor;
+        if (bitwise ? !target->is_integer() : !target->is_numeric()) {
+            error(a.location, "'" + op + "' cannot be used on " + quote(target));
+            check_expr(a.value, nullptr);
+            return false;
+        }
+        coerce(a.value, target, "the right side of '" + op + "'");
+        return false;
+    }
+
+    module& m_;
+    type_table& t_;
+    diagnostic_engine& diags_;
+    bool failed_ = false;
+    std::unordered_map<std::string_view, decl*> globals_;
+    std::vector<std::unordered_map<std::string_view, variable_decl*>> scopes_;
+    std::vector<loop_info> loops_;
+    function_decl* current_ = nullptr;
+};
+
+} // namespace
+
+bool check(module& m, diagnostic_engine& diags) {
+    return checker(m, diags).run();
+}
+
+} // namespace alpine::hil

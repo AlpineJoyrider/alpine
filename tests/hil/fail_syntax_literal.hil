@@ -1,0 +1,6 @@
+// RUN: fail
+// Unknown escapes in string literals are errors.
+
+^const u8 s = "tab\q";
+
+// CHECK: 4:19: error: unknown escape sequence '\q'
