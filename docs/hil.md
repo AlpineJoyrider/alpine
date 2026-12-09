@@ -77,8 +77,9 @@ Globals without an initializer start as zero. A global's initializer must be a c
 literal, `null`, a string, a function, `&other_global`, `@sizeof(T)`, or a struct or array
 literal of these. Pointers inside global structs and arrays are not supported yet.
 
-`extern` and `export` functions follow the C calling convention, so they cannot pass structs or
-arrays by value yet; pass a pointer. Other functions can.
+Every function follows the target's C calling convention, so `extern` and `export` functions
+can pass and return structs and arrays by value, and a C function pointer can point to any
+function.
 
 ## Statements
 
@@ -171,9 +172,8 @@ values.
 
 ## Not yet supported
 
-Slices (`[]T`), unions, enums, packed structs, SIMD vectors, variadic functions, structs and
-arrays by value in `extern`/`export` functions, pointers inside global aggregates, memory
-safety checks (`safety=checks`), and `@cpu_has`. They are part of the design and come in later
+Slices (`[]T`), unions, enums, packed structs, SIMD vectors, variadic functions, pointers
+inside global aggregates, memory safety checks (`safety=checks`), and `@cpu_has`. They are part of the design and come in later
 milestones.
 
 ## Tools

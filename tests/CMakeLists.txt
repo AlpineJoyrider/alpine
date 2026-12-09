@@ -53,4 +53,17 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                      -DEXTRA_ARGS=${extra_args}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/build_and_run.cmake)
   endforeach()
+
+  # C ABI cross-tests against the system C compiler, when there is one.
+  find_program(ALPINE_TEST_CC NAMES cc gcc clang)
+  if(ALPINE_TEST_CC)
+    add_test(NAME abi/structs
+             COMMAND ${CMAKE_COMMAND}
+                     -DALPINE=$<TARGET_FILE:alpine_cli>
+                     -DCC=${ALPINE_TEST_CC}
+                     -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/abi/structs.hil
+                     -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/structs_main.c
+                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_structs
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
+  endif()
 endif()

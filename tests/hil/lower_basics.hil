@@ -25,8 +25,9 @@ Pair make(i32 a) {
 // CHECK: %5 = udiv i32 %4, 2
 // CHECK-NEXT: ret %5
 // CHECK-NEXT: }
-// CHECK: func @make(ptr %result, i32 %a) {
+// CHECK: func @make(i32 %a) -> {i32, i32} {
 // CHECK: store i32 %0, %result
 // CHECK-NEXT: %1 = ptradd %result, i64 4
 // CHECK-NEXT: store i32 2, %1
-// CHECK-NEXT: ret
+// CHECK-NEXT: %2 = load {i32, i32}, %result
+// CHECK-NEXT: ret %2

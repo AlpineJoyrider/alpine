@@ -223,6 +223,13 @@ std::vector<u8> write_elf_relocatable(const object_file& object) {
     headers.push_back(strtab_header);
     contents.push_back(strtab.bytes);
 
+    // An empty .note.GNU-stack marks the object as not needing an executable stack.
+    section_header stack_note;
+    stack_note.name = shstr.add(".note.GNU-stack");
+    stack_note.type = elf::sht_progbits;
+    headers.push_back(stack_note);
+    contents.emplace_back();
+
     section_header shstrtab_header;
     shstrtab_header.name = shstr.add(".shstrtab");
     shstrtab_header.type = elf::sht_strtab;

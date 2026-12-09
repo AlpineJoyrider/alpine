@@ -13,13 +13,15 @@
 
 namespace alpine::lil {
 
-/// A runtime value: the bits of an integer, float or pointer, or poison.
+/// A runtime value: the bits of an integer, float or pointer, or poison. Aggregates hold their
+/// bytes in memory order, with one poison flag per byte, since padding is usually poison.
 struct rt_value {
     apint bits;
     bool poison = false;
+    std::vector<u8> byte_poison; ///< Aggregates only: 1 for each byte that holds poison.
 
-    static rt_value of(const apint& v) { return {v, false}; }
-    static rt_value poisoned(u32 width) { return {apint::zero(width), true}; }
+    static rt_value of(const apint& v) { return {v, false, {}}; }
+    static rt_value poisoned(u32 width) { return {apint::zero(width), true, {}}; }
 };
 
 struct interpreter_options {
