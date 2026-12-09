@@ -1,0 +1,21 @@
+// Hello world in HIL. Build and run it with:
+//     alpine build examples/hello.hil -o hello && ./hello
+
+extern i64 alpine_rt_write(i32 fd, ^const u8 data, i64 length);
+
+i64 length(^const u8 text) {
+    i64 n = 0;
+    while (text[n] != 0) {
+        n += 1;
+    }
+    return n;
+}
+
+void print(^const u8 text) {
+    alpine_rt_write(1, text, length(text));
+}
+
+export i32 main() {
+    print("Hello, world!\n");
+    return 0;
+}

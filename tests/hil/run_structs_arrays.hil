@@ -1,0 +1,81 @@
+// RUN: run main
+// Structs and arrays are values: literals, copies, nesting, and passing and returning them.
+
+extern void print_i64(i64 v);
+
+struct Vec2 {
+    i32 x;
+    i32 y;
+}
+
+struct Particle {
+    Vec2 position;
+    Vec2 velocity;
+    [3]u8 tag;
+    bool alive;
+}
+
+Vec2 add(Vec2 a, Vec2 b) {
+    return Vec2{a.x + b.x, a.y + b.y};
+}
+
+Particle step(Particle p) {
+    p.position = add(p.position, p.velocity); // p is the callee's own copy
+    return p;
+}
+
+void bump(^Particle p) {
+    p.velocity.x += 1;
+    p.tag[0] = 'B';
+}
+
+i64 sum(^const [40]i64 values) {
+    i64 total = 0;
+    for (usize i = 0; i < 40; i += 1) {
+        total += values^[i];
+    }
+    return total;
+}
+
+export i32 main() {
+    Particle p = Particle{position: Vec2{1, 2}, velocity: Vec2{x: 10}, tag: [3]u8{'a', 'b'}, alive: true};
+    Particle q = step(p);
+    print_i64(p.position.x as i64); // unchanged: step got a copy
+    print_i64(q.position.x as i64 * 100 + q.position.y as i64);
+    bump(&q);
+    print_i64(q.velocity.x as i64);
+    print_i64(q.tag[0] as i64 * 1000 + q.tag[1] as i64 + q.tag[2] as i64);
+
+    // Assignment copies; a literal may read the variable it is assigned to.
+    Vec2 v = Vec2{3, 4};
+    Vec2 w = v;
+    v = Vec2{v.y, v.x};
+    print_i64(v.x as i64 * 1000 + v.y as i64 * 100 + w.x as i64 * 10 + w.y as i64);
+
+    // Long arrays are zeroed, copied and filled with loops.
+    [40]i64 squares;
+    for (usize i = 0; i < 40; i += 1) {
+        squares[i] = (i * i) as i64;
+    }
+    [40]i64 copy = squares;
+    squares[0] = 1000000;
+    print_i64(sum(&copy));
+    print_i64(sum(&squares));
+
+    [4]Vec2 points = [4]Vec2{Vec2{1, 1}, Vec2{2, 2}};
+    points[3] = add(points[0], points[1]);
+    print_i64(points[2].x as i64 * 10 + points[3].y as i64);
+    print_i64(@sizeof(Particle) as i64);
+    return q.alive as i32;
+}
+
+// CHECK: print: 1
+// CHECK-NEXT: print: 1102
+// CHECK-NEXT: print: 11
+// CHECK-NEXT: print: 66098
+// CHECK-NEXT: print: 4334
+// CHECK-NEXT: print: 20540
+// CHECK-NEXT: print: 1020540
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 20
+// CHECK-NEXT: result: 1

@@ -1,0 +1,425 @@
+#pragma once
+
+#include "alpine/hil/type.hpp"
+#include "alpine/support/apint.hpp"
+#include "alpine/support/arena.hpp"
+#include "alpine/support/source.hpp"
+#include "alpine/target/triple.hpp"
+
+#include <string_view>
+#include <vector>
+
+/// The HIL syntax tree. The parser (or a frontend) builds it; the checker fills in the fields
+/// marked "set by the checker"; lowering turns a checked tree into LIL.
+namespace alpine::hil {
+
+// ---------------------------------------------------------------------------------------------
+// Type syntax
+
+enum class type_expr_kind : u8 { named, pointer, array, function };
+
+/// A type as written in the source. The checker resolves it to a hil::type.
+struct type_expr {
+    type_expr_kind kind = type_expr_kind::named;
+    source_location location;
+    std::string_view name;          ///< named: a primitive ("i32", "usize") or a struct name.
+    bool nullable = false;          ///< pointer: ?^T
+    bool is_const = false;          ///< pointer: ^const T
+    type_expr* element = nullptr;   ///< pointer: the pointee; array: the element; function: the
+                                    ///< return type, or null for void.
+    u64 count = 0;                  ///< array: the length.
+    std::vector<type_expr*> params; ///< function: the parameter types.
+    const type* resolved = nullptr; ///< Set by the checker.
+};
+
+// ---------------------------------------------------------------------------------------------
+// Expressions
+
+enum class expr_kind : u8 {
+    int_literal,
+    float_literal,
+    bool_literal,
+    null_literal,
+    string_literal,
+    name,
+    unary,
+    binary,
+    call,
+    index,
+    field,
+    deref,
+    cast,
+    aggregate,
+    intrinsic,
+};
+
+enum class unary_op : u8 { neg, bit_not, logical_not, address_of };
+
+enum class binary_op : u8 {
+    add,
+    sub,
+    mul,
+    div,
+    rem,
+    shl,
+    shr,
+    bit_and,
+    bit_or,
+    bit_xor,
+    eq,
+    ne,
+    lt,
+    le,
+    gt,
+    ge,
+    logical_and,
+    logical_or,
+};
+
+[[nodiscard]] std::string_view spelling(unary_op op);
+[[nodiscard]] std::string_view spelling(binary_op op);
+[[nodiscard]] bool is_comparison(binary_op op);
+
+struct decl;
+
+struct expr {
+    expr_kind kind;
+    source_location location;
+    const type* ty = nullptr; ///< Set by the checker.
+
+    template <typename T>
+    [[nodiscard]] T& as() {
+        ALPINE_ASSERT(kind == T::static_kind);
+        return static_cast<T&>(*this);
+    }
+    template <typename T>
+    [[nodiscard]] const T& as() const {
+        ALPINE_ASSERT(kind == T::static_kind);
+        return static_cast<const T&>(*this);
+    }
+
+protected:
+    expr(expr_kind k, source_location l) : kind(k), location(l) {}
+};
+
+/// An integer literal; also character literals like 'a'. It has no type of its own: the
+/// checker gives it the type its context expects, or i32.
+struct int_literal_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::int_literal;
+    int_literal_expr(source_location l, apint v) : expr(static_kind, l), value(std::move(v)) {}
+    apint value;           ///< The magnitude, as written.
+    bool negative = false; ///< Set by the checker when a unary minus folds into the literal.
+    bool is_char = false;  ///< Written as a character literal; only affects printing.
+};
+
+/// A float literal; f64 unless the context expects another float type.
+struct float_literal_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::float_literal;
+    float_literal_expr(source_location l, double v, std::string_view t)
+        : expr(static_kind, l), value(v), text(t) {}
+    double value;
+    std::string_view text; ///< As written, for printing.
+};
+
+struct bool_literal_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::bool_literal;
+    bool_literal_expr(source_location l, bool v) : expr(static_kind, l), value(v) {}
+    bool value;
+};
+
+struct null_literal_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::null_literal;
+    explicit null_literal_expr(source_location l) : expr(static_kind, l) {}
+};
+
+/// A string literal: a ^const u8 pointing at the bytes followed by a zero byte.
+struct string_literal_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::string_literal;
+    string_literal_expr(source_location l, std::string_view v) : expr(static_kind, l), value(v) {}
+    std::string_view value; ///< The decoded bytes, without the terminating zero.
+};
+
+struct name_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::name;
+    name_expr(source_location l, std::string_view n) : expr(static_kind, l), name(n) {}
+    std::string_view name;
+    decl* target = nullptr; ///< Set by the checker: a variable or a function.
+};
+
+struct unary_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::unary;
+    unary_expr(source_location l, unary_op o, expr* e) : expr(static_kind, l), op(o), operand(e) {}
+    unary_op op;
+    expr* operand;
+};
+
+struct binary_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::binary;
+    binary_expr(source_location l, binary_op o, expr* a, expr* b)
+        : expr(static_kind, l), op(o), lhs(a), rhs(b) {}
+    binary_op op;
+    expr* lhs;
+    expr* rhs;
+};
+
+struct call_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::call;
+    call_expr(source_location l, expr* c) : expr(static_kind, l), callee(c) {}
+    expr* callee;
+    std::vector<expr*> args;
+};
+
+/// a[i] on an array, or p[i] on a pointer (the i-th element after p).
+struct index_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::index;
+    index_expr(source_location l, expr* b, expr* i) : expr(static_kind, l), base(b), index(i) {}
+    expr* base;
+    expr* index;
+};
+
+/// s.f on a struct, or p.f on a pointer to a struct.
+struct field_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::field;
+    field_expr(source_location l, expr* b, std::string_view n)
+        : expr(static_kind, l), base(b), name(n) {}
+    expr* base;
+    std::string_view name;
+    u32 field_index = 0;          ///< Set by the checker.
+    bool through_pointer = false; ///< Set by the checker: base is a pointer to the struct.
+};
+
+/// p^: the value p points to.
+struct deref_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::deref;
+    deref_expr(source_location l, expr* p) : expr(static_kind, l), pointer(p) {}
+    expr* pointer;
+};
+
+/// e as T
+struct cast_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::cast;
+    cast_expr(source_location l, expr* e, type_expr* t)
+        : expr(static_kind, l), operand(e), target(t) {}
+    expr* operand;
+    type_expr* target;
+};
+
+/// Point{x: 1, y: 2}, Point{1, 2} or [3]i32{1, 2, 3}. Missing fields and elements are zero.
+struct aggregate_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::aggregate;
+    aggregate_expr(source_location l, type_expr* t) : expr(static_kind, l), type_syntax(t) {}
+    type_expr* type_syntax;
+    struct element {
+        std::string_view field; ///< Empty for positional elements.
+        source_location location;
+        expr* value;
+        u32 index = 0; ///< Set by the checker: the field or element index.
+    };
+    std::vector<element> elements;
+};
+
+enum class intrinsic_kind : u8 { size_of, align_of, trap };
+
+/// @sizeof(T), @alignof(T), @trap()
+struct intrinsic_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::intrinsic;
+    intrinsic_expr(source_location l, intrinsic_kind k) : expr(static_kind, l), which(k) {}
+    intrinsic_kind which;
+    type_expr* type_arg = nullptr;
+    std::vector<expr*> args;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Declarations
+
+enum class decl_kind : u8 { variable, function, structure };
+
+struct decl {
+    decl_kind kind;
+    source_location location;
+    std::string_view name;
+
+protected:
+    decl(decl_kind k, source_location l, std::string_view n) : kind(k), location(l), name(n) {}
+};
+
+enum class variable_kind : u8 { local, param, global };
+
+/// A local variable, a parameter or a global.
+struct variable_decl final : decl {
+    variable_decl(source_location l, std::string_view n, variable_kind k)
+        : decl(decl_kind::variable, l, n), which(k) {}
+    variable_kind which;
+    type_expr* type_syntax = nullptr;
+    expr* init = nullptr; ///< Optional; variables without one start as zero.
+    bool is_const = false;
+    bool is_export = false;   ///< Globals only.
+    bool is_extern = false;   ///< Globals only: defined in another object.
+    const type* ty = nullptr; ///< Set by the checker.
+};
+
+struct stmt;
+struct block_stmt;
+
+struct function_decl final : decl {
+    function_decl(source_location l, std::string_view n) : decl(decl_kind::function, l, n) {}
+    type_expr* return_syntax = nullptr;
+    std::vector<variable_decl*> params;
+    block_stmt* body = nullptr; ///< Null for an extern declaration.
+    bool is_export = false;
+    bool is_extern = false;
+    const type* ty = nullptr; ///< Set by the checker: the function type (not a pointer).
+};
+
+struct field_decl {
+    std::string_view name;
+    source_location location;
+    type_expr* type_syntax = nullptr;
+    const type* ty = nullptr; ///< Set by the checker.
+};
+
+struct struct_decl final : decl {
+    struct_decl(source_location l, std::string_view n) : decl(decl_kind::structure, l, n) {}
+    std::vector<field_decl> fields;
+    const type* ty = nullptr; ///< Set by the checker.
+    /// Set by the checker once the field types are known; used to find recursive structs.
+    enum class state : u8 { unresolved, resolving, resolved } status = state::unresolved;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Statements
+
+enum class stmt_kind : u8 {
+    block,
+    declaration,
+    expression,
+    assign,
+    if_,
+    while_,
+    for_,
+    break_,
+    continue_,
+    return_,
+};
+
+struct stmt {
+    stmt_kind kind;
+    source_location location;
+
+    template <typename T>
+    [[nodiscard]] T& as() {
+        ALPINE_ASSERT(kind == T::static_kind);
+        return static_cast<T&>(*this);
+    }
+    template <typename T>
+    [[nodiscard]] const T& as() const {
+        ALPINE_ASSERT(kind == T::static_kind);
+        return static_cast<const T&>(*this);
+    }
+
+protected:
+    stmt(stmt_kind k, source_location l) : kind(k), location(l) {}
+};
+
+struct block_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::block;
+    explicit block_stmt(source_location l) : stmt(static_kind, l) {}
+    std::vector<stmt*> stmts;
+};
+
+struct declaration_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::declaration;
+    declaration_stmt(source_location l, variable_decl* v) : stmt(static_kind, l), variable(v) {}
+    variable_decl* variable;
+};
+
+struct expression_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::expression;
+    expression_stmt(source_location l, expr* e) : stmt(static_kind, l), value(e) {}
+    expr* value;
+};
+
+/// target = value, or a compound assignment like target += value when op is set.
+struct assign_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::assign;
+    assign_stmt(source_location l, expr* t, expr* v) : stmt(static_kind, l), target(t), value(v) {}
+    expr* target;
+    expr* value;
+    bool compound = false;
+    binary_op op = binary_op::add; ///< For compound assignments.
+};
+
+struct if_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::if_;
+    if_stmt(source_location l, expr* c, stmt* t, stmt* e)
+        : stmt(static_kind, l), condition(c), then_branch(t), else_branch(e) {}
+    expr* condition;
+    stmt* then_branch;
+    stmt* else_branch; ///< May be null.
+};
+
+struct while_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::while_;
+    while_stmt(source_location l, expr* c, stmt* b) : stmt(static_kind, l), condition(c), body(b) {}
+    expr* condition;
+    stmt* body;
+};
+
+/// for (init; condition; step) body. Each part may be missing.
+struct for_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::for_;
+    explicit for_stmt(source_location l) : stmt(static_kind, l) {}
+    stmt* init = nullptr;
+    expr* condition = nullptr;
+    stmt* step = nullptr;
+    stmt* body = nullptr;
+};
+
+struct break_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::break_;
+    explicit break_stmt(source_location l) : stmt(static_kind, l) {}
+};
+
+struct continue_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::continue_;
+    explicit continue_stmt(source_location l) : stmt(static_kind, l) {}
+};
+
+struct return_stmt final : stmt {
+    static constexpr stmt_kind static_kind = stmt_kind::return_;
+    return_stmt(source_location l, expr* v) : stmt(static_kind, l), value(v) {}
+    expr* value; ///< May be null.
+};
+
+// ---------------------------------------------------------------------------------------------
+// Module
+
+/// One HIL translation unit. Nodes are allocated in the module's arena with make().
+class module {
+public:
+    explicit module(std::string_view name, triple target = triple::host());
+    module(const module&) = delete;
+    module& operator=(const module&) = delete;
+
+    [[nodiscard]] std::string_view name() const { return name_; }
+    [[nodiscard]] const triple& target() const { return target_; }
+    [[nodiscard]] type_table& types() { return types_; }
+    [[nodiscard]] const type_table& types() const { return types_; }
+
+    template <typename T, typename... Args>
+    T* make(Args&&... args) {
+        return arena_.make<T>(std::forward<Args>(args)...);
+    }
+    std::string_view intern(std::string_view text) { return arena_.copy_string(text); }
+
+    /// Top-level declarations in source order.
+    std::vector<decl*> decls;
+
+private:
+    arena arena_;
+    std::string_view name_;
+    triple target_;
+    type_table types_;
+};
+
+} // namespace alpine::hil

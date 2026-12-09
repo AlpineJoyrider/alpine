@@ -1,0 +1,66 @@
+// RUN: run main
+// Integer arithmetic: wrapping, signedness, shifts, comparisons, casts and odd widths.
+
+extern void print_i64(i64 v);
+
+u64 mask(u32 bits) {
+    return (1 as u64 << bits) - 1;
+}
+
+export i32 main() {
+    i8 a = 120;
+    a += 10; // + wraps
+    print_i64(a as i64);
+    u8 b = 250;
+    b = b + 10;
+    print_i64(b as i64);
+    print_i64((-7 / 2) as i64); // signed division truncates toward zero
+    print_i64((-7 % 3) as i64);
+    u32 big = 4000000000;
+    print_i64((big / 3) as i64); // unsigned division
+    i32 s = -16;
+    print_i64((s >> 2) as i64); // arithmetic shift for signed types
+    u32 us = 0x8000_0000;
+    print_i64((us >> 31) as i64); // logical shift for unsigned types
+    print_i64(mask(40) as i64);
+    print_i64((-1 as i8) as u8 as i64); // sign, then zero extension
+    print_i64(300 as u8 as i64); // truncation
+    print_i64((true as i32 + 41) as i64);
+    i7 odd = 63;
+    odd += 1;
+    print_i64(odd as i64);
+    u7 odd_unsigned = 127;
+    odd_unsigned += 2;
+    print_i64(odd_unsigned as i64);
+    print_i64((0b1010 & 0xc | 1) as i64); // & binds tighter than |
+    print_i64((5 ~ 3) as i64); // binary ~ is xor
+    print_i64((~0 as u16) as i64);
+    i64 lt = (-1 < 1) as i64;
+    i64 ult = ((-1 as u8) < 1) as i64;
+    print_i64(lt * 10 + ult);
+    print_i64(@sizeof(i80) as i64);
+    print_i64(@alignof(u24) as i64);
+    i32 amount = 32;
+    return 1 << amount; // shifting by the width or more traps
+}
+
+// CHECK: print: -126
+// CHECK-NEXT: print: 4
+// CHECK-NEXT: print: -3
+// CHECK-NEXT: print: -1
+// CHECK-NEXT: print: 1333333333
+// CHECK-NEXT: print: -4
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1099511627775
+// CHECK-NEXT: print: 255
+// CHECK-NEXT: print: 44
+// CHECK-NEXT: print: 42
+// CHECK-NEXT: print: -64
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 9
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 65535
+// CHECK-NEXT: print: 10
+// CHECK-NEXT: print: 16
+// CHECK-NEXT: print: 4
+// CHECK-NEXT: error:

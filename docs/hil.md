@@ -1,0 +1,187 @@
+# HIL reference
+
+HIL (the high-level intermediate language) is the language frontends hand to Alpine, and a
+small, C-like language people can write directly. It is typed, has no preprocessor, no generics
+and no implicit conversions, and every operation has defined behavior. HIL lowers to
+[LIL](lil.md).
+
+```
+extern i64 alpine_rt_write(i32 fd, ^const u8 data, i64 length);
+
+struct Point {
+    i32 x;
+    i32 y;
+}
+
+Point add(Point a, Point b) {
+    return Point{a.x + b.x, a.y + b.y};
+}
+
+export i32 main() {
+    Point p = add(Point{1, 2}, Point{y: 10});
+    alpine_rt_write(1, "hello\n", 6);
+    return p.x + p.y;
+}
+```
+
+## Lexical rules
+
+- Comments are `// to the end of the line` and `/* blocks */`.
+- Names use letters, digits and `_`, and do not start with a digit.
+- Integer literals are decimal, `0x` hex, `0b` binary or `0o` octal, with optional `_`
+  separators: `1_000_000`, `0xff`.
+- Float literals have a `.` or an exponent: `1.5`, `2.0e-3`, `1e9`.
+- Character literals are one byte: `'a'`, `'\n'`, `'\x7f'`. They are integers.
+- String literals use the same escapes: `\n \t \r \0 \\ \' \" \xHH`.
+- Keywords: `struct extern export const if else while for break continue return as true false
+  null fun`. Type names such as `i32` and `bool` cannot be used as names either.
+
+## Types
+
+| Syntax | Meaning |
+| --- | --- |
+| `i1` … `i65535`, `u1` … `u65535` | Signed and unsigned integers of any width. |
+| `usize`, `isize` | Pointer-sized integers; distinct from `u64` and `i64`. |
+| `f16`, `bf16`, `f32`, `f64`, `f128` | Floats. |
+| `bool` | `true` or `false`; one byte in memory. |
+| `void` | No value; only as a return type or a pointee (`^void`). |
+| `never` | The return type of functions that never return. |
+| `^T` | A pointer that is never null. |
+| `?^T` | A pointer that may be null. |
+| `^const T`, `?^const T` | Pointers that cannot be used to write. |
+| `[N]T` | An array of N elements. |
+| `^fun(A, B) -> R` | A pointer to a function. `-> R` is left out for void. |
+| `Name` | A struct declared with `struct Name { ... }`. |
+
+Structs are laid out like C structs: fields in order, each at its natural alignment.
+
+## Declarations
+
+```
+struct Node {                       // a struct
+    i64 value;
+    ?^Node next;
+}
+
+i32 counter = 0;                    // a global; internal to the module
+export const [3]u8 magic = [3]u8{'A', 'L', 'P'};  // exported, read-only
+extern i32 errno;                   // defined in another object
+
+i32 helper(i32 x) { ... }           // a function; internal to the module
+export i32 main() { ... }           // exported, callable from other objects
+extern i32 puts(^const u8 s);       // defined elsewhere; parameter names are optional
+```
+
+Declarations can appear in any order; everything at the top level is visible everywhere.
+Globals without an initializer start as zero. A global's initializer must be a constant: a
+literal, `null`, a string, a function, `&other_global`, `@sizeof(T)`, or a struct or array
+literal of these. Pointers inside global structs and arrays are not supported yet.
+
+`extern` and `export` functions follow the C calling convention, so they cannot pass structs or
+arrays by value yet; pass a pointer. Other functions can.
+
+## Statements
+
+```
+i32 x = 1;                 // a variable; without '= value' it starts as zero
+const i32 limit = 10;      // cannot be assigned
+x = x + 1;
+x += 1;                    // also -= *= /= %= <<= >>= &= |= ~=
+if (x > 3) { ... } else if (x > 1) { ... } else { ... }
+while (x < limit) { ... }
+for (i32 i = 0; i < 10; i += 1) { ... }   // each part may be empty: for (;;)
+break;
+continue;
+return x;
+f(x);                      // calls and @trap() can stand alone; other expressions cannot
+```
+
+Bodies of `if`, `while` and `for` may be a single statement or a block. Variables are visible
+from their declaration to the end of their block, and may shadow names from outer blocks.
+
+A function that returns a value must not reach the end of its body; one that returns `never`
+must not return at all.
+
+## Expressions
+
+From the loosest to the tightest binding:
+
+| Level | Operators |
+| --- | --- |
+| 1 | `\|\|` |
+| 2 | `&&` |
+| 3 | `== != < <= > >=` (they do not chain: `a < b < c` is an error) |
+| 4 | `+ - \| ~` |
+| 5 | `* / % << >> &` |
+| 6 | `e as T` |
+| 7 | prefix `- ~ ! &` |
+| 8 | postfix `f(args)`, `a[i]`, `s.field`, `p^` |
+
+Binary operators at the same level group left to right. Note that `&` and `|` bind tighter
+than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
+
+- **Arithmetic** `+ - * / %` works on integers and floats. Both operands have the same type.
+  Integer `+ - *` wrap around. `/` and `%` trap on division by zero and on the overflow of
+  the most negative value divided by -1. Signed types divide and compare as signed, unsigned
+  types as unsigned.
+- **Bitwise** `& | ~` (`~` between two operands is xor) and prefix `~` (not) work on integers.
+- **Shifts** `<< >>` take any integer type on the right. `>>` is arithmetic for signed types and
+  logical for unsigned ones. Shifting by the width of the type or more traps.
+- **Comparisons** work on numbers and pointers; `==` and `!=` also on `bool`.
+- **Logic** `&& || !` work on `bool`; `&&` and `||` evaluate the right side only when needed.
+- **`&x`** takes the address of a variable, field, element or `p^`: `^T`, or `^const T` when
+  the place cannot be written.
+- **`p^`** is the value `p` points to. **`p.field`** reaches through a pointer to a struct, so
+  `p.x` means `p^.x`. **`p[i]`** is the i-th element after `p`; **`a[i]`** indexes an array.
+- **Calls** work on functions and on function pointers.
+- **Literals** have no type of their own: they take the type their context needs, so in
+  `u8 b = x + 1` the `1` is a `u8`. A literal that does not fit is an error. Without context, an
+  integer literal is an `i32` and a float literal an `f64`. Integer literals can also be used
+  where a float is expected.
+- **`null`** needs a nullable pointer type from its context.
+- **Struct literals** are `Point{x: 1, y: 2}` (named) or `Point{1, 2}` (in order). **Array
+  literals** are `[3]i32{1, 2, 3}`. Missing fields and elements are zero.
+- **Strings** are `^const u8` pointers to the bytes followed by a zero byte. Equal strings
+  share their storage.
+- **Intrinsics**: `@sizeof(T)` and `@alignof(T)` are `usize` constants; `@trap()` stops the
+  program and has type `never`.
+
+### Conversions
+
+The only implicit conversions make a pointer more restrictive: `^T` to `?^T`, `^T` to
+`^const T`, and both together. A value of type `never` (like `@trap()`) fits anywhere.
+Everything else needs `as`:
+
+| From | To | Result |
+| --- | --- | --- |
+| integer | integer | Truncates, or extends by the source's signedness. |
+| `bool` | integer | 0 or 1. |
+| integer | float | The nearest float. |
+| float | integer | Truncates toward zero and saturates: NaN is 0, values out of range become the smallest or largest value. |
+| float | float | Rounds to the nearest representable value. |
+| pointer | pointer | The same address, with any pointee and qualifiers. |
+| pointer | integer, integer | pointer | The address as a number, and back. |
+
+## Values in memory
+
+Structs and arrays are values: assignment and passing copy them. Between Alpine functions they
+travel by address (the caller passes a copy, and passes a slot for a returned struct as a
+hidden first argument). Locals live in stack slots in LIL, which the optimizer turns into SSA
+values.
+
+## Not yet supported
+
+Slices (`[]T`), unions, enums, packed structs, SIMD vectors, variadic functions, structs and
+arrays by value in `extern`/`export` functions, pointers inside global aggregates, memory
+safety checks (`safety=checks`), and `@cpu_has`. They are part of the design and come in later
+milestones.
+
+## Tools
+
+```sh
+alpine hil fmt program.hil              # print in canonical form
+alpine hil check program.hil            # report errors only
+alpine hil lower program.hil            # print the LIL it lowers to
+alpine hil run program.hil main 5       # interpret a function with integer arguments
+alpine build program.hil -o program     # compile and link an executable
+```

@@ -1,7 +1,10 @@
-// Runs a LIL file test. The file's "; RUN:" line picks the mode:
-//   ; RUN: print                 parse, verify, print; the printed text must also reparse to itself
-//   ; RUN: verify-fail           parsing or verification must fail; output is the diagnostics
-//   ; RUN: run @name [ints...]   parse, verify, interpret @name with integer arguments
+// Runs a LIL or HIL file test. The file's "; RUN:" line ("// RUN:" in HIL) picks the mode:
+//   RUN: print                 parse, verify, print; the printed text must also reparse to itself
+//                              (HIL: parse and print in canonical form)
+//   RUN: lower                 HIL only: compile to LIL and print it
+//   RUN: verify-fail           parsing, checking or verification must fail; output is the
+//                              diagnostics ("fail" is the same)
+//   RUN: run @name [ints...]   compile, verify, interpret @name with integer arguments
 // The output is then matched against the file's CHECK lines.
 //
 // On x86-64 Linux, "run" tests are also compiled to a native executable and run, and the
@@ -11,6 +14,9 @@
 
 #include "alpine/codegen/codegen.hpp"
 #include "alpine/context.hpp"
+#include "alpine/hil/lower.hpp"
+#include "alpine/hil/parser.hpp"
+#include "alpine/hil/printer.hpp"
 #include "alpine/lil/builder.hpp"
 #include "alpine/lil/interpreter.hpp"
 #include "alpine/lil/parser.hpp"
@@ -48,8 +54,16 @@ struct run_result {
     std::string output;
 };
 
+bool is_hil(std::string_view path) {
+    return path.ends_with(".hil");
+}
+
+/// Parses a LIL file, or compiles a HIL file, to verified LIL.
 std::unique_ptr<lil::module> load(context& ctx, source_manager& sources, u32 file,
                                   diagnostic_engine& diags) {
+    if (is_hil(sources.name(file))) {
+        return hil::compile(ctx, sources, file, diags);
+    }
     auto m = lil::parse(ctx, sources, file, diags);
     if (m == nullptr) {
         return nullptr;
@@ -79,6 +93,44 @@ run_result run_print(const std::string& path, const std::string& text) {
     if (reprinted != printed) {
         return {false,
                 "printing is not stable:\n--- first\n" + printed + "--- second\n" + reprinted};
+    }
+    return {true, printed};
+}
+
+/// HIL: prints the parsed file, and checks that the output parses and prints the same.
+run_result run_hil_fmt(const std::string& path, const std::string& text) {
+    source_manager sources;
+    diagnostic_engine diags(&sources);
+    auto m = hil::parse(sources, sources.add_buffer(path, text), diags);
+    if (m == nullptr) {
+        return {false, diags.render()};
+    }
+    std::string printed = hil::print(*m);
+    auto again = hil::parse(sources, sources.add_buffer(path + " (printed)", printed), diags);
+    if (again == nullptr) {
+        return {false, "printed output does not parse:\n" + diags.render() + printed};
+    }
+    std::string reprinted = hil::print(*again);
+    if (reprinted != printed) {
+        return {false,
+                "printing is not stable:\n--- first\n" + printed + "--- second\n" + reprinted};
+    }
+    return {true, printed};
+}
+
+/// HIL: lowers the file and prints the LIL, which must parse back.
+run_result run_hil_lower(const std::string& path, const std::string& text) {
+    context ctx;
+    source_manager sources;
+    diagnostic_engine diags(&sources);
+    auto m = load(ctx, sources, sources.add_buffer(path, text), diags);
+    if (m == nullptr) {
+        return {false, diags.render()};
+    }
+    std::string printed = lil::print(*m);
+    context ctx2;
+    if (load(ctx2, sources, sources.add_buffer(path + ".lil", printed), diags) == nullptr) {
+        return {false, "the lowered LIL does not parse:\n" + diags.render() + printed};
     }
     return {true, printed};
 }
@@ -203,10 +255,11 @@ run_result run_interpreter(const std::string& path, const std::string& text,
     if (m == nullptr) {
         return {false, diags.render()};
     }
-    if (words.size() < 2 || !words[1].starts_with("@")) {
+    if (words.size() < 2) {
         return {false, "RUN: run needs a function, like '@main'"};
     }
-    lil::function* f = m->find_function(words[1].substr(1));
+    std::string name = words[1].starts_with("@") ? words[1].substr(1) : words[1];
+    lil::function* f = m->find_function(name);
     if (f == nullptr) {
         return {false, "no function " + words[1]};
     }
@@ -301,23 +354,29 @@ int main(int argc, char** argv) {
     buffer << in.rdbuf();
     std::string text = buffer.str();
 
-    usize run = text.find("; RUN:");
+    std::string comment = is_hil(path) ? "//" : ";";
+    std::string marker = comment + " RUN:";
+    usize run = text.find(marker);
     if (run == std::string::npos) {
-        std::fprintf(stderr, "%s: no '; RUN:' line\n", path.c_str());
+        std::fprintf(stderr, "%s: no '%s' line\n", path.c_str(), marker.c_str());
         return 2;
     }
     usize end = text.find('\n', run);
     std::vector<std::string> words =
-        split_words(std::string_view(text).substr(run + 6, end - run - 6));
+        split_words(std::string_view(text).substr(run + marker.size(), end - run - marker.size()));
     if (words.empty()) {
         std::fprintf(stderr, "%s: empty RUN line\n", path.c_str());
         return 2;
     }
 
     run_result result;
-    if (words[0] == "print") {
+    if (words[0] == "print" && is_hil(path)) {
+        result = run_hil_fmt(path, text);
+    } else if (words[0] == "lower") {
+        result = run_hil_lower(path, text);
+    } else if (words[0] == "print") {
         result = run_print(path, text);
-    } else if (words[0] == "verify-fail") {
+    } else if (words[0] == "verify-fail" || words[0] == "fail") {
         result = run_verify_fail(path, text);
     } else if (words[0] == "run") {
         result = run_interpreter(path, text, words);
@@ -329,7 +388,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s: FAILED\n%s\n", path.c_str(), result.output.c_str());
         return 1;
     }
-    std::string report = alpine::test::filecheck(text, result.output);
+    std::string report = alpine::test::filecheck(text, result.output, comment);
     if (!report.empty()) {
         std::fprintf(stderr, "%s: %s\n--- output ---\n%s\n", path.c_str(), report.c_str(),
                      result.output.c_str());

@@ -9,6 +9,7 @@ add_executable(alpine_unit_tests
   unit/data_layout_test.cpp
   unit/filecheck_test.cpp
   unit/float_format_test.cpp
+  unit/hil_test.cpp
   unit/interpreter_test.cpp
   unit/lil_builder_test.cpp
   unit/link_test.cpp
@@ -27,17 +28,26 @@ foreach(lil_file IN LISTS lil_files)
   add_test(NAME lil/${test_name} COMMAND lil_test "${lil_file}")
 endforeach()
 
+file(GLOB hil_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hil/*.hil")
+foreach(hil_file IN LISTS hil_files)
+  get_filename_component(test_name "${hil_file}" NAME_WE)
+  add_test(NAME hil/${test_name} COMMAND lil_test "${hil_file}")
+endforeach()
+
 # End-to-end: the CLI builds real executables, which run on Linux x86-64 hosts.
 if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  foreach(variant IN ITEMS plain stripped)
+  foreach(variant IN ITEMS plain stripped hil)
     set(extra_args "")
+    set(input hello.lil)
     if(variant STREQUAL "stripped")
       set(extra_args "--strip")
+    elseif(variant STREQUAL "hil")
+      set(input hello.hil)
     endif()
     add_test(NAME cli/hello_${variant}
              COMMAND ${CMAKE_COMMAND}
                      -DALPINE=$<TARGET_FILE:alpine_cli>
-                     -DINPUT=${PROJECT_SOURCE_DIR}/examples/hello.lil
+                     -DINPUT=${PROJECT_SOURCE_DIR}/examples/${input}
                      -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/hello_${variant}
                      "-DEXPECTED_OUTPUT=Hello, world!\n"
                      -DEXTRA_ARGS=${extra_args}

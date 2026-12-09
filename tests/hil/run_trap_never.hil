@@ -1,0 +1,28 @@
+// RUN: run main
+// @trap() and functions returning never stop the program.
+
+extern void print_i64(i64 v);
+
+never fail(i64 code) {
+    print_i64(code);
+    @trap();
+}
+
+i64 checked_index(i64 i, i64 length) {
+    if (i < 0 || i >= length) {
+        fail(i);
+    }
+    return i;
+}
+
+export i32 main() {
+    print_i64(checked_index(2, 4));
+    i64 v = checked_index(9, 4);
+    print_i64(v);
+    return 0;
+}
+
+// CHECK: print: 2
+// CHECK-NEXT: print: 9
+// CHECK-NEXT: error:
+// CHECK-NOT: print:

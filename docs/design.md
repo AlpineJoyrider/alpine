@@ -119,3 +119,26 @@ A dependency-free C++23 native code generation library. This file records decisi
       verifier, interpreter.
     - Milestone 2: x86-64 MIR, encoder, ELF writer, minimal linker; "hello world" executable at O0.
     - Then HIL. Each milestone is its own PR.
+
+## Round 6: HIL details (settled while implementing milestone 3)
+
+These fill in syntax that rounds 2 and 5 left open. They follow "type-first, C-like" and are
+open to review.
+
+29. **Declarations are C-style:** `i32 add(i32 a, i32 b) { ... }`, `i32 x = 0;`,
+    `struct Point { i32 x; i32 y; }`. `export` makes a symbol visible to other objects; `extern`
+    declares one defined elsewhere. Everything else is internal. `const` makes a variable
+    read-only. Variables without an initializer are zeroed.
+30. **Pointer operators:** `&x` takes an address; `p^` dereferences (postfix, matching the `^T`
+    prefix type); `p.f` reaches through a pointer to a struct; `p[i]` indexes from a pointer.
+    Because `^` is the pointer operator, binary xor is `~` (as in Odin), and prefix `~` is not.
+31. **Precedence is Go-like:** `|| && comparisons (+ - | ~) (* / % << >> &) as prefix postfix`.
+    Bitwise operators bind tighter than comparisons, and comparisons do not chain.
+32. **Literals adapt to their context** (`u8 b = x + 1` makes `1` a `u8`); without context they
+    are `i32` or `f64`. Out-of-range literals are errors. These are not implicit conversions.
+33. **Only safe implicit conversions:** `^T` to `?^T` or `^const T`, and `never` to anything.
+34. **Every operation is defined:** `+ - *` wrap; division by zero and `MIN / -1` trap; shifts by
+    the width or more trap; float-to-integer casts saturate (NaN gives 0).
+35. **Aggregates are values.** Internal Alpine functions pass structs and arrays by address
+    (caller-made copies, a hidden result pointer). C-visible (`extern`/`export`) signatures
+    reject them until the C ABI lowering of decision 16 lands.

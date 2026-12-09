@@ -1,0 +1,228 @@
+#include "alpine/hil/type.hpp"
+
+#include "alpine/hil/ast.hpp"
+
+namespace alpine::hil {
+
+std::string type::to_string() const {
+    switch (kind_) {
+    case type_kind::error:
+        return "<error>";
+    case type_kind::void_type:
+        return "void";
+    case type_kind::never:
+        return "never";
+    case type_kind::boolean:
+        return "bool";
+    case type_kind::integer:
+        if (pointer_sized_) {
+            return signed_ ? "isize" : "usize";
+        }
+        return (signed_ ? "i" : "u") + std::to_string(width_);
+    case type_kind::floating:
+        switch (format_) {
+        case float_format::f16:
+            return "f16";
+        case float_format::bf16:
+            return "bf16";
+        case float_format::f32:
+            return "f32";
+        case float_format::f64:
+            return "f64";
+        case float_format::f128:
+            return "f128";
+        }
+        ALPINE_UNREACHABLE("bad float format");
+    case type_kind::pointer: {
+        std::string s = nullable_ ? "?^" : "^";
+        if (const_) {
+            s += "const ";
+        }
+        return s + element_->to_string();
+    }
+    case type_kind::array:
+        return "[" + std::to_string(count_) + "]" + element_->to_string();
+    case type_kind::structure:
+        return std::string(decl_->name);
+    case type_kind::function: {
+        std::string s = "fun(";
+        for (usize i = 0; i < params_.size(); ++i) {
+            s += (i == 0 ? "" : ", ") + params_[i]->to_string();
+        }
+        s += ")";
+        if (!element_->is_void()) {
+            s += " -> " + element_->to_string();
+        }
+        return s;
+    }
+    }
+    ALPINE_UNREACHABLE("bad type kind");
+}
+
+type* type_table::make(type_kind kind) {
+    type* t = arena_.make<type>(type());
+    t->kind_ = kind;
+    return t;
+}
+
+type_table::type_table(u32 pointer_bits) : pointer_bits_(pointer_bits) {
+    error_ = make(type_kind::error);
+    void_ = make(type_kind::void_type);
+    never_ = make(type_kind::never);
+    bool_ = make(type_kind::boolean);
+    auto pointer_sized = [&](bool is_signed) {
+        type* t = make(type_kind::integer);
+        t->width_ = pointer_bits;
+        t->signed_ = is_signed;
+        t->pointer_sized_ = true;
+        return t;
+    };
+    usize_ = pointer_sized(false);
+    isize_ = pointer_sized(true);
+    const float_format formats[] = {float_format::f16, float_format::bf16, float_format::f32,
+                                    float_format::f64, float_format::f128};
+    for (alpine::usize i = 0; i < 5; ++i) {
+        type* t = make(type_kind::floating);
+        t->format_ = formats[i];
+        floats_[i] = t;
+    }
+}
+
+const type* type_table::integer(u32 width, bool is_signed) {
+    ALPINE_ASSERT(width >= 1 && width <= 65535);
+    auto [it, inserted] = integers_.try_emplace({width, is_signed}, nullptr);
+    if (inserted) {
+        type* t = make(type_kind::integer);
+        t->width_ = width;
+        t->signed_ = is_signed;
+        it->second = t;
+    }
+    return it->second;
+}
+
+const type* type_table::floating(float_format format) const {
+    return floats_[static_cast<alpine::usize>(format)];
+}
+
+const type* type_table::pointer(const type* pointee, bool nullable, bool is_const) {
+    auto [it, inserted] = pointers_.try_emplace({pointee, nullable, is_const}, nullptr);
+    if (inserted) {
+        type* t = make(type_kind::pointer);
+        t->element_ = pointee;
+        t->nullable_ = nullable;
+        t->const_ = is_const;
+        it->second = t;
+    }
+    return it->second;
+}
+
+const type* type_table::array(const type* element, u64 count) {
+    auto [it, inserted] = arrays_.try_emplace({element, count}, nullptr);
+    if (inserted) {
+        type* t = make(type_kind::array);
+        t->element_ = element;
+        t->count_ = count;
+        it->second = t;
+    }
+    return it->second;
+}
+
+const type* type_table::structure(struct_decl* decl) {
+    auto [it, inserted] = structs_.try_emplace(decl, nullptr);
+    if (inserted) {
+        type* t = make(type_kind::structure);
+        t->decl_ = decl;
+        it->second = t;
+    }
+    return it->second;
+}
+
+const type* type_table::function(const type* return_type, std::span<const type* const> params) {
+    std::vector<const type*> key{return_type};
+    key.insert(key.end(), params.begin(), params.end());
+    auto [it, inserted] = functions_.try_emplace(key, nullptr);
+    if (inserted) {
+        type* t = make(type_kind::function);
+        t->element_ = return_type;
+        t->params_.assign(params.begin(), params.end());
+        it->second = t;
+    }
+    return it->second;
+}
+
+std::string_view spelling(unary_op op) {
+    switch (op) {
+    case unary_op::neg:
+        return "-";
+    case unary_op::bit_not:
+        return "~";
+    case unary_op::logical_not:
+        return "!";
+    case unary_op::address_of:
+        return "&";
+    }
+    ALPINE_UNREACHABLE("bad unary operator");
+}
+
+std::string_view spelling(binary_op op) {
+    switch (op) {
+    case binary_op::add:
+        return "+";
+    case binary_op::sub:
+        return "-";
+    case binary_op::mul:
+        return "*";
+    case binary_op::div:
+        return "/";
+    case binary_op::rem:
+        return "%";
+    case binary_op::shl:
+        return "<<";
+    case binary_op::shr:
+        return ">>";
+    case binary_op::bit_and:
+        return "&";
+    case binary_op::bit_or:
+        return "|";
+    case binary_op::bit_xor:
+        return "~";
+    case binary_op::eq:
+        return "==";
+    case binary_op::ne:
+        return "!=";
+    case binary_op::lt:
+        return "<";
+    case binary_op::le:
+        return "<=";
+    case binary_op::gt:
+        return ">";
+    case binary_op::ge:
+        return ">=";
+    case binary_op::logical_and:
+        return "&&";
+    case binary_op::logical_or:
+        return "||";
+    }
+    ALPINE_UNREACHABLE("bad binary operator");
+}
+
+bool is_comparison(binary_op op) {
+    switch (op) {
+    case binary_op::eq:
+    case binary_op::ne:
+    case binary_op::lt:
+    case binary_op::le:
+    case binary_op::gt:
+    case binary_op::ge:
+        return true;
+    default:
+        return false;
+    }
+}
+
+module::module(std::string_view name, triple target) :target_(target),
+    types_(target.pointer_bits()) {
+    name_ = arena_.copy_string(name);
+}
+
+} // namespace alpine::hil

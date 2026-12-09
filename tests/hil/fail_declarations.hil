@@ -1,0 +1,66 @@
+// RUN: fail
+// Errors in declarations, control flow and globals.
+
+struct List { i32 value; List next; }
+struct A { B b; }
+struct B { [2]A a; }
+struct Fine { ^Fine next; }
+
+i32 twice;
+void twice() {}
+
+extern Fine by_value(Fine f);
+export void takes_array([4]i32 values) {}
+
+i32 counter = 0;
+i32 copy = counter;
+const i32 limit;
+^i32 address = &counter;
+
+i32 no_return(i32 x) {
+    if (x > 0) {
+        return 1;
+    }
+}
+
+never returns() {
+    return;
+}
+
+never falls_off() {}
+
+void misplaced() {
+    break;
+    return 5;
+}
+
+i32 loops_forever() {
+    while (true) {}
+}
+
+i32 shadowing(i32 x) {
+    i32 y = 1;
+    i32 y = 2;
+    {
+        i32 x = 3;
+    }
+    return x + y;
+}
+
+Unknown use_unknown() {}
+
+// CHECK: 10:6: error: 'twice' is already declared
+// CHECK: 4:26: error: struct 'List' contains itself; use a pointer instead
+// CHECK: 6:12: error: struct 'A' contains itself; use a pointer instead
+// CHECK: 12:13: error: extern and export functions cannot pass structs or arrays by value yet; pass a pointer instead
+// CHECK: 13:13: error: extern and export functions cannot pass structs or arrays by value yet; pass a pointer instead
+// CHECK: 17:11: error: constant 'limit' needs an initializer
+// CHECK: 50:1: error: unknown type 'Unknown'
+// CHECK: 16:12: error: a global's initializer must be a constant
+// CHECK: 20:5: error: function 'no_return' can reach the end of its body without returning a value
+// CHECK: 27:5: error: function 'returns' returns 'never' and cannot return
+// CHECK: 30:7: error: function 'falls_off' returns 'never' but can reach the end of its body
+// CHECK: 33:5: error: 'break' is only allowed inside a loop
+// CHECK: 34:12: error: a void function cannot return a value
+// CHECK: 43:9: error: 'y' is already declared in this scope
+// CHECK-NOT: error:

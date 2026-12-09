@@ -7,8 +7,9 @@ machine code for the chosen target, and links executables and libraries itself.
 > **Status:** early development. Milestone 1 (the LIL core) is done: LIL types, IR, builder,
 > text parser and printer, verifier and a checking interpreter. Milestone 2 adds the first
 > native backend: x86-64 machine IR, an encoder, O0 code generation, ELF objects and a static
-> linker that builds Linux executables. HIL comes next. See [the design](docs/design.md) for the
-> full plan and [code generation](docs/codegen.md) for how the backend works.
+> linker that builds Linux executables. Milestone 3 adds HIL: a parser, type checker, printer
+> and lowering to LIL. See [the design](docs/design.md) for the full plan,
+> [the HIL reference](docs/hil.md) and [code generation](docs/codegen.md).
 
 ## The layers
 
@@ -20,6 +21,26 @@ machine code for the chosen target, and links executables and libraries itself.
 | **Alpine assembly** | The text form of MIR: one modern syntax shared by every target. |
 
 Every layer can be printed as text and parsed back exactly.
+
+## HIL at a glance
+
+```
+struct Point {
+    i32 x;
+    i32 y;
+}
+
+Point add(Point a, Point b) {
+    return Point{a.x + b.x, a.y + b.y};
+}
+
+export i32 main() {
+    Point p = add(Point{1, 2}, Point{y: 10});
+    return p.x + p.y;
+}
+```
+
+The full language is described in [docs/hil.md](docs/hil.md).
 
 ## LIL at a glance
 
@@ -57,16 +78,37 @@ alpine lil fmt program.lil              # parse, verify and pretty-print
 alpine lil verify program.lil           # report errors only
 alpine lil run program.lil @main 5      # interpret a function with integer arguments
 
-alpine build examples/hello.lil -o hello              # compile and link an executable
+alpine hil fmt program.hil              # parse and print in canonical form
+alpine hil check program.hil            # type-check and report errors
+alpine hil lower program.hil            # print the LIL the program lowers to
+alpine hil run program.hil main 5       # interpret a HIL function
+
+alpine build examples/hello.hil -o hello              # compile and link an executable
 alpine build program.lil helper.o -o program --strip  # link in other ELF objects, strip symbols
 alpine build program.lil --emit=obj -o program.o      # write an ELF object file
 alpine build program.lil --emit=asm -o program.s      # print the generated assembly
 ```
 
 Executables are static x86-64 Linux programs. The entry point calls the exported LIL function
-`@main`, and its result becomes the exit status.
+`main` (`export i32 main()` in HIL, `@main` in LIL), and its result becomes the exit status.
 
 ## Using the library
+
+Compile HIL to LIL, then to an object file:
+
+```cpp
+#include "alpine/codegen/codegen.hpp"
+#include "alpine/hil/lower.hpp"
+
+alpine::context ctx;
+alpine::source_manager sources;
+alpine::diagnostic_engine diags(&sources);
+alpine::u32 file = sources.add_buffer("demo.hil", "export i32 answer() { return 42; }");
+auto m = alpine::hil::compile(ctx, sources, file, diags);  // null on errors: see diags.render()
+auto object = alpine::codegen::compile(*m);                // an obj::object_file
+```
+
+Or build LIL directly:
 
 ```cpp
 #include "alpine/context.hpp"
@@ -91,11 +133,12 @@ bool ok = alpine::lil::verify(m, diags);
 ## Repository layout
 
 ```
-include/alpine/   public headers (support, target, lil, mir, x86, obj, link, codegen)
+include/alpine/   public headers (support, target, hil, lil, mir, x86, obj, link, codegen)
 src/              library sources
 tools/alpine/     the alpine command-line tool
 examples/         small LIL programs
 tests/unit/       unit tests (in-house test framework, no dependencies)
+tests/hil/        HIL file tests: printing, lowering, errors, and programs run natively
 tests/lil/        LIL file tests checked with a small FileCheck, and run natively
 tests/native/     the LIL support library native test programs link against
 tests/cli/        end-to-end tests of the command-line tool

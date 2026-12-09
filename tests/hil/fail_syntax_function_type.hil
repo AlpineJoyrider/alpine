@@ -1,0 +1,6 @@
+// RUN: fail
+// Function types exist only behind a pointer.
+
+void call(fun(i32) -> i32 f) {}
+
+// CHECK: 4:11: error: a function type can only be used behind a pointer, as in ^fun(i32) -> i32
