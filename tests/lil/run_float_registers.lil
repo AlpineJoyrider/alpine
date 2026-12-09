@@ -1,0 +1,185 @@
+; RUN: run @main 3
+; Floats in xmm registers: more values live at once than there are registers (some spill),
+; values live across calls (no xmm register survives one), more float arguments than
+; argument registers, f32 next to f64, float block parameters, select, fneg, bitcasts, and
+; conversions to and from u64 above 2^63. Results print as integers.
+
+extern func @print_i64(i64)
+
+; Twelve float arguments: the last four come on the stack.
+func @weigh(f64 %a, f64 %b, f64 %c, f64 %d, f64 %e, f64 %f, f64 %g, f64 %h, f64 %i, f64 %j, f32 %k, f64 %l) -> f64 {
+entry:
+    %ab = fmul f64 %a, 1.0
+    %s1 = fadd f64 %ab, %b
+    %s2 = fsub f64 %s1, %c
+    %s3 = fadd f64 %s2, %d
+    %s4 = fmul f64 %s3, %e
+    %s5 = fadd f64 %s4, %f
+    %s6 = fsub f64 %s5, %g
+    %s7 = fadd f64 %s6, %h
+    %s8 = fmul f64 %s7, %i
+    %s9 = fadd f64 %s8, %j
+    %k64 = fpext f32 %k to f64
+    %s10 = fadd f64 %s9, %k64
+    %s11 = fdiv f64 %s10, %l
+    ret %s11
+}
+
+func @noop() {
+entry:
+    ret
+}
+
+; Prints round(x * 1000).
+func @show(f64 %x) {
+entry:
+    %scaled = fmul f64 %x, 1000.0
+    %i = fptosi f64 %scaled to i64
+    call void @print_i64(i64 %i)
+    ret
+}
+
+; Twenty values, all live across a call and across each other.
+func @many(i64 %seed) -> f64 {
+entry:
+    %s = sitofp i64 %seed to f64
+    %v0 = fmul f64 %s, 1.5
+    %v1 = fmul f64 %s, 2.5
+    %v2 = fmul f64 %s, 3.5
+    %v3 = fmul f64 %s, 4.5
+    %v4 = fmul f64 %s, 5.5
+    %v5 = fmul f64 %s, 6.5
+    %v6 = fmul f64 %s, 7.5
+    %v7 = fmul f64 %s, 8.5
+    %v8 = fmul f64 %s, 9.5
+    %v9 = fmul f64 %s, 10.5
+    %v10 = fmul f64 %s, 11.5
+    %v11 = fmul f64 %s, 12.5
+    %v12 = fmul f64 %s, 13.5
+    %v13 = fmul f64 %s, 14.5
+    %v14 = fmul f64 %s, 15.5
+    %v15 = fmul f64 %s, 16.5
+    %v16 = fmul f64 %s, 17.5
+    %v17 = fmul f64 %s, 18.5
+    %v18 = fmul f64 %s, 19.5
+    %v19 = fmul f64 %s, 20.5
+    call void @noop()
+    %a1 = fadd f64 %v0, %v1
+    %a2 = fadd f64 %a1, %v2
+    %a3 = fadd f64 %a2, %v3
+    %a4 = fadd f64 %a3, %v4
+    %a5 = fadd f64 %a4, %v5
+    %a6 = fadd f64 %a5, %v6
+    %a7 = fadd f64 %a6, %v7
+    %a8 = fadd f64 %a7, %v8
+    %a9 = fadd f64 %a8, %v9
+    %a10 = fadd f64 %a9, %v10
+    %a11 = fadd f64 %a10, %v11
+    %a12 = fadd f64 %a11, %v12
+    %a13 = fadd f64 %a12, %v13
+    %a14 = fadd f64 %a13, %v14
+    %a15 = fadd f64 %a14, %v15
+    %a16 = fadd f64 %a15, %v16
+    %a17 = fadd f64 %a16, %v17
+    %a18 = fadd f64 %a17, %v18
+    %a19 = fadd f64 %a18, %v19
+    %b0 = fmul f64 %a19, %v0
+    %b1 = fmul f64 %b0, %v1
+    %b2 = fmul f64 %b1, %v2
+    %b3 = fmul f64 %b2, %v3
+    %b4 = fmul f64 %b3, %v4
+    %b5 = fmul f64 %b4, %v5
+    %b6 = fmul f64 %b5, %v6
+    %b7 = fmul f64 %b6, %v7
+    %b8 = fmul f64 %b7, %v8
+    %b9 = fmul f64 %b8, %v9
+    %b10 = fmul f64 %b9, %v10
+    %b11 = fmul f64 %b10, %v11
+    %b12 = fmul f64 %b11, %v12
+    %b13 = fmul f64 %b12, %v13
+    %b14 = fmul f64 %b13, %v14
+    %b15 = fmul f64 %b14, %v15
+    %b16 = fmul f64 %b15, %v16
+    %b17 = fmul f64 %b16, %v17
+    %b18 = fmul f64 %b17, %v18
+    %b19 = fmul f64 %b18, %v19
+    ret %b19
+}
+
+; A float accumulator in a loop, with a select and fneg inside.
+func @series(i64 %n) -> f64 {
+entry:
+    jmp head(0, 0.0)
+head(i64 %i, f64 %sum):
+    %x = sitofp i64 %i to f64
+    %half = fmul f64 %x, 0.5
+    %odd64 = and i64 %i, 1
+    %odd = icmp.ne i64 %odd64, 0
+    %neg = fneg f64 %half
+    %term = select i1 %odd, f64 %neg, %half
+    %sum1 = fadd f64 %sum, %term
+    %i1 = add i64 %i, 1
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1, %sum1), done(%sum1)
+done(f64 %r):
+    ret %r
+}
+
+; f32 arithmetic and the bits of floats.
+func @single(i64 %seed) -> i64 {
+entry:
+    %x = sitofp i64 %seed to f32
+    %y = fmul f32 %x, 0.25
+    %z = fsub f32 %y, 1.5
+    %bits = bitcast f32 %z to i32
+    %wide = zext i32 %bits to i64
+    %d = fpext f32 %z to f64
+    %dbits = bitcast f64 %d to i64
+    %back = bitcast i64 %dbits to f64
+    %t = fptrunc f64 %back to f32
+    %tb = bitcast f32 %t to i32
+    %tw = zext i32 %tb to i64
+    %s = xor i64 %wide, %dbits
+    %r = add i64 %s, %tw
+    ret %r
+}
+
+; u64 conversions above 2^63, both ways.
+func @unsigned(i64 %seed) -> i64 {
+entry:
+    %big = shl i64 %seed, 61
+    %f = uitofp i64 %big to f64
+    %g = fadd f64 %f, %f
+    %h = fmul f64 %g, 0.75
+    %u = fptoui f64 %h to i64
+    %small = uitofp i64 %seed to f32
+    %su = fptoui f32 %small to i64
+    %r = add i64 %u, %su
+    ret %r
+}
+
+func @main(i64 %three) {
+entry:
+    %x = sitofp i64 %three to f64
+    %w = call f64 @weigh(f64 %x, f64 1.0, f64 2.0, f64 3.0, f64 4.0, f64 5.0, f64 6.0, f64 7.0, f64 8.0, f64 9.0, f32 10.0, f64 %x)
+    call void @show(f64 %w)
+    %m = call f64 @many(i64 %three)
+    %mi = bitcast f64 %m to i64
+    call void @print_i64(i64 %mi)
+    %s = call f64 @series(i64 %three)
+    call void @show(f64 %s)
+    %s100 = call f64 @series(i64 101)
+    call void @show(f64 %s100)
+    %g = call i64 @single(i64 %three)
+    call void @print_i64(i64 %g)
+    %u = call i64 @unsigned(i64 %three)
+    call void @print_i64(i64 %u)
+    ret
+}
+
+; CHECK: print: 75666
+; CHECK-NEXT: print: 5077443369912810402
+; CHECK-NEXT: print: 500
+; CHECK-NEXT: print: 25000
+; CHECK-NEXT: print: -4618441411451158528
+; CHECK-NEXT: print: -8070450532247928829

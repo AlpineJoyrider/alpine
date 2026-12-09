@@ -106,6 +106,12 @@ ALPINE_TEST(x86_encoder, arithmetic) {
     CHECK_EQ(bytes_of(make(op::test, {reg8(rax), reg8(rax)})), expect({0x84, 0xc0}));
     CHECK_EQ(bytes_of(make(op::imul, {operand::use_def_reg(r10, 8), reg64(r11)})),
              expect({0x4d, 0x0f, 0xaf, 0xd3}));
+    CHECK_EQ(
+        bytes_of(make(op::imul, {operand::def_reg(rax, 8), reg64(rcx), operand::immediate(3, 8)})),
+        expect({0x48, 0x6b, 0xc1, 0x03}));
+    CHECK_EQ(bytes_of(make(op::imul, {operand::def_reg(r10, 8), mem(rbp, -8, 8),
+                                      operand::immediate(1000, 8)})),
+             expect({0x4c, 0x69, 0x55, 0xf8, 0xe8, 0x03, 0x00, 0x00}));
     CHECK_EQ(bytes_of(make(op::neg, {operand::use_def_reg(rax, 8)})), expect({0x48, 0xf7, 0xd8}));
     CHECK_EQ(bytes_of(make(op::not_, {operand::use_def_reg(r9, 4)})), expect({0x41, 0xf7, 0xd1}));
     CHECK_EQ(bytes_of(make(op::shl, {operand::use_def_reg(rax, 8), operand::use_reg(rcx, 1)})),

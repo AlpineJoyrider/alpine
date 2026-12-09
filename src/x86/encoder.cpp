@@ -286,12 +286,24 @@ private:
             return fail("test needs a register or immediate second operand");
         }
         case op::imul: {
-            if (auto r = expect_ops(i, 2); !r) {
-                return r;
-            }
-            const operand& dst = i.ops[0];
+            const operand& dst = i.ops.empty() ? operand{} : i.ops[0];
             if (dst.kind != operand_kind::reg_ref || dst.size == 1) {
                 return fail("imul needs a 16, 32 or 64-bit destination register");
+            }
+            if (i.ops.size() == 3 && i.ops[2].kind == operand_kind::imm) {
+                // imul r, r/m, imm: imm8 when it fits, else imm16 or imm32.
+                i64 k = i.ops[2].imm;
+                bool small = k >= -128 && k <= 127;
+                if (auto r = rm({static_cast<u8>(small ? 0x6b : 0x69)}, hw(dst.r), true, i.ops[1],
+                                dst.size);
+                    !r) {
+                    return r;
+                }
+                imm(k, small ? 1 : dst.size == 2 ? 2 : 4);
+                return {};
+            }
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
             }
             return rm({0x0f, 0xaf}, hw(dst.r), true, i.ops[1], dst.size);
         }

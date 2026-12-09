@@ -16,7 +16,8 @@ add_executable(alpine_unit_tests
   unit/opt_exhaustive_test.cpp
   unit/opt_test.cpp
   unit/triple_test.cpp
-  unit/x86_encoder_test.cpp)
+  unit/x86_encoder_test.cpp
+  unit/x86_peephole_test.cpp)
 target_link_libraries(alpine_unit_tests PRIVATE alpine_test_framework alpine_options)
 add_test(NAME unit COMMAND alpine_unit_tests)
 

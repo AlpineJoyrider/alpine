@@ -1,0 +1,948 @@
+; RUN: run @main 24
+; Instruction selection of operations with constant operands, checked natively against the
+; interpreter: unsigned division and remainder by constants (through multiplication by a
+; reciprocal, including the divisors that need a 65-bit one), multiplication by an immediate,
+; shifts by a constant, and tests of masked bits. Each divisor gets a hash of the quotients
+; and remainders over a table of awkward values.
+
+extern func @print_i64(i64)
+
+global @xs : [24 x i64] = c"\00\00\00\00\00\00\00\00\01\00\00\00\00\00\00\00\02\00\00\00\00\00\00\00\03\00\00\00\00\00\00\00\06\00\00\00\00\00\00\00\07\00\00\00\00\00\00\00\09\00\00\00\00\00\00\00\0a\00\00\00\00\00\00\00\63\00\00\00\00\00\00\00\64\00\00\00\00\00\00\00\65\00\00\00\00\00\00\00\81\02\00\00\00\00\00\00\e8\03\00\00\00\00\00\00\ff\ff\ff\ff\00\00\00\00\00\00\00\00\01\00\00\00\ff\ff\ff\ff\ff\ff\ff\7f\00\00\00\00\00\00\00\80\ff\ff\ff\ff\ff\ff\ff\ff\87\4b\6b\5d\54\dc\2b\00\c5\ff\ff\ff\ff\ff\ff\ff\07\ca\9a\3b\00\00\00\00\06\ca\9a\3b\00\00\00\00\0e\94\35\77\00\00\00\00\81\3d\66\00\00\00\00\00"
+
+; Divides by 3 as i64.
+func @div_i64_3(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 3
+    %r = urem i64 %x, 3
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 5 as i64.
+func @div_i64_5(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 5
+    %r = urem i64 %x, 5
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 7 as i64.
+func @div_i64_7(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 7
+    %r = urem i64 %x, 7
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 10 as i64.
+func @div_i64_10(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 10
+    %r = urem i64 %x, 10
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 13 as i64.
+func @div_i64_13(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 13
+    %r = urem i64 %x, 13
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 17 as i64.
+func @div_i64_17(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 17
+    %r = urem i64 %x, 17
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 641 as i64.
+func @div_i64_641(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 641
+    %r = urem i64 %x, 641
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 1000000007 as i64.
+func @div_i64_1000000007(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 1000000007
+    %r = urem i64 %x, 1000000007
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 9223372036854775809 as i64.
+func @div_i64_9223372036854775809(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 9223372036854775809
+    %r = urem i64 %x, 9223372036854775809
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 18446744073709551615 as i64.
+func @div_i64_18446744073709551615(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 18446744073709551615
+    %r = urem i64 %x, 18446744073709551615
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 18446744073709551557 as i64.
+func @div_i64_18446744073709551557(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 18446744073709551557
+    %r = urem i64 %x, 18446744073709551557
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 6700417 as i64.
+func @div_i64_6700417(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 6700417
+    %r = urem i64 %x, 6700417
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 12345678901234567 as i64.
+func @div_i64_12345678901234567(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = add i64 %x64, 0
+    %q = udiv i64 %x, 12345678901234567
+    %r = urem i64 %x, 12345678901234567
+    %q64 = add i64 %q, 0
+    %r64 = add i64 %r, 0
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 3 as i32.
+func @div_i32_3(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i32
+    %q = udiv i32 %x, 3
+    %r = urem i32 %x, 3
+    %q64 = zext i32 %q to i64
+    %r64 = zext i32 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 7 as i32.
+func @div_i32_7(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i32
+    %q = udiv i32 %x, 7
+    %r = urem i32 %x, 7
+    %q64 = zext i32 %q to i64
+    %r64 = zext i32 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 10 as i32.
+func @div_i32_10(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i32
+    %q = udiv i32 %x, 10
+    %r = urem i32 %x, 10
+    %q64 = zext i32 %q to i64
+    %r64 = zext i32 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 1000 as i32.
+func @div_i32_1000(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i32
+    %q = udiv i32 %x, 1000
+    %r = urem i32 %x, 1000
+    %q64 = zext i32 %q to i64
+    %r64 = zext i32 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 65537 as i32.
+func @div_i32_65537(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i32
+    %q = udiv i32 %x, 65537
+    %r = urem i32 %x, 65537
+    %q64 = zext i32 %q to i64
+    %r64 = zext i32 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 4294967291 as i32.
+func @div_i32_4294967291(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i32
+    %q = udiv i32 %x, 4294967291
+    %r = urem i32 %x, 4294967291
+    %q64 = zext i32 %q to i64
+    %r64 = zext i32 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 3 as i16.
+func @div_i16_3(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i16
+    %q = udiv i16 %x, 3
+    %r = urem i16 %x, 3
+    %q64 = zext i16 %q to i64
+    %r64 = zext i16 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 6 as i16.
+func @div_i16_6(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i16
+    %q = udiv i16 %x, 6
+    %r = urem i16 %x, 6
+    %q64 = zext i16 %q to i64
+    %r64 = zext i16 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 7 as i16.
+func @div_i16_7(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i16
+    %q = udiv i16 %x, 7
+    %r = urem i16 %x, 7
+    %q64 = zext i16 %q to i64
+    %r64 = zext i16 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 9 as i16.
+func @div_i16_9(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i16
+    %q = udiv i16 %x, 9
+    %r = urem i16 %x, 9
+    %q64 = zext i16 %q to i64
+    %r64 = zext i16 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 100 as i16.
+func @div_i16_100(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i16
+    %q = udiv i16 %x, 100
+    %r = urem i16 %x, 100
+    %q64 = zext i16 %q to i64
+    %r64 = zext i16 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 1000 as i16.
+func @div_i16_1000(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i16
+    %q = udiv i16 %x, 1000
+    %r = urem i16 %x, 1000
+    %q64 = zext i16 %q to i64
+    %r64 = zext i16 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 32767 as i16.
+func @div_i16_32767(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i16
+    %q = udiv i16 %x, 32767
+    %r = urem i16 %x, 32767
+    %q64 = zext i16 %q to i64
+    %r64 = zext i16 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 3 as i8.
+func @div_i8_3(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i8
+    %q = udiv i8 %x, 3
+    %r = urem i8 %x, 3
+    %q64 = zext i8 %q to i64
+    %r64 = zext i8 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 7 as i8.
+func @div_i8_7(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i8
+    %q = udiv i8 %x, 7
+    %r = urem i8 %x, 7
+    %q64 = zext i8 %q to i64
+    %r64 = zext i8 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 10 as i8.
+func @div_i8_10(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i8
+    %q = udiv i8 %x, 10
+    %r = urem i8 %x, 10
+    %q64 = zext i8 %q to i64
+    %r64 = zext i8 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 100 as i8.
+func @div_i8_100(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i8
+    %q = udiv i8 %x, 100
+    %r = urem i8 %x, 100
+    %q64 = zext i8 %q to i64
+    %r64 = zext i8 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Divides by 255 as i8.
+func @div_i8_255(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x64 = load i64, %p
+    %x = trunc i64 %x64 to i8
+    %q = udiv i8 %x, 255
+    %r = urem i8 %x, 255
+    %q64 = zext i8 %q to i64
+    %r64 = zext i8 %r to i64
+    %h31 = mul i64 %h, 31
+    %h1 = add i64 %h31, %q64
+    %h2 = mul i64 %h1, 17
+    %h3 = xor i64 %h2, %r64
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h3), done(%h3)
+done(i64 %result):
+    ret %result
+}
+
+; Multiplication by immediates, shifts by constants, and masked tests, over the same table.
+func @misc(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %h):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x = load i64, %p
+    %a = mul i64 %x, 1000003
+    %b = mul i64 %x, -7
+    %x32 = trunc i64 %x to i32
+    %c32 = mul i32 %x32, 100
+    %c = sext i32 %c32 to i64
+    %d = lshr i64 %x, 13
+    %e = ashr i64 %x, 61
+    %x8 = trunc i64 %x to i8
+    %f8 = ashr i8 %x8, 3
+    %f = sext i8 %f8 to i64
+    %g8 = lshr i8 %x8, 5
+    %g = zext i8 %g8 to i64
+    %low = and i64 %x, 4
+    %bit = icmp.eq i64 %low, 0
+    %t = select i1 %bit, i64 3, 5
+    %b8 = and i8 %x8, 64
+    %bit8 = icmp.ne i8 %b8, 0
+    %t8 = select i1 %bit8, i64 11, 13
+    %zero = icmp.eq i64 %x, 0
+    %z = zext i1 %zero to i64
+    %s1 = add i64 %a, %b
+    %s2 = xor i64 %s1, %c
+    %s3 = add i64 %s2, %d
+    %s4 = xor i64 %s3, %e
+    %s5 = add i64 %s4, %f
+    %s6 = xor i64 %s5, %g
+    %s7 = mul i64 %s6, %t
+    %s8 = add i64 %s7, %t8
+    %s9 = add i64 %s8, %z
+    %h31 = mul i64 %h, 31
+    %h1 = xor i64 %h31, %s9
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %h1), done(%h1)
+done(i64 %result):
+    ret %result
+}
+
+; Branches on masked bits: the test fuses with the branch.
+func @count_bits(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %count):
+    %o = shl i64 %i, 3
+    %p = ptradd @xs, i64 %o
+    %x = load i64, %p
+    %m = and i64 %x, 8
+    %set = icmp.ne i64 %m, 0
+    br %set, yes, no
+yes:
+    %c1 = add i64 %count, 1
+    jmp latch(%c1)
+no:
+    jmp latch(%count)
+latch(i64 %c):
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, head(%i1, %c), done(%c)
+done(i64 %result):
+    ret %result
+}
+
+; A mask with bit 31 set does not fit a sign-extended 32-bit immediate, so it is not
+; folded into a test: the bits above 31 must not count.
+func @bit31(i64 %n) -> i64 {
+entry:
+    %x = shl i64 %n, 40
+    %m = and i64 %x, 2147483648
+    %c = icmp.eq i64 %m, 0
+    %y = or i64 %x, 2147483648
+    %my = and i64 %y, 2147483648
+    %cy = icmp.ne i64 %my, 0
+    %a = zext i1 %c to i64
+    %b = zext i1 %cy to i64
+    %a10 = mul i64 %a, 10
+    %r = add i64 %a10, %b
+    ret %r
+}
+
+func @main(i64 %n) {
+entry:
+    %div_i64_3 = call i64 @div_i64_3(i64 %n)
+    call void @print_i64(i64 %div_i64_3)
+    %div_i64_5 = call i64 @div_i64_5(i64 %n)
+    call void @print_i64(i64 %div_i64_5)
+    %div_i64_7 = call i64 @div_i64_7(i64 %n)
+    call void @print_i64(i64 %div_i64_7)
+    %div_i64_10 = call i64 @div_i64_10(i64 %n)
+    call void @print_i64(i64 %div_i64_10)
+    %div_i64_13 = call i64 @div_i64_13(i64 %n)
+    call void @print_i64(i64 %div_i64_13)
+    %div_i64_17 = call i64 @div_i64_17(i64 %n)
+    call void @print_i64(i64 %div_i64_17)
+    %div_i64_641 = call i64 @div_i64_641(i64 %n)
+    call void @print_i64(i64 %div_i64_641)
+    %div_i64_1000000007 = call i64 @div_i64_1000000007(i64 %n)
+    call void @print_i64(i64 %div_i64_1000000007)
+    %div_i64_9223372036854775809 = call i64 @div_i64_9223372036854775809(i64 %n)
+    call void @print_i64(i64 %div_i64_9223372036854775809)
+    %div_i64_18446744073709551615 = call i64 @div_i64_18446744073709551615(i64 %n)
+    call void @print_i64(i64 %div_i64_18446744073709551615)
+    %div_i64_18446744073709551557 = call i64 @div_i64_18446744073709551557(i64 %n)
+    call void @print_i64(i64 %div_i64_18446744073709551557)
+    %div_i64_6700417 = call i64 @div_i64_6700417(i64 %n)
+    call void @print_i64(i64 %div_i64_6700417)
+    %div_i64_12345678901234567 = call i64 @div_i64_12345678901234567(i64 %n)
+    call void @print_i64(i64 %div_i64_12345678901234567)
+    %div_i32_3 = call i64 @div_i32_3(i64 %n)
+    call void @print_i64(i64 %div_i32_3)
+    %div_i32_7 = call i64 @div_i32_7(i64 %n)
+    call void @print_i64(i64 %div_i32_7)
+    %div_i32_10 = call i64 @div_i32_10(i64 %n)
+    call void @print_i64(i64 %div_i32_10)
+    %div_i32_1000 = call i64 @div_i32_1000(i64 %n)
+    call void @print_i64(i64 %div_i32_1000)
+    %div_i32_65537 = call i64 @div_i32_65537(i64 %n)
+    call void @print_i64(i64 %div_i32_65537)
+    %div_i32_4294967291 = call i64 @div_i32_4294967291(i64 %n)
+    call void @print_i64(i64 %div_i32_4294967291)
+    %div_i16_3 = call i64 @div_i16_3(i64 %n)
+    call void @print_i64(i64 %div_i16_3)
+    %div_i16_6 = call i64 @div_i16_6(i64 %n)
+    call void @print_i64(i64 %div_i16_6)
+    %div_i16_7 = call i64 @div_i16_7(i64 %n)
+    call void @print_i64(i64 %div_i16_7)
+    %div_i16_9 = call i64 @div_i16_9(i64 %n)
+    call void @print_i64(i64 %div_i16_9)
+    %div_i16_100 = call i64 @div_i16_100(i64 %n)
+    call void @print_i64(i64 %div_i16_100)
+    %div_i16_1000 = call i64 @div_i16_1000(i64 %n)
+    call void @print_i64(i64 %div_i16_1000)
+    %div_i16_32767 = call i64 @div_i16_32767(i64 %n)
+    call void @print_i64(i64 %div_i16_32767)
+    %div_i8_3 = call i64 @div_i8_3(i64 %n)
+    call void @print_i64(i64 %div_i8_3)
+    %div_i8_7 = call i64 @div_i8_7(i64 %n)
+    call void @print_i64(i64 %div_i8_7)
+    %div_i8_10 = call i64 @div_i8_10(i64 %n)
+    call void @print_i64(i64 %div_i8_10)
+    %div_i8_100 = call i64 @div_i8_100(i64 %n)
+    call void @print_i64(i64 %div_i8_100)
+    %div_i8_255 = call i64 @div_i8_255(i64 %n)
+    call void @print_i64(i64 %div_i8_255)
+    %misc = call i64 @misc(i64 %n)
+    call void @print_i64(i64 %misc)
+    %count_bits = call i64 @count_bits(i64 %n)
+    call void @print_i64(i64 %count_bits)
+    %bit31 = call i64 @bit31(i64 %n)
+    call void @print_i64(i64 %bit31)
+    ret
+}
+; CHECK: print: -691270757670892946
+; CHECK-NEXT: print: -463435073821989914
+; CHECK-NEXT: print: -5674472046751956404
+; CHECK-NEXT: print: 9097360848448957774
+; CHECK-NEXT: print: -7037815963803793164
+; CHECK-NEXT: print: 9107857070335575946
+; CHECK-NEXT: print: 9019593580566166660
+; CHECK-NEXT: print: 7645211005447362914
+; CHECK-NEXT: print: -1835207410870610612
+; CHECK-NEXT: print: 1645647142500719232
+; CHECK-NEXT: print: -4068982189775154892
+; CHECK-NEXT: print: -9013151506817469216
+; CHECK-NEXT: print: -2872840962913675074
+; CHECK-NEXT: print: -711919790493841362
+; CHECK-NEXT: print: -7965397248691325016
+; CHECK-NEXT: print: 2538593528767611781
+; CHECK-NEXT: print: -8893451512799685301
+; CHECK-NEXT: print: 302162633651950108
+; CHECK-NEXT: print: -8292451732636477442
+; CHECK-NEXT: print: -2709409559066891776
+; CHECK-NEXT: print: -7340689484994581461
+; CHECK-NEXT: print: -8413428633947295972
+; CHECK-NEXT: print: 4545835491711688346
+; CHECK-NEXT: print: -6637071352990759326
+; CHECK-NEXT: print: -7109495635243616520
+; CHECK-NEXT: print: 2330169784450178534
+; CHECK-NEXT: print: 3507132631829882596
+; CHECK-NEXT: print: -7970109082663819824
+; CHECK-NEXT: print: 3404526199707666501
+; CHECK-NEXT: print: -1086519253940757462
+; CHECK-NEXT: print: 710489630215700858
+; CHECK-NEXT: print: 8840044316418926233
+; CHECK-NEXT: print: 7
+; CHECK-NEXT: print: 11
