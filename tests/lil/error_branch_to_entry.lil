@@ -1,0 +1,8 @@
+; RUN: verify-fail
+
+func @f() {
+entry:
+    jmp entry
+}
+
+; CHECK: error: in function '@f': 'jmp': cannot branch to the entry block

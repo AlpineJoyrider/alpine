@@ -1,0 +1,23 @@
+; RUN: run @main
+; Custom integer widths wrap at their own width.
+
+extern func @print_i64(i64)
+
+func @main() {
+entry:
+    %a = add i5 31, 1
+    %a64 = zext i5 %a to i64
+    call void @print_i64(i64 %a64)
+    %b = sub i80 0, 1
+    %c = lshr i80 %b, 16
+    %d = trunc i80 %c to i64
+    call void @print_i64(i64 %d)
+    %e = mul i3 3, 3
+    %e64 = sext i3 %e to i64
+    call void @print_i64(i64 %e64)
+    ret
+}
+
+; CHECK: print: 0
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: 1

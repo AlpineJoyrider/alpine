@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc14
+            os: ubuntu-24.04
+            cxx: g++-14
+            flags: ""
+            werror: ON
+          - name: linux-gcc14-sanitizers
+            os: ubuntu-24.04
+            cxx: g++-14
+            flags: "-fsanitize=address,undefined -fno-sanitize-recover=all"
+            werror: ON
+          - name: macos-clang
+            os: macos-14
+            cxx: clang++
+            flags: ""
+            werror: ON
+          - name: windows-msvc
+            os: windows-2022
+            cxx: cl
+            flags: ""
+            werror: OFF
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
+          -DALPINE_WARNINGS_AS_ERRORS=${{ matrix.werror }}
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

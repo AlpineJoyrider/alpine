@@ -1,0 +1,64 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(alpine VERSION 0.1.0 LANGUAGES CXX)
+
+option(ALPINE_BUILD_TESTS "Build the Alpine test suite" ${PROJECT_IS_TOP_LEVEL})
+option(ALPINE_BUILD_TOOLS "Build the alpine command-line tool" ${PROJECT_IS_TOP_LEVEL})
+option(ALPINE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Shared compile settings: no exceptions, no RTTI, strict warnings.
+add_library(alpine_options INTERFACE)
+if(MSVC)
+  target_compile_options(alpine_options INTERFACE /W4 /permissive- /utf-8 /GR- /EHs-c- /Zc:__cplusplus)
+  target_compile_definitions(alpine_options INTERFACE _HAS_EXCEPTIONS=0 _CRT_SECURE_NO_WARNINGS)
+  if(ALPINE_WARNINGS_AS_ERRORS)
+    target_compile_options(alpine_options INTERFACE /WX)
+  endif()
+else()
+  target_compile_options(alpine_options INTERFACE
+    -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wcast-align -Woverloaded-virtual
+    -Wimplicit-fallthrough -fno-exceptions -fno-rtti)
+  if(ALPINE_WARNINGS_AS_ERRORS)
+    target_compile_options(alpine_options INTERFACE -Werror)
+  endif()
+endif()
+
+add_library(alpine
+  src/support/apint.cpp
+  src/support/arena.cpp
+  src/support/common.cpp
+  src/support/diagnostics.cpp
+  src/support/float_format.cpp
+  src/support/source.cpp
+  src/target/triple.cpp
+  src/lil/builder.cpp
+  src/lil/data_layout.cpp
+  src/lil/dominators.cpp
+  src/lil/interpreter.cpp
+  src/lil/ir.cpp
+  src/lil/opcode.cpp
+  src/lil/parser.cpp
+  src/lil/printer.cpp
+  src/lil/type.cpp
+  src/lil/verifier.cpp
+)
+add_library(alpine::alpine ALIAS alpine)
+target_include_directories(alpine PUBLIC
+  $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(alpine PRIVATE alpine_options)
+target_compile_features(alpine PUBLIC cxx_std_23)
+
+if(ALPINE_BUILD_TOOLS)
+  add_subdirectory(tools)
+endif()
+
+if(ALPINE_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

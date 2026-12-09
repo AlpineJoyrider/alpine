@@ -1,0 +1,8 @@
+; RUN: verify-fail
+
+func @f() -> i8 {
+entry:
+    ret 300
+}
+
+; CHECK: error: '300' is not a valid i8

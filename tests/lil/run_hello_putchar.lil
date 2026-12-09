@@ -1,0 +1,23 @@
+; RUN: run @main
+
+const @text : [6 x i8] = c"hello\0A"
+
+extern func @putchar(i32) -> i32
+
+func @main() -> i32 {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %p = ptradd.inbounds @text, i64 %i
+    %c = load i8, %p
+    %w = zext i8 %c to i32
+    %ignored = call i32 @putchar(i32 %w)
+    %next = add i64 %i, 1
+    %done = icmp.eq i64 %next, 6
+    br %done, exit, loop(%next)
+exit:
+    ret 0
+}
+
+; CHECK: hello
+; CHECK-NEXT: result: 0

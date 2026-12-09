@@ -1,0 +1,10 @@
+; RUN: verify-fail
+
+func @f() -> i32 {
+entry:
+    jmp next(1, 2)
+next(i32 %x):
+    ret %x
+}
+
+; CHECK: error: too many arguments for block 'next'

@@ -1,0 +1,15 @@
+; RUN: run @factorial 20
+
+func @factorial(i64 %n) -> i64 {
+entry:
+    jmp loop(1, 1)
+loop(i64 %i, i64 %acc):
+    %done = icmp.sgt i64 %i, %n
+    %next_acc = mul i64 %acc, %i
+    %next_i = add.nsw i64 %i, 1
+    br %done, exit, loop(%next_i, %next_acc)
+exit:
+    ret %acc
+}
+
+; CHECK: result: 2432902008176640000

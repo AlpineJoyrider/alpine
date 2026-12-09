@@ -1,0 +1,15 @@
+; RUN: verify-fail
+
+func @f(i1 %c) -> i32 {
+entry:
+    br %c, left, right
+left:
+    %x = add i32 1, 2
+    jmp join
+right:
+    jmp join
+join:
+    ret %x
+}
+
+; CHECK: error_dominance.lil:12:5: error: in function '@f': 'ret': '%x' does not dominate this use
