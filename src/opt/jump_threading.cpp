@@ -14,6 +14,7 @@
 #include "alpine/opt/fold.hpp"
 #include "alpine/opt/passes.hpp"
 
+#include <algorithm>
 #include <string>
 #include <unordered_map>
 

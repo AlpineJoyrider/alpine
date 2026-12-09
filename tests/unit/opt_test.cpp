@@ -7,6 +7,8 @@
 #include "alpine/opt/pass.hpp"
 #include "alpine/opt/passes.hpp"
 
+#include <algorithm>
+
 using namespace alpine;
 
 namespace {
