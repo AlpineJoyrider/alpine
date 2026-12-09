@@ -104,18 +104,23 @@ ALPINE_TEST(opt, parse_pipeline) {
     CHECK(bad.error() == "unknown pass 'mystery'");
 
     CHECK((opt::registered_passes() ==
-           std::vector<std::string_view>{"cse", "dce", "inline", "instcombine", "mem2reg", "sccp",
-                                         "simplify-cfg", "sroa"}));
-    // O2 adds SROA in front of each mem2reg.
+           std::vector<std::string_view>{"cse", "dce", "dse", "gvn", "inline", "instcombine",
+                                         "mem2reg", "sccp", "simplify-cfg", "sroa"}));
+    // O2 adds SROA in front of each mem2reg, and replaces CSE with GVN and DSE.
     std::vector<std::string_view> o2 = opt::default_pipeline(opt::level::o2).pass_names();
-    std::vector<std::string_view> o1_with_sroa;
+    std::vector<std::string_view> o2_expected;
     for (std::string_view name : o1->pass_names()) {
         if (name == "mem2reg") {
-            o1_with_sroa.push_back("sroa");
+            o2_expected.push_back("sroa");
         }
-        o1_with_sroa.push_back(name);
+        if (name == "cse") {
+            o2_expected.push_back("gvn");
+            o2_expected.push_back("dse");
+            continue;
+        }
+        o2_expected.push_back(name);
     }
-    CHECK(o2 == o1_with_sroa);
+    CHECK(o2 == o2_expected);
 }
 
 ALPINE_TEST(opt, analyses_are_cached_until_invalidated) {

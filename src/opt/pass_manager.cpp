@@ -72,6 +72,8 @@ const std::map<std::string_view, factory>& registry() {
     static const std::map<std::string_view, factory> passes{
         {"cse", function_pass_factory<create_cse>()},
         {"dce", function_pass_factory<create_dce>()},
+        {"dse", function_pass_factory<create_dse>()},
+        {"gvn", function_pass_factory<create_gvn>()},
         {"inline", [](pass_manager& pm) { pm.add(create_inliner()); }},
         {"instcombine", function_pass_factory<create_instcombine>()},
         {"mem2reg", function_pass_factory<create_mem2reg>()},
@@ -92,7 +94,12 @@ void add_simplification(pass_manager& pm, level l) {
     pm.add(create_sccp());
     pm.add(create_simplify_cfg());
     pm.add(create_instcombine());
-    pm.add(create_cse());
+    if (l == level::o1) {
+        pm.add(create_cse());
+    } else {
+        pm.add(create_gvn());
+        pm.add(create_dse());
+    }
     pm.add(create_dce());
     pm.add(create_simplify_cfg());
 }

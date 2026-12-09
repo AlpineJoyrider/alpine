@@ -36,6 +36,13 @@ struct aliases {
 
 /// "cse": reuses the result of an identical pure instruction that dominates.
 [[nodiscard]] std::unique_ptr<function_pass> create_cse();
+/// "dse": deletes stores that are overwritten before anything reads them, stores to allocas
+/// that are never read again, and stores of a value just loaded from the same address.
+[[nodiscard]] std::unique_ptr<function_pass> create_dse();
+/// "gvn": global value numbering. Replaces pure instructions and loads whose value a
+/// dominating instruction already computed, and values available in the predecessors of a
+/// block (or in all but one, after copying the instruction there) with block parameters.
+[[nodiscard]] std::unique_ptr<function_pass> create_gvn();
 /// "dce": deletes instructions whose results are unused and that have no other effect, and
 /// block parameters whose values are never used.
 [[nodiscard]] std::unique_ptr<function_pass> create_dce();

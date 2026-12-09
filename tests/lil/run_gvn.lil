@@ -1,0 +1,135 @@
+; RUN: run @main
+; Memory shapes GVN and DSE must get right, checked by running them before and after
+; optimization: pointers that turn out to be the same, stores in a join block before a load,
+; values carried around loops, struct copies through a temporary, and stores whose only
+; reader is a call.
+
+extern func @print_i64(i64)
+
+global @cell : i64 = 0
+global @other : i64 = 0
+global @seen : i64 = 0
+
+; Reads its argument's memory: makes a store before the call live.
+func @peek(ptr %p) {
+entry:
+    %v = load i64, %p
+    store i64 %v, @seen
+    ret
+}
+
+; When %q is %p, the store through %q changes what %p holds.
+func @maybe_same(ptr %p, ptr %q) -> i64 {
+entry:
+    store i64 10, %p
+    %a = load i64, %p
+    store i64 20, %q
+    %b = load i64, %p
+    %a100 = mul i64 %a, 100
+    %r = add i64 %a100, %b
+    ret %r
+}
+
+; Both paths store %p, but the join block stores %q (maybe %p) before loading %p.
+func @join_store(i1 %c, ptr %p, ptr %q) -> i64 {
+entry:
+    br %c, yes, no
+yes:
+    store i64 1, %p
+    jmp join
+no:
+    store i64 2, %p
+    jmp join
+join:
+    store i64 3, %q
+    %w = load i64, %p
+    ret %w
+}
+
+; The loop increments the cell through %p and reads it through %q.
+func @loop_alias(ptr %p, ptr %q, i64 %n) -> i64 {
+entry:
+    store i64 0, %p
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %v = load i64, %q
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %old = load i64, %p
+    %new = add i64 %old, 1
+    store i64 %new, %p
+    %sum1 = add i64 %sum, %v
+    %i1 = add i64 %i, 1
+    jmp head(%i1, %sum1)
+done:
+    ret %sum
+}
+
+; A struct copied into a temporary, the source changed, then the temporary read.
+func @copy_through_temp(i64 %x) -> i64 {
+entry:
+    %src = alloca {i64, i64}
+    %tmp = alloca {i64, i64}
+    %cells = alloca [2 x i64]
+    store i64 %x, %src
+    %src8 = ptradd %src, i64 8
+    store i64 4, %src8
+    call void @peek(ptr %src)
+    %v = load {i64, i64}, %src
+    store {i64, i64} %v, %tmp
+    store i64 99, %src
+    %w = load {i64, i64}, %tmp
+    store {i64, i64} %w, %cells
+    %a = load i64, %cells
+    %c8 = ptradd %cells, i64 8
+    %b = load i64, %c8
+    %s = load i64, @seen
+    %a10 = mul i64 %a, 10
+    %ab = add i64 %a10, %b
+    %s1000 = mul i64 %s, 1000
+    %r = add i64 %ab, %s1000
+    ret %r
+}
+
+; The store before the call is read by the call; the one after it by nothing.
+func @store_before_call(i64 %x) -> i64 {
+entry:
+    %s = alloca i64
+    store i64 %x, %s
+    call void @peek(ptr %s)
+    store i64 0, %s
+    %v = load i64, @seen
+    ret %v
+}
+
+func @main() {
+entry:
+    %a = call i64 @maybe_same(ptr @cell, ptr @other)
+    call void @print_i64(i64 %a)
+    %b = call i64 @maybe_same(ptr @cell, ptr @cell)
+    call void @print_i64(i64 %b)
+    %c = call i64 @join_store(i1 1, ptr @cell, ptr @cell)
+    call void @print_i64(i64 %c)
+    %d = call i64 @join_store(i1 0, ptr @cell, ptr @other)
+    call void @print_i64(i64 %d)
+    %e = call i64 @loop_alias(ptr @cell, ptr @cell, i64 5)
+    call void @print_i64(i64 %e)
+    %f = call i64 @loop_alias(ptr @cell, ptr @other, i64 5)
+    call void @print_i64(i64 %f)
+    %g = call i64 @copy_through_temp(i64 7)
+    call void @print_i64(i64 %g)
+    %h = call i64 @store_before_call(i64 42)
+    call void @print_i64(i64 %h)
+    ret
+}
+
+; CHECK: print: 1010
+; CHECK-NEXT: print: 1020
+; CHECK-NEXT: print: 3
+; CHECK-NEXT: print: 2
+; CHECK-NEXT: print: 10
+; CHECK-NEXT: print: 15
+; CHECK-NEXT: print: 7074
+; CHECK-NEXT: print: 42
+; CHECK-NEXT: result: void

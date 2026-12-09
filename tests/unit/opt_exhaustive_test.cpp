@@ -1,7 +1,8 @@
 // Exhaustive checks of the optimizer's integer rules at small widths, using the interpreter as
 // the reference:
 //  - constant folding must agree with the interpreter on every input pair, poison included;
-//  - every instcombine (and -O1) rewrite of small functions must refine the original: for every
+//  - every instcombine (and -O1 and -O2) rewrite of small functions must refine the original: for
+//  every
 //    input where the original returns a value that is not poison, the optimized function must
 //    return the same value.
 
@@ -258,6 +259,7 @@ ALPINE_TEST(opt_exhaustive, binary_rewrites_i4) {
     }
     CHECK_EQ(check_refinement(recipes, "instcombine"), 0);
     CHECK_EQ(check_refinement(recipes, "O1"), 0);
+    CHECK_EQ(check_refinement(recipes, "O2"), 0);
 }
 
 ALPINE_TEST(opt_exhaustive, binary_rewrites_i8) {
@@ -374,4 +376,5 @@ ALPINE_TEST(opt_exhaustive, compares_casts_and_selects) {
                        }});
     CHECK_EQ(check_refinement(recipes, "instcombine"), 0);
     CHECK_EQ(check_refinement(recipes, "O1"), 0);
+    CHECK_EQ(check_refinement(recipes, "O2"), 0);
 }
