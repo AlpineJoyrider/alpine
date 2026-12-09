@@ -1,5 +1,6 @@
 #include "alpine/lil/interpreter.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 

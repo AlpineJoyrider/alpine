@@ -2,6 +2,7 @@
 
 #include "alpine/lil/builder.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <string>
