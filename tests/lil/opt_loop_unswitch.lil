@@ -1,0 +1,44 @@
+; RUN: opt loop-unswitch,sccp,dce,simplify-cfg
+; Unswitching copies a loop that branches on a condition it never changes; SCCP and CFG
+; simplification then delete the branch from each copy.
+
+; The loop branches on %flag, which it never changes: it is copied, once per value.
+func @unswitch(i1 %flag, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    br %flag, add, sub
+add:
+    %a = add i64 %sum, %i
+    jmp next(%a)
+sub:
+    %s = sub i64 %sum, %i
+    jmp next(%s)
+next(i64 %sum1):
+    %i1 = add i64 %i, 1
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1, %sum1), done
+done:
+    ret %sum1
+}
+
+; CHECK: func @unswitch(i1 %flag, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %flag, head(0, 0), head.unswitched(0, 0)
+; CHECK-NEXT: head(i64 %i, i64 %sum):
+; CHECK-NEXT:     %a = add i64 %sum, %i
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.slt i64 %i1, %n
+; CHECK-NEXT:     br %more, head(%i1, %a), done.exit.1(%a)
+; CHECK-NEXT: done.exit(i64 %sum1):
+; CHECK-NEXT:     jmp done(%sum1)
+; CHECK-NEXT: done.exit.1(i64 %sum1.1):
+; CHECK-NEXT:     jmp done(%sum1.1)
+; CHECK-NEXT: done(i64 %sum1.2):
+; CHECK-NEXT:     ret %sum1.2
+; CHECK-NEXT: head.unswitched(i64 %i.1, i64 %sum.1):
+; CHECK-NEXT:     %s = sub i64 %sum.1, %i.1
+; CHECK-NEXT:     %i1.1 = add i64 %i.1, 1
+; CHECK-NEXT:     %more.1 = icmp.slt i64 %i1.1, %n
+; CHECK-NEXT:     br %more.1, head.unswitched(%i1.1, %s), done.exit(%s)
+; CHECK-NEXT: }

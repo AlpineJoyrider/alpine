@@ -64,6 +64,11 @@ add_library(alpine
   src/opt/gvn.cpp
   src/opt/inline.cpp
   src/opt/instcombine.cpp
+  src/opt/jump_threading.cpp
+  src/opt/licm.cpp
+  src/opt/loop_rotate.cpp
+  src/opt/loop_unswitch.cpp
+  src/opt/loop_utils.cpp
   src/opt/loops.cpp
   src/opt/mem2reg.cpp
   src/opt/pass_manager.cpp

@@ -104,7 +104,9 @@ O1 uses the same instruction selection and replaces the O0 register allocator.
   `and`, `or`, `xor` and `cmp` are immediates; a compare right before the `br` that uses it sets
   the flags for the branch directly (`cmp; jcc` instead of `cmp; setcc; test; jcc`); a constant
   divisor other than -1 skips the signed-overflow check; and blocks fall through to the next one
-  instead of jumping, inverting a conditional jump when that lets it fall through.
+  instead of jumping, inverting a conditional jump when that lets it fall through. A jump to a
+  block that only jumps on (such as an edge block whose argument moves the register allocator
+  deleted) goes straight to the final target.
 
 On a small benchmark (recursive `fib(32)` plus the Collatz steps of every number below a
 million), `-O1` runs about 4.5 times faster than `-O0` and close to GCC's `-O1`.

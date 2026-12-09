@@ -1,7 +1,7 @@
 # Optimization
 
 LIL optimizations run in a pass pipeline between the frontend (or the LIL parser) and code
-generation. This page describes the pass manager, the analyses and the passes as of milestone 6, part 2. The plan for
+generation. This page describes the pass manager, the analyses and the passes as of milestone 6, part 3. The plan for
 each level is in [the design](design.md), decision 18.
 
 ## Using it
@@ -34,12 +34,18 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | --- | --- |
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
-| `O2`, `O3` | the O1 pipeline with `sroa` in front of each `mem2reg`, and `gvn`, `dse` in place of `cse`; more passes come in later parts of milestone 6 |
-| `Os`, `Oz` | the O2 pipeline, inlining only callees of up to 10 instructions |
+| `O2`, `O3` | the O1 pipeline with `sroa` in front of each `mem2reg` and `gvn`, `dse` in place of `cse`, then the loop passes; more come in later parts of milestone 6 |
+| `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, inlining only callees of up to 10 instructions |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
 `simplify-cfg`. It runs before inlining, so callees are measured after they are simplified, and
 again after, so inlined code is simplified in its new context.
+
+The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, then a cleanup: `sccp`,
+`simplify-cfg`, `instcombine`, `jump-threading`, `simplify-cfg`, `gvn`, `dse`, `dce`,
+`simplify-cfg`. Rotation comes first so that the first block of each loop runs whenever the
+loop does, which lets LICM move its loads out; unswitching comes after LICM, which may have
+made a condition invariant.
 
 From `-O1` up, the backend also uses its O1 strategy: linear-scan register allocation (see
 [code generation](codegen.md)).
@@ -249,6 +255,65 @@ then promote each field. HIL puts every local variable in a slot and reaches fie
 
 Bytes that no field covers (padding) are not copied: padding is poison in LIL.
 
+### Loop canonical form (`loop-simplify`)
+
+The loop passes first bring every loop into a canonical form, which `loop-simplify` also does
+on its own:
+
+- **Preheader:** a block outside the loop whose only successor is the header and which is the
+  header's only predecessor outside the loop. Where there is none, a new block is put in front
+  of the header, with the header's parameters, and the outside edges go to it.
+- **Dedicated exits:** every block a loop exits to is entered only from inside the loop. An
+  exit block that is also entered from outside gets a new block in front of it for the loop's
+  edges.
+
+Unswitching also needs **loop-closed SSA**: every value the loop defines and code after the
+loop uses goes through a parameter of the exit block on the way out, so that a copy of the
+loop can pass its own value.
+
+### `licm`: loop-invariant code motion
+
+Moves instructions whose operands are all defined outside the loop to the end of its
+preheader, innermost loops first, so an instruction can leave several loops in one run:
+
+- pure instructions that cannot trap (divisions by a value that may be zero or -1 stay);
+- loads that nothing in the loop may write (no store that may overlap them, no call that may
+  access them), when running them in the preheader is safe: the load is in the header before
+  anything that may trap or call, so it runs whenever the preheader does, or it reads inside a
+  global or alloca at a constant offset, which always exists.
+
+A load inside a branch of the loop body may only run on some iterations, possibly none, and
+could fault where the original never did: it stays (but see `loop-rotate`).
+
+### `loop-rotate`: loop rotation
+
+Turns a loop that tests at the top (header `br c, body, exit`) into one that tests at the
+bottom: the header's code is copied to the end of the preheader, as a guard that skips the
+loop, and to the end of the latch, in place of the jump back. The body becomes the header.
+Each iteration then runs one branch instead of two, and the new header runs whenever the
+loop is entered. It applies when the loop has a preheader and a single latch ending in a jump,
+the body is entered only from the header, and the header has at most 16 instructions, none
+with side effects (loads are fine: each copy runs where the original would). Values the header
+defines and later code uses become parameters of the body and of the exit.
+
+### `loop-unswitch`: loop unswitching
+
+When a loop branches on a condition that is defined outside it, the loop is copied and the
+preheader branches on the condition to pick the original or the copy. Inside the original the
+condition is replaced by `true`, inside the copy by `false`, so SCCP and CFG simplification
+then delete the branch and the code it skips from each. Only loops of up to 64 instructions are
+copied, at most four per function, and not at `Os` or `Oz`.
+
+### `jump-threading`: jump threading
+
+When a block's branch is decided by the arguments of one of its incoming edges, that edge gets
+its own copy of the block, which jumps straight to the successor the branch would take. The
+block's instructions are evaluated with constant folding on each edge's arguments. The
+typical case is the join of a short-circuit `&&` or `||`, where one path passes a constant
+flag. The block must have at most six instructions besides the branch, none with side effects
+or loads, and none of its values may be used outside it (the copies would not dominate those
+uses). Blocks that are no longer reached are removed by CFG simplification.
+
 ### `simplify-cfg`: CFG simplification
 
 Repeats these until nothing changes:
@@ -274,6 +339,9 @@ Repeats these until nothing changes:
   external first, as an entry point, so the inliner keeps it.
 - Unit tests in `tests/unit/opt_test.cpp` cover pipeline parsing, analysis caching and
   invalidation, verify-each, loop nests and alias queries.
+- `tests/lil/run_loops.lil` runs loops whose loads must not run when the loop does not (with a
+  null pointer), loops with several exits, values used after loops, invariant conditions read
+  from memory, aliasing stores, and short-circuit flags, before and after optimization.
 - `tests/unit/opt_exhaustive_test.cpp` uses the interpreter as the reference:
   - `opt::fold` must agree with the interpreter for every integer binary operation and flag
     combination and every compare predicate, on every pair of `i4` inputs, poison included.

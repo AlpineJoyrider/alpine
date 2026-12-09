@@ -46,6 +46,20 @@ struct aliases {
 /// "dce": deletes instructions whose results are unused and that have no other effect, and
 /// block parameters whose values are never used.
 [[nodiscard]] std::unique_ptr<function_pass> create_dce();
+/// "jump-threading": sends an edge whose arguments decide the branch at the end of a small
+/// block to a copy of the block that jumps straight to the successor.
+[[nodiscard]] std::unique_ptr<function_pass> create_jump_threading();
+/// "licm": moves loop-invariant pure instructions, and loads nothing in the loop may change,
+/// to the loop's preheader (creating preheaders where needed).
+[[nodiscard]] std::unique_ptr<function_pass> create_licm();
+/// "loop-rotate": turns loops that test at the top into loops that test at the bottom, behind
+/// a copy of the test.
+[[nodiscard]] std::unique_ptr<function_pass> create_loop_rotate();
+/// "loop-simplify": gives every loop a preheader and exit blocks entered only from the loop.
+[[nodiscard]] std::unique_ptr<function_pass> create_loop_simplify();
+/// "loop-unswitch": copies small loops that branch on a loop-invariant condition, one copy for
+/// each value of the condition.
+[[nodiscard]] std::unique_ptr<function_pass> create_loop_unswitch();
 /// "mem2reg": promotes entry-block allocas that are only loaded and stored to SSA values.
 [[nodiscard]] std::unique_ptr<function_pass> create_mem2reg();
 

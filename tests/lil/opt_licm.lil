@@ -1,0 +1,111 @@
+; RUN: opt licm
+; LICM moves code the loop does not change to the preheader, when that is safe.
+
+global @table : [4 x i64] = zeroinit
+
+extern func @opaque()
+
+; Invariant arithmetic and a load nothing in the loop writes move to the preheader.
+func @invariant(ptr %p, i64 %a, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %x = mul i64 %a, 3
+    %v = load i64, %p
+    %t = add i64 %x, %v
+    %sum1 = add i64 %sum, %t
+    %i1 = add i64 %i, 1
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1, %sum1), done
+done:
+    ret %sum1
+}
+
+; CHECK: func @invariant(ptr %p, i64 %a, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %x = mul i64 %a, 3
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     %t = add i64 %x, %v
+; CHECK-NEXT:     jmp head(0, 0)
+; CHECK-NEXT: head(i64 %i, i64 %sum):
+; CHECK-NEXT:     %sum1 = add i64 %sum, %t
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.slt i64 %i1, %n
+; CHECK-NEXT:     br %more, head(%i1, %sum1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret %sum1
+; CHECK-NEXT: }
+
+; A store in the loop that may write %p keeps the load in the loop.
+func @clobbered(ptr %p, ptr %q, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %v = load i64, %p
+    store i64 %i, %q
+    %sum1 = add i64 %sum, %v
+    %i1 = add i64 %i, 1
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1, %sum1), done
+done:
+    ret %sum1
+}
+
+; CHECK: func @clobbered(ptr %p, ptr %q, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0, 0)
+; CHECK-NEXT: head(i64 %i, i64 %sum):
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     store i64 %i, %q
+; CHECK-NEXT:     %sum1 = add i64 %sum, %v
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.slt i64 %i1, %n
+; CHECK-NEXT:     br %more, head(%i1, %sum1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret %sum1
+; CHECK-NEXT: }
+
+; A load after a call that may not return stays: hoisting it could fault where the original
+; never ran. A load from a global at a constant offset can always run, so it moves even from
+; a block that is not the header. A division that may trap stays.
+func @conditional(ptr %p, i1 %c, i64 %d, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    call void @opaque()
+    %v = load i64, %p
+    br %c, odd, next(%v)
+odd:
+    %g = ptradd @table, i64 16
+    %w = load i64, %g
+    %q = udiv i64 %w, %d
+    jmp next(%q)
+next(i64 %x):
+    %sum1 = add i64 %sum, %x
+    %i1 = add i64 %i, 1
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1, %sum1), done
+done:
+    ret %sum1
+}
+
+; CHECK: func @conditional(ptr %p, i1 %c, i64 %d, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %g = ptradd @table, i64 16
+; CHECK-NEXT:     jmp head(0, 0)
+; CHECK-NEXT: head(i64 %i, i64 %sum):
+; CHECK-NEXT:     call void @opaque()
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     br %c, odd, next(%v)
+; CHECK-NEXT: odd:
+; CHECK-NEXT:     %w = load i64, %g
+; CHECK-NEXT:     %q = udiv i64 %w, %d
+; CHECK-NEXT:     jmp next(%q)
+; CHECK-NEXT: next(i64 %x):
+; CHECK-NEXT:     %sum1 = add i64 %sum, %x
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.slt i64 %i1, %n
+; CHECK-NEXT:     br %more, head(%i1, %sum1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret %sum1
+; CHECK-NEXT: }
