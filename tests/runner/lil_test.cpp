@@ -3,16 +3,27 @@
 //   ; RUN: verify-fail           parsing or verification must fail; output is the diagnostics
 //   ; RUN: run @name [ints...]   parse, verify, interpret @name with integer arguments
 // The output is then matched against the file's CHECK lines.
+//
+// On x86-64 Linux, "run" tests are also compiled to a native executable and run, and the
+// native output must equal the interpreter's output exactly (differential testing).
 
 #include "../framework/filecheck.hpp"
 
+#include "alpine/codegen/codegen.hpp"
 #include "alpine/context.hpp"
+#include "alpine/lil/builder.hpp"
 #include "alpine/lil/interpreter.hpp"
 #include "alpine/lil/parser.hpp"
 #include "alpine/lil/printer.hpp"
 #include "alpine/lil/verifier.hpp"
 
 #include <cstdio>
+#include <filesystem>
+#if defined(__linux__) && defined(__x86_64__)
+#define ALPINE_NATIVE_TESTS 1
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -84,6 +95,104 @@ run_result run_verify_fail(const std::string& path, const std::string& text) {
     return {true, diags.render()};
 }
 
+#ifdef ALPINE_NATIVE_TESTS
+/// Compiles m with a wrapper that calls f with args and prints the result like the
+/// interpreter runner does, links it with the support library, runs it and returns its output.
+std::optional<std::string> run_native(lil::module& m, lil::function& f,
+                                      const std::vector<apint>& args, std::string& error) {
+    const lil::type* result = f.return_type();
+    if (!result->is_void() && !(result->is_integer() && result->integer_width() <= 64)) {
+        return std::nullopt; // not comparable yet
+    }
+    lil::type_table& t = m.types();
+    lil::function* wrapper =
+        m.create_function("alpine_test_main", t.function(t.i32(), {}), lil::linkage::external);
+    lil::builder b(m);
+    b.set_insert_point(wrapper->create_block("entry"));
+    std::vector<lil::value*> values;
+    for (usize i = 0; i < args.size(); ++i) {
+        values.push_back(b.int_const(f.arg(i)->ty(), args[i]));
+    }
+    lil::instruction* call = b.call(&f, values);
+    if (result->is_void()) {
+        b.call(m.create_function("alpine_test_result_void", t.function(t.void_type(), {})), {});
+    } else {
+        lil::value* wide = call;
+        if (result->integer_width() < 64) {
+            wide = b.cast(result->integer_width() == 1 ? lil::opcode::zext : lil::opcode::sext,
+                          call, t.i64());
+        }
+        const lil::type* params[] = {t.i64()};
+        lil::value* print_args[] = {wide};
+        b.call(m.create_function("alpine_test_result", t.function(t.void_type(), params)),
+               print_args);
+    }
+    b.ret(b.int_const(t.i32(), 0));
+
+    auto object = codegen::compile(m);
+    if (!object) {
+        if (object.error().find("does not support") != std::string::npos) {
+            return std::nullopt; // a feature the backend does not have yet
+        }
+        error = "native compile failed: " + object.error();
+        return std::nullopt;
+    }
+    context support_ctx;
+    source_manager sources;
+    diagnostic_engine diags(&sources);
+    std::ifstream in(std::string(ALPINE_TEST_SUPPORT_DIR) + "/support.lil");
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    u32 file = sources.add_buffer("support.lil", buffer.str());
+    auto support = load(support_ctx, sources, file, diags);
+    if (support == nullptr) {
+        error = "support library failed to load:\n" + diags.render();
+        return std::nullopt;
+    }
+    auto support_object = codegen::compile(*support);
+    if (!support_object) {
+        error = "support library failed to compile: " + support_object.error();
+        return std::nullopt;
+    }
+    std::vector<obj::object_file> objects{std::move(*object), std::move(*support_object)};
+    auto exe = codegen::link_executable(objects, {}, "alpine_test_main");
+    if (!exe) {
+        error = "native link failed: " + exe.error();
+        return std::nullopt;
+    }
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        ("alpine-test-" + std::to_string(::getpid()) + "-" + std::string(f.name()));
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(exe->data()),
+                  static_cast<std::streamsize>(exe->size()));
+    }
+    std::filesystem::permissions(path, std::filesystem::perms::owner_exec,
+                                 std::filesystem::perm_options::add);
+    std::string output;
+    std::string command = "exec '" + path.string() + "'"; // exec: no shell message on a signal
+    FILE* pipe = ::popen(command.c_str(), "r");
+    if (pipe == nullptr) {
+        error = "cannot run the native executable";
+        return std::nullopt;
+    }
+    char chunk[4096];
+    usize n = 0;
+    while ((n = std::fread(chunk, 1, sizeof(chunk), pipe)) > 0) {
+        output.append(chunk, n);
+    }
+    int status = ::pclose(pipe);
+    std::filesystem::remove(path);
+    if (WIFSIGNALED(status)) {
+        output += "error: killed by signal " + std::to_string(WTERMSIG(status)) + "\n";
+    } else if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+        output += "error: exit code " + std::to_string(WEXITSTATUS(status)) + "\n";
+    }
+    return output;
+}
+#endif
+
 run_result run_interpreter(const std::string& path, const std::string& text,
                            const std::vector<std::string>& words) {
     context ctx;
@@ -102,6 +211,7 @@ run_result run_interpreter(const std::string& path, const std::string& text,
         return {false, "no function " + words[1]};
     }
     std::vector<lil::rt_value> args;
+    std::vector<apint> raw_args;
     for (usize i = 2; i < words.size(); ++i) {
         usize index = i - 2;
         if (index >= f->args().size() || !f->arg(index)->ty()->is_integer()) {
@@ -112,6 +222,7 @@ run_result run_interpreter(const std::string& path, const std::string& text,
             return {false, "bad integer argument " + words[i]};
         }
         args.push_back(lil::rt_value::of(*v));
+        raw_args.push_back(*v);
     }
 
     std::string output;
@@ -144,6 +255,32 @@ run_result run_interpreter(const std::string& path, const std::string& text,
     } else {
         output += "result: " + result->bits.to_string(10, true) + "\n";
     }
+
+#ifdef ALPINE_NATIVE_TESTS
+    // Undefined behavior such as branching on poison has no defined native behavior.
+    bool comparable = result.has_value() || result.error().find("poison") == std::string::npos;
+    if (comparable) {
+        std::string error;
+        std::optional<std::string> native = run_native(*m, *f, raw_args, error);
+        if (!error.empty()) {
+            return {false, error};
+        }
+        if (native) {
+            bool interpreter_error = !result.has_value();
+            bool native_error = native->find("error: ") != std::string::npos;
+            std::string expected = output;
+            if (interpreter_error) {
+                // Errors are worded differently; both sides must fail after the same output.
+                expected = output.substr(0, output.rfind("error: "));
+                *native = native->substr(0, native->rfind("error: "));
+            }
+            if (interpreter_error != native_error || expected != *native) {
+                return {false, "native output differs from the interpreter:\n--- interpreter\n" +
+                                   output + "--- native\n" + *native};
+            }
+        }
+    }
+#endif
     return {true, output};
 }
 

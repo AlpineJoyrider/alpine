@@ -1,0 +1,37 @@
+; RUN: run @main
+; Switch cases that do not fit in a 32-bit immediate, and block arguments on conditional edges.
+
+extern func @print_i64(i64)
+
+func @pick(i64 %x) -> i64 {
+entry:
+    switch i64 %x, other(%x) [0x100000000: big, -1: minus_one(7), 3: small]
+big:
+    ret 1
+minus_one(i64 %seven):
+    ret %seven
+small:
+    ret 3
+other(i64 %y):
+    %z = mul i64 %y, 10
+    ret %z
+}
+
+func @main() {
+entry:
+    %a = call i64 @pick(i64 4294967296)
+    call void @print_i64(i64 %a)
+    %b = call i64 @pick(i64 -1)
+    call void @print_i64(i64 %b)
+    %c = call i64 @pick(i64 3)
+    call void @print_i64(i64 %c)
+    %d = call i64 @pick(i64 5)
+    call void @print_i64(i64 %d)
+    ret
+}
+
+; CHECK: print: 1
+; CHECK-NEXT: print: 7
+; CHECK-NEXT: print: 3
+; CHECK-NEXT: print: 50
+; CHECK-NEXT: result: void

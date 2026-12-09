@@ -1,0 +1,74 @@
+#pragma once
+
+#include "alpine/obj/object.hpp"
+
+#include <expected>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace alpine::obj {
+
+/// Writes an ELF64 little-endian x86-64 relocatable object (ET_REL).
+[[nodiscard]] std::vector<u8> write_elf_relocatable(const object_file& object);
+
+/// Reads an ELF64 little-endian x86-64 relocatable object, such as one produced by Alpine,
+/// GCC or Clang. Only allocated sections are kept; debug and note sections are dropped.
+[[nodiscard]] std::expected<object_file, std::string>
+read_elf_relocatable(std::span<const u8> bytes, std::string name);
+
+/// ELF constants shared by the reader, the writer and the linker.
+namespace elf {
+inline constexpr u16 et_rel = 1;
+inline constexpr u16 et_exec = 2;
+inline constexpr u16 em_x86_64 = 62;
+inline constexpr u32 sht_progbits = 1;
+inline constexpr u32 sht_symtab = 2;
+inline constexpr u32 sht_strtab = 3;
+inline constexpr u32 sht_rela = 4;
+inline constexpr u32 sht_nobits = 8;
+inline constexpr u64 shf_write = 1;
+inline constexpr u64 shf_alloc = 2;
+inline constexpr u64 shf_execinstr = 4;
+inline constexpr u32 pt_load = 1;
+inline constexpr u32 pt_gnu_stack = 0x6474e551;
+inline constexpr u32 pf_x = 1;
+inline constexpr u32 pf_w = 2;
+inline constexpr u32 pf_r = 4;
+inline constexpr u32 r_x86_64_64 = 1;
+inline constexpr u32 r_x86_64_pc32 = 2;
+inline constexpr u32 r_x86_64_plt32 = 4;
+inline constexpr u32 r_x86_64_gotpcrel = 9;
+inline constexpr u32 r_x86_64_32 = 10;
+inline constexpr u32 r_x86_64_32s = 11;
+inline constexpr u32 r_x86_64_gotpcrelx = 41;
+inline constexpr u32 r_x86_64_rex_gotpcrelx = 42;
+} // namespace elf
+
+/// Little-endian byte writing helpers used by the object writers and the linker.
+struct byte_writer {
+    std::vector<u8> bytes;
+
+    void u8_(u8 v) { bytes.push_back(v); }
+    void u16_(u16 v) { put(v, 2); }
+    void u32_(u32 v) { put(v, 4); }
+    void u64_(u64 v) { put(v, 8); }
+    void put(u64 v, usize size) {
+        for (usize n = 0; n < size; ++n) {
+            bytes.push_back(static_cast<u8>(v >> (8 * n)));
+        }
+    }
+    void pad_to(usize size) { bytes.resize(std::max(bytes.size(), size), 0); }
+    void align(usize alignment) {
+        while (bytes.size() % alignment != 0) {
+            bytes.push_back(0);
+        }
+    }
+    void patch(usize offset, u64 v, usize size) {
+        for (usize n = 0; n < size; ++n) {
+            bytes[offset + n] = static_cast<u8>(v >> (8 * n));
+        }
+    }
+};
+
+} // namespace alpine::obj

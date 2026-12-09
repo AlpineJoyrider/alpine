@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace alpine::test {
 
@@ -43,6 +44,17 @@ std::string describe(T v) {
     } else {
         return std::to_string(v);
     }
+}
+/// Bytes print as hex, which is how machine code is easiest to compare.
+inline std::string describe(const std::vector<u8>& v) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string s = "[";
+    for (usize n = 0; n < v.size(); ++n) {
+        s += n == 0 ? "" : " ";
+        s += digits[v[n] >> 4];
+        s += digits[v[n] & 15];
+    }
+    return s + "]";
 }
 
 } // namespace alpine::test

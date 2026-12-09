@@ -1,0 +1,36 @@
+; RUN: run @main
+; Eight arguments: six in registers and two on the stack.
+
+extern func @print_i64(i64)
+
+func @weighted(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h) -> i64 {
+entry:
+    %b2 = mul i64 %b, 2
+    %c3 = mul i64 %c, 3
+    %d4 = mul i64 %d, 4
+    %e5 = mul i64 %e, 5
+    %f6 = mul i64 %f, 6
+    %g7 = mul i64 %g, 7
+    %h8 = mul i64 %h, 8
+    %s1 = add i64 %a, %b2
+    %s2 = add i64 %s1, %c3
+    %s3 = add i64 %s2, %d4
+    %s4 = add i64 %s3, %e5
+    %s5 = add i64 %s4, %f6
+    %s6 = add i64 %s5, %g7
+    %s7 = add i64 %s6, %h8
+    ret %s7
+}
+
+func @main() -> i32 {
+entry:
+    %r = call i64 @weighted(i64 1, i64 1, i64 1, i64 1, i64 1, i64 1, i64 1, i64 1)
+    call void @print_i64(i64 %r)
+    %q = call i64 @weighted(i64 -1, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0, i64 100)
+    call void @print_i64(i64 %q)
+    ret 0
+}
+
+; CHECK: print: 36
+; CHECK-NEXT: print: 799
+; CHECK-NEXT: result: 0

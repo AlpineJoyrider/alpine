@@ -1,0 +1,163 @@
+#include "../framework/test.hpp"
+
+#include "alpine/obj/object.hpp"
+#include "alpine/x86/encoder.hpp"
+#include "alpine/x86/x86.hpp"
+
+#include <initializer_list>
+#include <vector>
+
+using namespace alpine;
+using namespace alpine::x86;
+using mir::operand;
+
+// The expected bytes come from the GNU assembler, so the encoder is checked against an
+// independent implementation.
+
+namespace {
+
+std::vector<u8> bytes_of(const mir::instr& i) {
+    auto encoded = encode(i);
+    if (!encoded) {
+        return {};
+    }
+    return encoded->code;
+}
+
+std::vector<u8> expect(std::initializer_list<u8> b) {
+    return b;
+}
+
+operand reg64(mir::reg r) {
+    return operand::use_reg(r, 8);
+}
+operand reg32(mir::reg r) {
+    return operand::use_reg(r, 4);
+}
+operand reg8(mir::reg r) {
+    return operand::use_reg(r, 1);
+}
+operand def64(mir::reg r) {
+    return operand::def_reg(r, 8);
+}
+operand def32(mir::reg r) {
+    return operand::def_reg(r, 4);
+}
+
+operand mem(mir::reg base, i32 disp, u8 size) {
+    mir::memory m;
+    m.base = base;
+    m.disp = disp;
+    return operand::mem_ref(m, size);
+}
+
+constexpr mir::reg r12 = reg_of(gpr::r12);
+constexpr mir::reg r13 = reg_of(gpr::r13);
+
+} // namespace
+
+ALPINE_TEST(x86_encoder, moves) {
+    CHECK_EQ(bytes_of(make(op::mov, {def64(rax), reg64(rbx)})), expect({0x48, 0x89, 0xd8}));
+    CHECK_EQ(bytes_of(make(op::mov, {def32(r10), reg32(r11)})), expect({0x45, 0x89, 0xda}));
+    CHECK_EQ(bytes_of(make(op::mov, {mem(rbp, -16, 8), reg64(r10)})),
+             expect({0x4c, 0x89, 0x55, 0xf0}));
+    CHECK_EQ(bytes_of(make(op::mov, {def64(r11), mem(rbp, -24, 8)})),
+             expect({0x4c, 0x8b, 0x5d, 0xe8}));
+    CHECK_EQ(bytes_of(make(op::mov, {mem(rsp, 8, 2), operand::use_reg(rax, 2)})),
+             expect({0x66, 0x89, 0x44, 0x24, 0x08}));
+    CHECK_EQ(bytes_of(make(op::mov, {mem(r12, 0, 1), reg8(rsi)})),
+             expect({0x41, 0x88, 0x34, 0x24}));
+    CHECK_EQ(bytes_of(make(op::mov, {def64(rax), operand::immediate(0x123456789, 8)})),
+             expect({0x48, 0xb8, 0x89, 0x67, 0x45, 0x23, 0x01, 0x00, 0x00, 0x00}));
+    CHECK_EQ(bytes_of(make(op::mov, {def32(rcx), operand::immediate(7, 4)})),
+             expect({0xb9, 0x07, 0x00, 0x00, 0x00}));
+    CHECK_EQ(bytes_of(make(op::mov, {mem(rbp, -8, 8), operand::immediate(-1, 8)})),
+             expect({0x48, 0xc7, 0x45, 0xf8, 0xff, 0xff, 0xff, 0xff}));
+}
+
+ALPINE_TEST(x86_encoder, extensions_and_addresses) {
+    CHECK_EQ(bytes_of(make(op::movzx, {def32(rax), mem(rbp, -8, 1)})),
+             expect({0x0f, 0xb6, 0x45, 0xf8}));
+    mir::memory indexed;
+    indexed.base = rbx;
+    indexed.index = rcx;
+    indexed.scale = 4;
+    indexed.disp = 16;
+    CHECK_EQ(bytes_of(make(op::movsx, {def64(rax), operand::mem_ref(indexed, 2)})),
+             expect({0x48, 0x0f, 0xbf, 0x44, 0x8b, 0x10}));
+    // r13 as a base always needs a displacement byte.
+    CHECK_EQ(bytes_of(make(op::movsx, {def64(rax), mem(r13, 0, 4)})),
+             expect({0x49, 0x63, 0x45, 0x00}));
+    CHECK_EQ(bytes_of(make(op::lea, {def64(rax), mem(rbp, -32, 8)})),
+             expect({0x48, 0x8d, 0x45, 0xe0}));
+}
+
+ALPINE_TEST(x86_encoder, arithmetic) {
+    CHECK_EQ(bytes_of(make(op::add, {operand::use_def_reg(rax, 8), operand::immediate(1, 8)})),
+             expect({0x48, 0x83, 0xc0, 0x01}));
+    CHECK_EQ(bytes_of(make(op::sub, {operand::use_def_reg(r10, 8), operand::immediate(300, 8)})),
+             expect({0x49, 0x81, 0xea, 0x2c, 0x01, 0x00, 0x00}));
+    CHECK_EQ(bytes_of(make(op::and_, {operand::use_def_reg(rax, 4), reg32(rcx)})),
+             expect({0x21, 0xc8}));
+    CHECK_EQ(bytes_of(make(op::xor_, {operand::use_def_reg(r11, 8), reg64(r11)})),
+             expect({0x4d, 0x31, 0xdb}));
+    CHECK_EQ(bytes_of(make(op::cmp, {mem(rbp, -8, 8), operand::immediate(0, 8)})),
+             expect({0x48, 0x83, 0x7d, 0xf8, 0x00}));
+    CHECK_EQ(bytes_of(make(op::test, {reg8(rax), reg8(rax)})), expect({0x84, 0xc0}));
+    CHECK_EQ(bytes_of(make(op::imul, {operand::use_def_reg(r10, 8), reg64(r11)})),
+             expect({0x4d, 0x0f, 0xaf, 0xd3}));
+    CHECK_EQ(bytes_of(make(op::neg, {operand::use_def_reg(rax, 8)})), expect({0x48, 0xf7, 0xd8}));
+    CHECK_EQ(bytes_of(make(op::not_, {operand::use_def_reg(r9, 4)})), expect({0x41, 0xf7, 0xd1}));
+    CHECK_EQ(bytes_of(make(op::shl, {operand::use_def_reg(rax, 8), operand::use_reg(rcx, 1)})),
+             expect({0x48, 0xd3, 0xe0}));
+    CHECK_EQ(bytes_of(make(op::sar, {operand::use_def_reg(r10, 8), operand::immediate(3, 1)})),
+             expect({0x49, 0xc1, 0xfa, 0x03}));
+    CHECK_EQ(bytes_of(make(op::cqo, {})), expect({0x48, 0x99}));
+    CHECK_EQ(bytes_of(make(op::idiv, {reg64(rcx)})), expect({0x48, 0xf7, 0xf9}));
+    CHECK_EQ(bytes_of(make(op::div, {reg32(r11)})), expect({0x41, 0xf7, 0xf3}));
+}
+
+ALPINE_TEST(x86_encoder, conditions_and_control) {
+    CHECK_EQ(bytes_of(make_cond(op::setcc, cond::e, {operand::def_reg(rax, 1)})),
+             expect({0x0f, 0x94, 0xc0}));
+    CHECK_EQ(bytes_of(make_cond(op::setcc, cond::l, {operand::def_reg(r10, 1)})),
+             expect({0x41, 0x0f, 0x9c, 0xc2}));
+    CHECK_EQ(bytes_of(make_cond(op::cmovcc, cond::ne, {operand::use_def_reg(rax, 8), reg64(rbx)})),
+             expect({0x48, 0x0f, 0x45, 0xc3}));
+    CHECK_EQ(bytes_of(make(op::push, {reg64(rbp)})), expect({0x55}));
+    CHECK_EQ(bytes_of(make(op::pop, {def64(r12)})), expect({0x41, 0x5c}));
+    CHECK_EQ(bytes_of(make(op::ret, {})), expect({0xc3}));
+    CHECK_EQ(bytes_of(make(op::syscall, {})), expect({0x0f, 0x05}));
+    CHECK_EQ(bytes_of(make(op::ud2, {})), expect({0x0f, 0x0b}));
+    CHECK_EQ(bytes_of(make(op::nop, {})), expect({0x90}));
+}
+
+ALPINE_TEST(x86_encoder, relocations) {
+    // call sym: the plt32 addend points at the end of the instruction.
+    auto call = encode(make(op::call, {operand::symbol_ref(3)}));
+    REQUIRE(call.has_value());
+    CHECK_EQ(call->code, expect({0xe8, 0x00, 0x00, 0x00, 0x00}));
+    REQUIRE(call->relocs.size() == 1);
+    CHECK_EQ(call->relocs[0].offset, u64{1});
+    CHECK_EQ(call->relocs[0].symbol, u32{3});
+    CHECK(call->relocs[0].kind == obj::reloc_kind::plt32);
+    CHECK_EQ(call->relocs[0].addend, i64{-4});
+
+    // mov dword [rip + sym + 8], 5: the immediate follows the displacement, so the
+    // addend also accounts for it.
+    mir::memory m;
+    m.symbol = 2;
+    m.disp = 8;
+    auto store = encode(make(op::mov, {operand::mem_ref(m, 4), operand::immediate(5, 4)}));
+    REQUIRE(store.has_value());
+    CHECK_EQ(store->code, expect({0xc7, 0x05, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00}));
+    REQUIRE(store->relocs.size() == 1);
+    CHECK_EQ(store->relocs[0].offset, u64{2});
+    CHECK(store->relocs[0].kind == obj::reloc_kind::pc32);
+    CHECK_EQ(store->relocs[0].addend, i64{8 - 8});
+}
+
+ALPINE_TEST(x86_encoder, rejects_bad_operands) {
+    CHECK(!encode(make(op::lea, {def64(rax), reg64(rbx)})).has_value());
+    CHECK(!encode(make(op::shl, {operand::use_def_reg(rax, 8), reg8(rdx)})).has_value());
+}

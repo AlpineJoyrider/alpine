@@ -46,6 +46,14 @@ add_library(alpine
   src/lil/printer.cpp
   src/lil/type.cpp
   src/lil/verifier.cpp
+  src/mir/mir.cpp
+  src/x86/encoder.cpp
+  src/x86/isel.cpp
+  src/x86/lowering.cpp
+  src/x86/x86.cpp
+  src/obj/elf.cpp
+  src/link/linker.cpp
+  src/codegen/codegen.cpp
 )
 add_library(alpine::alpine ALIAS alpine)
 target_include_directories(alpine PUBLIC

@@ -11,15 +11,36 @@ add_executable(alpine_unit_tests
   unit/float_format_test.cpp
   unit/interpreter_test.cpp
   unit/lil_builder_test.cpp
-  unit/triple_test.cpp)
+  unit/link_test.cpp
+  unit/triple_test.cpp
+  unit/x86_encoder_test.cpp)
 target_link_libraries(alpine_unit_tests PRIVATE alpine_test_framework alpine_options)
 add_test(NAME unit COMMAND alpine_unit_tests)
 
 add_executable(lil_test runner/lil_test.cpp framework/filecheck.cpp)
 target_link_libraries(lil_test PRIVATE alpine alpine_options)
+target_compile_definitions(lil_test PRIVATE ALPINE_TEST_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/native")
 
 file(GLOB lil_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lil/*.lil")
 foreach(lil_file IN LISTS lil_files)
   get_filename_component(test_name "${lil_file}" NAME_WE)
   add_test(NAME lil/${test_name} COMMAND lil_test "${lil_file}")
 endforeach()
+
+# End-to-end: the CLI builds real executables, which run on Linux x86-64 hosts.
+if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  foreach(variant IN ITEMS plain stripped)
+    set(extra_args "")
+    if(variant STREQUAL "stripped")
+      set(extra_args "--strip")
+    endif()
+    add_test(NAME cli/hello_${variant}
+             COMMAND ${CMAKE_COMMAND}
+                     -DALPINE=$<TARGET_FILE:alpine_cli>
+                     -DINPUT=${PROJECT_SOURCE_DIR}/examples/hello.lil
+                     -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/hello_${variant}
+                     "-DEXPECTED_OUTPUT=Hello, world!\n"
+                     -DEXTRA_ARGS=${extra_args}
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/build_and_run.cmake)
+  endforeach()
+endif()

@@ -1,0 +1,533 @@
+#include "alpine/x86/encoder.hpp"
+
+#include "alpine/x86/x86.hpp"
+
+#include <optional>
+
+namespace alpine::x86 {
+
+namespace {
+
+using mir::operand;
+using mir::operand_kind;
+
+std::unexpected<std::string> fail(std::string message) {
+    return std::unexpected(std::move(message));
+}
+
+bool fits_i8(i64 v) {
+    return v >= -128 && v <= 127;
+}
+bool fits_i32(i64 v) {
+    return v >= INT32_MIN && v <= INT32_MAX;
+}
+
+/// Encoding of the ALU group: opcode base for "r/m, r" and the /digit for the immediate forms.
+struct alu_info {
+    u8 base;
+    u8 digit;
+};
+
+std::optional<alu_info> alu(op o) {
+    switch (o) {
+    case op::add:
+        return alu_info{0x00, 0};
+    case op::or_:
+        return alu_info{0x08, 1};
+    case op::and_:
+        return alu_info{0x20, 4};
+    case op::sub:
+        return alu_info{0x28, 5};
+    case op::xor_:
+        return alu_info{0x30, 6};
+    case op::cmp:
+        return alu_info{0x38, 7};
+    default:
+        return std::nullopt;
+    }
+}
+
+class emitter {
+public:
+    std::vector<u8> code;
+    std::vector<obj::relocation> relocs;
+    struct block_fixup {
+        usize position; ///< Offset of the rel32 field.
+        u32 block;
+    };
+    std::vector<block_fixup> block_fixups;
+
+    std::expected<void, std::string> instruction(const mir::instr& i) {
+        usize start = code.size();
+        pending_pc_ = std::nullopt;
+        auto result = dispatch(i);
+        if (!result) {
+            code.resize(start);
+            return result;
+        }
+        if (pending_pc_) {
+            // pc-relative fields are relative to the end of the instruction.
+            relocs[*pending_pc_].addend -=
+                static_cast<i64>(code.size() - relocs[*pending_pc_].offset);
+        }
+        return {};
+    }
+
+private:
+    std::optional<usize> pending_pc_;
+
+    void byte(u8 b) { code.push_back(b); }
+    void imm(i64 v, u8 size) {
+        for (u8 n = 0; n < size; ++n) {
+            byte(static_cast<u8>(static_cast<u64>(v) >> (8 * n)));
+        }
+    }
+
+    static bool needs_rex_for_byte(const operand& o) {
+        return o.kind == operand_kind::reg_ref && o.size == 1 && hw(o.r) >= 4 && hw(o.r) <= 7;
+    }
+
+    /// Emits prefixes, REX and opcode bytes, then ModRM for reg_field and the r/m operand.
+    std::expected<void, std::string> rm(std::initializer_list<u8> opcode, u8 reg_field,
+                                        bool reg_field_is_reg, const operand& rm_op, u8 size,
+                                        bool force_rex = false, bool no_w = false) {
+        if (size == 2) {
+            byte(0x66);
+        }
+        u8 rex = 0;
+        if (size == 8 && !no_w) {
+            rex |= 0x08;
+        }
+        if (reg_field_is_reg && reg_field >= 8) {
+            rex |= 0x04;
+        }
+        if (rm_op.kind == operand_kind::reg_ref) {
+            if (!mir::is_physical(rm_op.r)) {
+                return fail("register allocation left a virtual register");
+            }
+            if (hw(rm_op.r) >= 8) {
+                rex |= 0x01;
+            }
+        } else if (rm_op.kind == operand_kind::mem) {
+            const mir::memory& m = rm_op.mem;
+            if (m.frame >= 0) {
+                return fail("frame object was not lowered");
+            }
+            if (m.base != mir::no_reg && hw(m.base) >= 8) {
+                rex |= 0x01;
+            }
+            if (m.index != mir::no_reg && hw(m.index) >= 8) {
+                rex |= 0x02;
+            }
+        } else {
+            return fail("expected a register or memory operand");
+        }
+        if (rex != 0 || force_rex || needs_rex_for_byte(rm_op)) {
+            byte(0x40 | rex);
+        }
+        for (u8 b : opcode) {
+            byte(b);
+        }
+        u8 r = reg_field & 7;
+        if (rm_op.kind == operand_kind::reg_ref) {
+            byte(static_cast<u8>(0xc0 | (r << 3) | (hw(rm_op.r) & 7)));
+            return {};
+        }
+        return memory_operand(r, rm_op.mem);
+    }
+
+    std::expected<void, std::string> memory_operand(u8 r, const mir::memory& m) {
+        if (m.symbol >= 0) {
+            if (m.base != mir::no_reg || m.index != mir::no_reg) {
+                return fail("a symbol reference cannot have a base or index register");
+            }
+            byte(static_cast<u8>((r << 3) | 5)); // [rip + disp32]
+            relocs.push_back(
+                {code.size(), static_cast<u32>(m.symbol), obj::reloc_kind::pc32, m.disp});
+            pending_pc_ = relocs.size() - 1;
+            imm(0, 4);
+            return {};
+        }
+        if (m.base == mir::no_reg) {
+            // [index * scale + disp32] or [disp32] through a SIB byte with no base.
+            byte(static_cast<u8>((r << 3) | 4));
+            u8 index = m.index == mir::no_reg ? 4 : (hw(m.index) & 7);
+            byte(static_cast<u8>((scale_bits(m.scale) << 6) | (index << 3) | 5));
+            imm(m.disp, 4);
+            return {};
+        }
+        u8 base = hw(m.base) & 7;
+        u8 mod = 0;
+        if (m.disp != 0 || base == 5) { // rbp and r13 have no disp0 form
+            mod = fits_i8(m.disp) ? 1 : 2;
+        }
+        bool sib = m.index != mir::no_reg || base == 4; // rsp and r12 need a SIB byte
+        byte(static_cast<u8>((mod << 6) | (r << 3) | (sib ? 4 : base)));
+        if (sib) {
+            u8 index = m.index == mir::no_reg ? 4 : (hw(m.index) & 7);
+            if (m.index != mir::no_reg && hw(m.index) == 4) {
+                return fail("rsp cannot be an index register");
+            }
+            byte(static_cast<u8>((scale_bits(m.scale) << 6) | (index << 3) | base));
+        }
+        if (mod == 1) {
+            imm(m.disp, 1);
+        } else if (mod == 2) {
+            imm(m.disp, 4);
+        }
+        return {};
+    }
+
+    static u8 scale_bits(u8 scale) {
+        switch (scale) {
+        case 2:
+            return 1;
+        case 4:
+            return 2;
+        case 8:
+            return 3;
+        default:
+            return 0;
+        }
+    }
+
+    std::expected<void, std::string> expect_ops(const mir::instr& i, usize n) {
+        if (i.ops.size() != n) {
+            return fail(std::string(op_name(static_cast<op>(i.op))) + " takes " +
+                        std::to_string(n) + " operands");
+        }
+        return {};
+    }
+
+    std::expected<void, std::string> dispatch(const mir::instr& i) {
+        auto o = static_cast<op>(i.op);
+        if (auto info = alu(o)) {
+            return alu_instruction(i, *info);
+        }
+        switch (o) {
+        case op::mov:
+            return mov(i);
+        case op::movzx:
+        case op::movsx:
+            return extend(i, o == op::movsx);
+        case op::lea: {
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
+            }
+            const operand& dst = i.ops[0];
+            if (dst.kind != operand_kind::reg_ref || i.ops[1].kind != operand_kind::mem) {
+                return fail("lea needs a register and a memory operand");
+            }
+            return rm({0x8d}, hw(dst.r), true, i.ops[1], dst.size);
+        }
+        case op::test: {
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
+            }
+            const operand& a = i.ops[0];
+            const operand& b = i.ops[1];
+            if (b.kind == operand_kind::reg_ref) {
+                bool force = needs_rex_for_byte(b);
+                return rm({static_cast<u8>(a.size == 1 ? 0x84 : 0x85)}, hw(b.r), true, a, a.size,
+                          force);
+            }
+            if (b.kind == operand_kind::imm) {
+                if (auto r = rm({static_cast<u8>(a.size == 1 ? 0xf6 : 0xf7)}, 0, false, a, a.size);
+                    !r) {
+                    return r;
+                }
+                imm(b.imm, a.size == 8 ? 4 : a.size);
+                return {};
+            }
+            return fail("test needs a register or immediate second operand");
+        }
+        case op::imul: {
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
+            }
+            const operand& dst = i.ops[0];
+            if (dst.kind != operand_kind::reg_ref || dst.size == 1) {
+                return fail("imul needs a 16, 32 or 64-bit destination register");
+            }
+            return rm({0x0f, 0xaf}, hw(dst.r), true, i.ops[1], dst.size);
+        }
+        case op::neg:
+        case op::not_:
+        case op::div:
+        case op::idiv: {
+            if (auto r = expect_ops(i, 1); !r) {
+                return r;
+            }
+            u8 digit = o == op::neg ? 3 : o == op::not_ ? 2 : o == op::div ? 6 : 7;
+            const operand& a = i.ops[0];
+            return rm({static_cast<u8>(a.size == 1 ? 0xf6 : 0xf7)}, digit, false, a, a.size);
+        }
+        case op::shl:
+        case op::shr:
+        case op::sar: {
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
+            }
+            u8 digit = o == op::shl ? 4 : o == op::shr ? 5 : 7;
+            const operand& a = i.ops[0];
+            const operand& amount = i.ops[1];
+            if (amount.kind == operand_kind::imm) {
+                if (auto r =
+                        rm({static_cast<u8>(a.size == 1 ? 0xc0 : 0xc1)}, digit, false, a, a.size);
+                    !r) {
+                    return r;
+                }
+                imm(amount.imm, 1);
+                return {};
+            }
+            if (amount.kind == operand_kind::reg_ref && amount.r == rcx) {
+                return rm({static_cast<u8>(a.size == 1 ? 0xd2 : 0xd3)}, digit, false, a, a.size);
+            }
+            return fail("shift amounts must be an immediate or cl");
+        }
+        case op::cqo:
+            byte(0x48);
+            byte(0x99);
+            return {};
+        case op::setcc: {
+            if (auto r = expect_ops(i, 1); !r) {
+                return r;
+            }
+            return rm({0x0f, static_cast<u8>(0x90 | i.cond)}, 0, false, i.ops[0], 1);
+        }
+        case op::cmovcc: {
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
+            }
+            const operand& dst = i.ops[0];
+            if (dst.kind != operand_kind::reg_ref || dst.size == 1) {
+                return fail("cmov needs a 16, 32 or 64-bit destination register");
+            }
+            return rm({0x0f, static_cast<u8>(0x40 | i.cond)}, hw(dst.r), true, i.ops[1], dst.size);
+        }
+        case op::jmp:
+        case op::jcc: {
+            if (auto r = expect_ops(i, 1); !r) {
+                return r;
+            }
+            if (i.ops[0].kind != operand_kind::block) {
+                return fail("branches need a block operand");
+            }
+            if (o == op::jmp) {
+                byte(0xe9);
+            } else {
+                byte(0x0f);
+                byte(static_cast<u8>(0x80 | i.cond));
+            }
+            block_fixups.push_back({code.size(), static_cast<u32>(i.ops[0].imm)});
+            imm(0, 4);
+            return {};
+        }
+        case op::call: {
+            if (auto r = expect_ops(i, 1); !r) {
+                return r;
+            }
+            const operand& target = i.ops[0];
+            if (target.kind == operand_kind::symbol) {
+                byte(0xe8);
+                relocs.push_back(
+                    {code.size(), static_cast<u32>(target.imm), obj::reloc_kind::plt32, 0});
+                pending_pc_ = relocs.size() - 1;
+                imm(0, 4);
+                return {};
+            }
+            return rm({0xff}, 2, false, target, 8, false, true);
+        }
+        case op::ret:
+            byte(0xc3);
+            return {};
+        case op::push:
+        case op::pop: {
+            if (auto r = expect_ops(i, 1); !r) {
+                return r;
+            }
+            const operand& a = i.ops[0];
+            if (a.kind != operand_kind::reg_ref) {
+                return fail("push and pop need a register");
+            }
+            if (hw(a.r) >= 8) {
+                byte(0x41);
+            }
+            byte(static_cast<u8>((o == op::push ? 0x50 : 0x58) | (hw(a.r) & 7)));
+            return {};
+        }
+        case op::syscall:
+            byte(0x0f);
+            byte(0x05);
+            return {};
+        case op::ud2:
+            byte(0x0f);
+            byte(0x0b);
+            return {};
+        case op::nop:
+            byte(0x90);
+            return {};
+        default:
+            return fail("cannot encode " + std::string(op_name(o)));
+        }
+    }
+
+    std::expected<void, std::string> alu_instruction(const mir::instr& i, alu_info info) {
+        if (auto r = expect_ops(i, 2); !r) {
+            return r;
+        }
+        const operand& dst = i.ops[0];
+        const operand& src = i.ops[1];
+        u8 size = dst.size;
+        bool byte_op = size == 1;
+        if (src.kind == operand_kind::imm) {
+            if (byte_op) {
+                if (auto r = rm({0x80}, info.digit, false, dst, size); !r) {
+                    return r;
+                }
+                imm(src.imm, 1);
+                return {};
+            }
+            if (fits_i8(src.imm)) {
+                if (auto r = rm({0x83}, info.digit, false, dst, size); !r) {
+                    return r;
+                }
+                imm(src.imm, 1);
+                return {};
+            }
+            if (size == 8 && !fits_i32(src.imm)) {
+                return fail("64-bit immediates do not fit in an arithmetic instruction");
+            }
+            if (auto r = rm({0x81}, info.digit, false, dst, size); !r) {
+                return r;
+            }
+            imm(src.imm, size == 2 ? 2 : 4);
+            return {};
+        }
+        if (src.kind == operand_kind::reg_ref) {
+            bool force = needs_rex_for_byte(src);
+            return rm({static_cast<u8>(info.base + (byte_op ? 0 : 1))}, hw(src.r), true, dst, size,
+                      force);
+        }
+        if (src.kind == operand_kind::mem && dst.kind == operand_kind::reg_ref) {
+            bool force = needs_rex_for_byte(dst);
+            return rm({static_cast<u8>(info.base + (byte_op ? 2 : 3))}, hw(dst.r), true, src, size,
+                      force);
+        }
+        return fail("unsupported operands for " + std::string(op_name(static_cast<op>(i.op))));
+    }
+
+    std::expected<void, std::string> mov(const mir::instr& i) {
+        if (auto r = expect_ops(i, 2); !r) {
+            return r;
+        }
+        const operand& dst = i.ops[0];
+        const operand& src = i.ops[1];
+        u8 size = dst.size;
+        bool byte_op = size == 1;
+        if (src.kind == operand_kind::imm) {
+            if (dst.kind == operand_kind::reg_ref) {
+                u8 low = hw(dst.r) & 7;
+                bool high = hw(dst.r) >= 8;
+                if (size == 4 || (size == 8 && src.imm >= 0 && src.imm <= UINT32_MAX)) {
+                    // mov r32, imm32; it zero-extends into the full register.
+                    if (high) {
+                        byte(0x41);
+                    }
+                    byte(static_cast<u8>(0xb8 | low));
+                    imm(src.imm, 4);
+                    return {};
+                }
+                if (size == 8 && !fits_i32(src.imm)) {
+                    byte(static_cast<u8>(0x48 | (high ? 1 : 0)));
+                    byte(static_cast<u8>(0xb8 | low));
+                    imm(src.imm, 8);
+                    return {};
+                }
+            }
+            if (byte_op) {
+                if (auto r = rm({0xc6}, 0, false, dst, size); !r) {
+                    return r;
+                }
+                imm(src.imm, 1);
+                return {};
+            }
+            if (auto r = rm({0xc7}, 0, false, dst, size); !r) {
+                return r;
+            }
+            imm(src.imm, size == 2 ? 2 : 4);
+            return {};
+        }
+        if (src.kind == operand_kind::reg_ref) {
+            bool force = needs_rex_for_byte(src);
+            return rm({static_cast<u8>(byte_op ? 0x88 : 0x89)}, hw(src.r), true, dst, size, force);
+        }
+        if (src.kind == operand_kind::mem && dst.kind == operand_kind::reg_ref) {
+            bool force = needs_rex_for_byte(dst);
+            return rm({static_cast<u8>(byte_op ? 0x8a : 0x8b)}, hw(dst.r), true, src, size, force);
+        }
+        return fail("unsupported operands for mov");
+    }
+
+    std::expected<void, std::string> extend(const mir::instr& i, bool sign) {
+        if (auto r = expect_ops(i, 2); !r) {
+            return r;
+        }
+        const operand& dst = i.ops[0];
+        const operand& src = i.ops[1];
+        if (dst.kind != operand_kind::reg_ref || dst.size < 2) {
+            return fail("extensions need a 16, 32 or 64-bit destination register");
+        }
+        bool force = needs_rex_for_byte(src);
+        if (src.size == 1 || src.size == 2) {
+            u8 opcode = static_cast<u8>((sign ? 0xbe : 0xb6) + (src.size == 2 ? 1 : 0));
+            return rm({0x0f, opcode}, hw(dst.r), true, src, dst.size, force);
+        }
+        if (src.size == 4 && dst.size == 8) {
+            if (sign) {
+                return rm({0x63}, hw(dst.r), true, src, 8);
+            }
+            return rm({0x8b}, hw(dst.r), true, src, 4); // writing a 32-bit register zero-extends
+        }
+        return fail("unsupported extension sizes");
+    }
+};
+
+} // namespace
+
+std::expected<encoded_function, std::string> encode(const mir::function& f) {
+    emitter e;
+    std::vector<i64> block_offsets(f.blocks().size(), -1);
+    for (usize b = 0; b < f.blocks().size(); ++b) {
+        block_offsets[b] = static_cast<i64>(e.code.size());
+        for (const mir::instr& i : f.blocks()[b].instrs) {
+            if (auto r = e.instruction(i); !r) {
+                return fail("in " + f.name() + ": " + r.error());
+            }
+        }
+    }
+    for (const auto& fix : e.block_fixups) {
+        if (fix.block >= block_offsets.size()) {
+            return fail("in " + f.name() + ": branch to a missing block");
+        }
+        i64 rel = block_offsets[fix.block] - static_cast<i64>(fix.position + 4);
+        for (int n = 0; n < 4; ++n) {
+            e.code[fix.position + static_cast<usize>(n)] =
+                static_cast<u8>(static_cast<u64>(rel) >> (8 * n));
+        }
+    }
+    return encoded_function{std::move(e.code), std::move(e.relocs)};
+}
+
+std::expected<encoded_function, std::string> encode(const mir::instr& i) {
+    emitter e;
+    if (auto r = e.instruction(i); !r) {
+        return std::unexpected(r.error());
+    }
+    if (!e.block_fixups.empty()) {
+        return fail("cannot encode a branch to a block on its own");
+    }
+    return encoded_function{std::move(e.code), std::move(e.relocs)};
+}
+
+} // namespace alpine::x86
