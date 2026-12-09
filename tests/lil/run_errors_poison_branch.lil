@@ -1,0 +1,15 @@
+; RUN: run @f 2147483647
+; add.nsw overflows, so the comparison is poison, and branching on it is undefined behavior.
+
+func @f(i32 %x) -> i32 {
+entry:
+    %y = add.nsw i32 %x, 1
+    %c = icmp.sgt i32 %y, %x
+    br %c, yes, no
+yes:
+    ret 1
+no:
+    ret 0
+}
+
+; CHECK: error: branch on a poison condition

@@ -1,0 +1,9 @@
+; RUN: verify-fail
+
+func @f(i32 %x) -> i32 {
+entry:
+    %x = add i32 %x, 1
+    ret %x
+}
+
+; CHECK: error: '%x' is already defined

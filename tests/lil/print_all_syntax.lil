@@ -1,0 +1,145 @@
+; RUN: print
+; Every piece of LIL syntax, printed back in canonical form.
+
+module "syntax"
+target "x86_64-linux-gnu"
+
+global @counter : i32 = 0
+export const @greeting : [6 x i8] = c"hello\00", align 16
+global @pair : {i32, ptr} = zeroinit
+global @self_ref : ptr = @counter
+extern global @errno : i32
+global @half : f16 = 0x3c00
+global @wide : i80 = -1
+
+extern func @printf(ptr, ...) -> i32
+
+export func @arith(i32 %a, i32 %b) -> i32 {
+entry:
+    %sum = add.nsw.nuw i32 %a, %b
+    %diff = sub i32 %sum, 7
+    %prod = mul.nsw i32 %diff, -3
+    %q = sdiv.exact i32 %prod, 2
+    %r = urem i32 %q, %b
+    %s = shl.nuw i32 %r, 1
+    %t = ashr.exact i32 %s, 1
+    %u = xor i32 %t, 0x7f
+    ret %u
+}
+
+func @floats(f32 %x, f64 %y) -> f64 {
+entry:
+    %a = fadd.nnan.ninf f32 %x, 1.5
+    %b = fneg f32 %a
+    %c = fpext f32 %b to f64
+    %d = fmul.contract f64 %c, %y
+    %e = fcmp.olt f64 %d, inf
+    %f = select i1 %e, f64 %d, -0.0
+    ret %f
+}
+
+func @casts(i8 %x, ptr %p) -> i64 {
+entry:
+    %a = zext i8 %x to i32
+    %b = sext i8 %x to i80
+    %c = trunc i80 %b to i16
+    %d = sitofp i16 %c to f32
+    %e = fptoui f32 %d to i64
+    %f = ptrtoint ptr %p to i64
+    %g = inttoptr i64 %f to ptr
+    %h = bitcast f32 %d to i32
+    %i = icmp.ne ptr %g, null
+    %j = freeze i32 %a
+    %k = add i64 %e, %f
+    ret %k
+}
+
+func @memory(ptr %base) -> i32 {
+entry:
+    %slot = alloca {i32, [4 x i8]}, align 8
+    %field = ptradd.inbounds %slot, i64 4
+    store.volatile i8 1, %field
+    %v = load i32, %base, align 4
+    store i32 %v, %slot
+    %w = load i32, @counter
+    ret %w
+}
+
+func @control(i32 %x) -> i32 {
+entry:
+    switch i32 %x, other(0) [1: one, 2: other(%x), -1: one]
+one:
+    jmp exit(%x, true)
+other(i32 %y):
+    %z = add i32 %y, 1
+    %c = icmp.sgt i32 %z, 10
+    br %c, exit(%z, false), "odd label"
+"odd label":
+    %"weird value" = call i32 @printf(ptr @greeting, i32 %z)
+    jmp exit(%"weird value", false)
+exit(i32 %result, i1 %flag):
+    ret %result
+}
+
+func @numbered() -> i32 {
+entry:
+    %0 = add i32 1, 2
+    %1 = mul i32 %0, %0
+    ret %1
+}
+
+func @tail(i32 %x) -> i32 {
+entry:
+    %r = call.tail i32 @arith(i32 %x, i32 %x)
+    ret %r
+}
+
+func @nothing() {
+entry:
+    call void @nothing()
+    ret
+}
+
+func @stop() {
+entry:
+    trap
+}
+
+; CHECK: module "syntax"
+; CHECK-NEXT: target "x86_64-linux-gnu"
+; CHECK: global @counter : i32 = 0
+; CHECK-NEXT: export const @greeting : [6 x i8] = c"hello\00", align 16
+; CHECK-NEXT: global @pair : {i32, ptr} = zeroinit
+; CHECK-NEXT: global @self_ref : ptr = @counter
+; CHECK-NEXT: extern global @errno : i32
+; CHECK-NEXT: global @half : f16 = 0x3c00
+; CHECK-NEXT: global @wide : i80 = -1
+; CHECK: extern func @printf(ptr, ...) -> i32
+; CHECK: export func @arith(i32 %a, i32 %b) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT: %sum = add.nsw.nuw i32 %a, %b
+; CHECK: %q = sdiv.exact i32 %prod, 2
+; CHECK: %u = xor i32 %t, 127
+; CHECK: %a = fadd.nnan.ninf f32 %x, 1.5
+; CHECK: %e = fcmp.olt f64 %d, inf
+; CHECK-NEXT: %f = select i1 %e, f64 %d, -0.0
+; CHECK: %b = sext i8 %x to i80
+; CHECK: %i = icmp.ne ptr %g, null
+; CHECK: %slot = alloca {i32, [4 x i8]}, align 8
+; CHECK-NEXT: %field = ptradd.inbounds %slot, i64 4
+; CHECK-NEXT: store.volatile i8 1, %field
+; CHECK-NEXT: %v = load i32, %base, align 4
+; CHECK: switch i32 %x, other(0) [1: one, 2: other(%x), -1: one]
+; CHECK: jmp exit(%x, true)
+; CHECK: br %c, exit(%z, false), "odd label"
+; CHECK: "odd label":
+; CHECK-NEXT: %"weird value" = call i32 @printf(ptr @greeting, i32 %z)
+; CHECK: exit(i32 %result, i1 %flag):
+; CHECK: %0 = add i32 1, 2
+; CHECK-NEXT: %1 = mul i32 %0, %0
+; CHECK: %r = call.tail i32 @arith(i32 %x, i32 %x)
+; CHECK: func @nothing() {
+; CHECK-NEXT: entry:
+; CHECK-NEXT: call void @nothing()
+; CHECK-NEXT: ret
+; CHECK: trap

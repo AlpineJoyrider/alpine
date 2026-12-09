@@ -1,0 +1,21 @@
+; RUN: run @main
+; Block arguments are passed as a parallel copy: swapping two values each iteration works.
+
+extern func @print_i64(i64)
+
+func @main() -> i64 {
+entry:
+    jmp loop(1, 2, 0)
+loop(i64 %a, i64 %b, i64 %count):
+    call void @print_i64(i64 %a)
+    %next = add i64 %count, 1
+    %done = icmp.eq i64 %next, 3
+    br %done, exit(%b), loop(%b, %a, %next)
+exit(i64 %last):
+    ret %last
+}
+
+; CHECK: print: 1
+; CHECK-NEXT: print: 2
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: result: 2

@@ -1,0 +1,829 @@
+#include "alpine/lil/interpreter.hpp"
+
+#include <bit>
+#include <cmath>
+
+namespace alpine::lil {
+
+struct interpreter::allocation {
+    u64 base = 0;
+    std::vector<u8> bytes;
+    std::vector<u8>
+        poison; ///< One flag per byte: 1 when the byte holds poison or is uninitialized.
+    bool read_only = false;
+    bool stack = false;
+    bool live = true;
+    const function* fn = nullptr; ///< Set when this is a function's address.
+};
+
+struct interpreter::frame {
+    const function* fn = nullptr;
+    std::unordered_map<const value*, rt_value> values;
+    std::vector<u64> stack_allocations;
+};
+
+namespace {
+
+std::unexpected<std::string> fail(std::string message) {
+    return std::unexpected(std::move(message));
+}
+
+u64 align_up(u64 value, u64 align) {
+    return (value + align - 1) / align * align;
+}
+
+bool is_f32(const type* t) {
+    return t->is_float() && t->float_kind() == float_format::f32;
+}
+bool is_supported_float(const type* t) {
+    return t->is_float() &&
+           (t->float_kind() == float_format::f32 || t->float_kind() == float_format::f64);
+}
+
+double to_double(const type* t, const apint& bits) {
+    return decode_float(t->float_kind(), bits);
+}
+
+apint from_double(const type* t, double v) {
+    if (is_f32(t)) {
+        return {32, std::bit_cast<u32>(static_cast<float>(v))};
+    }
+    return encode_float(t->float_kind(), v);
+}
+
+/// Converts an unsigned integer of any width to the nearest double or float.
+double unsigned_to_float(const apint& v, bool to_f32) {
+    u32 bits = v.active_bits();
+    if (bits <= 64) {
+        return to_f32 ? static_cast<double>(static_cast<float>(v.low_u64()))
+                      : static_cast<double>(v.low_u64());
+    }
+    // Keep the top 64 bits and fold the rest into a sticky bit, which rounds correctly.
+    u32 shift = bits - 64;
+    u64 top = v.lshr(shift).low_u64();
+    if (v.count_trailing_zeros() < shift) {
+        top |= 1;
+    }
+    double base = to_f32 ? static_cast<double>(static_cast<float>(top)) : static_cast<double>(top);
+    return std::ldexp(base, static_cast<int>(shift));
+}
+
+/// Converts a finite double, truncated toward zero, to an integer of the given width.
+/// Returns nothing if it does not fit.
+std::optional<apint> float_to_int(double d, u32 width, bool is_signed) {
+    if (!std::isfinite(d)) {
+        return std::nullopt;
+    }
+    double t = std::trunc(d);
+    if (is_signed) {
+        double limit = std::ldexp(1.0, static_cast<int>(width) - 1);
+        if (t < -limit || t >= limit) {
+            return std::nullopt;
+        }
+    } else {
+        double limit = std::ldexp(1.0, static_cast<int>(width));
+        if (t < 0 || t >= limit) {
+            return std::nullopt;
+        }
+    }
+    bool negative = t < 0;
+    double magnitude = std::fabs(t);
+    apint result(width + 1, 0);
+    if (magnitude < 18446744073709551616.0) {
+        result = apint(width + 1, static_cast<u64>(magnitude));
+    } else {
+        int exponent = 0;
+        double fraction = std::frexp(magnitude, &exponent); // magnitude = fraction * 2^exponent
+        auto mantissa = static_cast<u64>(std::ldexp(fraction, 53));
+        result = apint(width + 1, mantissa).shl(static_cast<u32>(exponent - 53));
+    }
+    if (negative) {
+        result = result.neg();
+    }
+    return result.trunc(width);
+}
+
+bool compare_float(float_predicate p, double a, double b) {
+    bool unordered = std::isnan(a) || std::isnan(b);
+    switch (p) {
+    case float_predicate::oeq:
+        return !unordered && a == b;
+    case float_predicate::one:
+        return !unordered && a != b;
+    case float_predicate::olt:
+        return !unordered && a < b;
+    case float_predicate::ole:
+        return !unordered && a <= b;
+    case float_predicate::ogt:
+        return !unordered && a > b;
+    case float_predicate::oge:
+        return !unordered && a >= b;
+    case float_predicate::ord:
+        return !unordered;
+    case float_predicate::ueq:
+        return unordered || a == b;
+    case float_predicate::une:
+        return unordered || a != b;
+    case float_predicate::ult:
+        return unordered || a < b;
+    case float_predicate::ule:
+        return unordered || a <= b;
+    case float_predicate::ugt:
+        return unordered || a > b;
+    case float_predicate::uge:
+        return unordered || a >= b;
+    case float_predicate::uno:
+        return unordered;
+    }
+    return false;
+}
+
+bool compare_int(int_predicate p, const apint& a, const apint& b) {
+    switch (p) {
+    case int_predicate::eq:
+        return a.eq(b);
+    case int_predicate::ne:
+        return !a.eq(b);
+    case int_predicate::ult:
+        return a.ult(b);
+    case int_predicate::ule:
+        return a.ule(b);
+    case int_predicate::ugt:
+        return a.ugt(b);
+    case int_predicate::uge:
+        return a.uge(b);
+    case int_predicate::slt:
+        return a.slt(b);
+    case int_predicate::sle:
+        return a.sle(b);
+    case int_predicate::sgt:
+        return a.sgt(b);
+    case int_predicate::sge:
+        return a.sge(b);
+    }
+    return false;
+}
+
+/// Width in bits of a runtime value of type t.
+u32 value_bits(const type* t, u32 pointer_bits) {
+    if (t->is_pointer()) {
+        return pointer_bits;
+    }
+    if (t->is_void()) {
+        return 1;
+    }
+    return t->scalar_bits();
+}
+
+} // namespace
+
+interpreter::interpreter(const module& m, interpreter_options options)
+    : module_(m), options_(options) {
+    const data_layout& layout = m.layout();
+    for (const function* f : m.functions()) {
+        u64 address = allocate(1, 16, true, false);
+        memory_.at(address)->fn = f;
+        addresses_.emplace(f, address);
+        functions_by_address_.emplace(address, f);
+    }
+    for (const global_variable* g : m.globals()) {
+        u64 size = std::max<u64>(layout.alloc_size(g->value_type()), 1);
+        u64 align = std::max(g->align(), layout.alignment(g->value_type()));
+        u64 address = allocate(size, align, false, false);
+        addresses_.emplace(g, address);
+    }
+    // Initializers may refer to any global's address, so they run after every global exists.
+    for (const global_variable* g : m.globals()) {
+        allocation& a = *memory_.at(addresses_.at(g));
+        const initializer& init = g->init();
+        switch (init.which) {
+        case initializer::kind::none:
+            break; // Declarations stay poisoned: reading them is an error the caller can see.
+        case initializer::kind::zero:
+            std::fill(a.poison.begin(), a.poison.end(), 0);
+            break;
+        case initializer::kind::bytes:
+            for (usize i = 0; i < init.bytes.size() && i < a.bytes.size(); ++i) {
+                a.bytes[i] = static_cast<u8>(init.bytes[i]);
+                a.poison[i] = 0;
+            }
+            break;
+        case initializer::kind::constant: {
+            frame empty;
+            auto v = evaluate(empty, init.constant);
+            if (v) {
+                write_bytes(a, 0, v->bits, layout.store_size(g->value_type()), v->poison);
+            }
+            break;
+        }
+        }
+        a.read_only = g->is_const();
+    }
+}
+
+interpreter::~interpreter() = default;
+
+void interpreter::register_external(std::string_view name, external_function fn) {
+    externals_[std::string(name)] = std::move(fn);
+}
+
+u64 interpreter::address_of(const global_value& g) const {
+    return addresses_.at(&g);
+}
+
+u64 interpreter::allocate(u64 size, u64 align, bool read_only, bool stack) {
+    align = std::max<u64>(align, 16);
+    u64 base = align_up(next_address_, align);
+    // Leave a gap so a one-past-the-end pointer never lands inside the next allocation.
+    next_address_ = base + std::max<u64>(size, 1) + 16;
+    auto a = std::make_unique<allocation>();
+    a->base = base;
+    a->bytes.assign(size, 0);
+    a->poison.assign(size, 1);
+    a->read_only = read_only;
+    a->stack = stack;
+    memory_used_ += size;
+    memory_.emplace(base, std::move(a));
+    return base;
+}
+
+std::expected<interpreter::allocation*, std::string> interpreter::find(u64 address, u64 size,
+                                                                       bool for_write) {
+    auto it = memory_.upper_bound(address);
+    if (it == memory_.begin()) {
+        return fail("access to unallocated address " + std::to_string(address));
+    }
+    --it;
+    allocation& a = *it->second;
+    if (a.fn != nullptr) {
+        return fail("access to the memory of function '@" + std::string(a.fn->name()) + "'");
+    }
+    if (address + size > a.base + a.bytes.size() || address + size < address) {
+        return fail("out-of-bounds access of " + std::to_string(size) + " bytes at offset " +
+                    std::to_string(address - a.base) + " of a " + std::to_string(a.bytes.size()) +
+                    "-byte allocation");
+    }
+    if (!a.live) {
+        return fail("use of stack memory after its function returned");
+    }
+    if (for_write && a.read_only) {
+        return fail("write to constant memory");
+    }
+    return &a;
+}
+
+std::expected<std::vector<u8>, std::string> interpreter::read_memory(u64 address, u64 size) const {
+    auto it = memory_.upper_bound(address);
+    if (it == memory_.begin()) {
+        return fail("unallocated address");
+    }
+    --it;
+    const allocation& a = *it->second;
+    if (address + size > a.base + a.bytes.size() || !a.live || a.fn != nullptr) {
+        return fail("address range is not inside one live allocation");
+    }
+    auto begin = a.bytes.begin() + static_cast<std::ptrdiff_t>(address - a.base);
+    return std::vector<u8>(begin, begin + static_cast<std::ptrdiff_t>(size));
+}
+
+void interpreter::write_bytes(allocation& a, u64 offset, const apint& bits, u64 size, bool poison) {
+    for (u64 i = 0; i < size; ++i) {
+        u32 shift = static_cast<u32>(i * 8);
+        u8 byte = shift < bits.width() ? static_cast<u8>(bits.lshr(shift).low_u64()) : 0;
+        a.bytes[offset + i] = byte;
+        a.poison[offset + i] = poison ? 1 : 0;
+    }
+}
+
+std::expected<rt_value, std::string> interpreter::load(const type* t, u64 address, u64 align) {
+    const data_layout& layout = module_.layout();
+    if (t->is_vector() || (t->is_float() && !is_supported_float(t))) {
+        return fail("the interpreter does not support loading " + t->to_string() + " yet");
+    }
+    u64 size = layout.store_size(t);
+    u64 required = align != 0 ? align : layout.alignment(t);
+    if (address % required != 0) {
+        return fail("misaligned load of " + t->to_string() + " at an address not aligned to " +
+                    std::to_string(required));
+    }
+    auto a = find(address, size, false);
+    if (!a) {
+        return std::unexpected(a.error());
+    }
+    u64 offset = address - (*a)->base;
+    u32 width = value_bits(t, layout.pointer_bits());
+    apint bits(static_cast<u32>(size * 8), 0);
+    bool poison = false;
+    for (u64 i = 0; i < size; ++i) {
+        bits =
+            bits.bit_or(apint(bits.width(), (*a)->bytes[offset + i]).shl(static_cast<u32>(i * 8)));
+        poison = poison || (*a)->poison[offset + i] != 0;
+    }
+    return rt_value{bits.trunc(width), poison};
+}
+
+std::expected<void, std::string> interpreter::store(const type* t, const rt_value& v, u64 address,
+                                                    u64 align) {
+    const data_layout& layout = module_.layout();
+    if (t->is_vector() || (t->is_float() && !is_supported_float(t))) {
+        return fail("the interpreter does not support storing " + t->to_string() + " yet");
+    }
+    u64 size = layout.store_size(t);
+    u64 required = align != 0 ? align : layout.alignment(t);
+    if (address % required != 0) {
+        return fail("misaligned store of " + t->to_string() + " at an address not aligned to " +
+                    std::to_string(required));
+    }
+    auto a = find(address, size, true);
+    if (!a) {
+        return std::unexpected(a.error());
+    }
+    write_bytes(**a, address - (*a)->base, v.bits, size, v.poison);
+    return {};
+}
+
+std::expected<rt_value, std::string> interpreter::call(const function& f,
+                                                       std::span<const rt_value> args) {
+    if (args.size() != f.args().size()) {
+        return fail("'@" + std::string(f.name()) + "' takes " + std::to_string(f.args().size()) +
+                    " arguments, but " + std::to_string(args.size()) + " were given");
+    }
+    return run(f, args, 0);
+}
+
+std::expected<rt_value, std::string> interpreter::evaluate(frame& fr, const value* v) {
+    u32 pointer_bits = module_.layout().pointer_bits();
+    switch (v->kind()) {
+    case value_kind::constant_int:
+        return rt_value::of(static_cast<const constant_int*>(v)->get());
+    case value_kind::constant_float:
+        return rt_value::of(static_cast<const constant_float*>(v)->bits());
+    case value_kind::constant_null:
+        return rt_value::of(apint::zero(pointer_bits));
+    case value_kind::constant_poison:
+        return rt_value::poisoned(value_bits(v->ty(), pointer_bits));
+    case value_kind::global_variable:
+    case value_kind::function:
+        return rt_value::of(
+            apint(pointer_bits, addresses_.at(static_cast<const global_value*>(v))));
+    case value_kind::argument:
+    case value_kind::block_param:
+    case value_kind::instruction: {
+        auto it = fr.values.find(v);
+        if (it == fr.values.end()) {
+            return fail("use of '%" + std::string(v->name()) + "' before it has a value");
+        }
+        return it->second;
+    }
+    }
+    return fail("unknown value");
+}
+
+std::expected<rt_value, std::string> interpreter::run(const function& f,
+                                                      std::span<const rt_value> args, u32 depth) {
+    if (depth >= options_.max_call_depth) {
+        return fail("call depth limit of " + std::to_string(options_.max_call_depth) + " reached");
+    }
+    if (f.is_declaration()) {
+        auto it = externals_.find(std::string(f.name()));
+        if (it == externals_.end()) {
+            return fail("call to external function '@" + std::string(f.name()) +
+                        "', which has no implementation registered");
+        }
+        return it->second(*this, args);
+    }
+
+    frame fr;
+    fr.fn = &f;
+    for (usize i = 0; i < args.size(); ++i) {
+        fr.values[f.arg(i)] = args[i];
+    }
+    auto release = [&] {
+        for (u64 address : fr.stack_allocations) {
+            memory_.at(address)->live = false;
+        }
+    };
+
+    const basic_block* block = f.entry();
+    const instruction* i = block->instructions().front();
+    while (true) {
+        if (++steps_ > options_.max_steps) {
+            release();
+            return fail("step limit of " + std::to_string(options_.max_steps) + " reached");
+        }
+        if (!i->is_terminator()) {
+            auto v = execute(fr, *i, depth);
+            if (!v) {
+                release();
+                return std::unexpected(v.error());
+            }
+            if (!i->ty()->is_void()) {
+                fr.values[i] = std::move(*v);
+            }
+            i = i->next_node();
+            continue;
+        }
+
+        // Terminators: pick the successor, then pass block arguments as a parallel copy.
+        usize chosen = 0;
+        switch (i->op()) {
+        case opcode::ret: {
+            rt_value out = rt_value::of(apint::zero(1));
+            if (i->operand_count() == 1) {
+                auto v = evaluate(fr, i->operand(0));
+                if (!v) {
+                    release();
+                    return v;
+                }
+                out = std::move(*v);
+            }
+            release();
+            return out;
+        }
+        case opcode::jmp:
+            chosen = 0;
+            break;
+        case opcode::br: {
+            auto condition = evaluate(fr, i->operand(0));
+            if (!condition) {
+                release();
+                return condition;
+            }
+            if (condition->poison) {
+                release();
+                return fail("branch on a poison condition");
+            }
+            chosen = condition->bits.is_zero() ? 1 : 0;
+            break;
+        }
+        case opcode::switch_: {
+            auto v = evaluate(fr, i->operand(0));
+            if (!v) {
+                release();
+                return v;
+            }
+            if (v->poison) {
+                release();
+                return fail("switch on a poison value");
+            }
+            chosen = 0;
+            for (usize c = 0; c < i->case_count(); ++c) {
+                if (i->case_value(c)->get() == v->bits) {
+                    chosen = c + 1;
+                    break;
+                }
+            }
+            break;
+        }
+        case opcode::unreachable:
+            release();
+            return fail("reached 'unreachable' in '@" + std::string(f.name()) + "'");
+        case opcode::trap:
+            release();
+            return fail("trap in '@" + std::string(f.name()) + "'");
+        default:
+            ALPINE_UNREACHABLE("unknown terminator");
+        }
+        const basic_block* next = i->target(chosen);
+        std::vector<rt_value> incoming;
+        for (const use& arg : i->target_args(chosen)) {
+            auto v = evaluate(fr, arg.get());
+            if (!v) {
+                release();
+                return v;
+            }
+            incoming.push_back(std::move(*v));
+        }
+        for (usize p = 0; p < incoming.size(); ++p) {
+            fr.values[next->param(p)] = std::move(incoming[p]);
+        }
+        block = next;
+        i = block->instructions().front();
+    }
+}
+
+std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instruction& i,
+                                                          u32 depth) {
+    const data_layout& layout = module_.layout();
+    u32 pointer_bits = layout.pointer_bits();
+    const type* t = i.ty();
+
+    std::vector<rt_value> ops;
+    if (i.op() != opcode::call) {
+        for (usize n = 0; n < i.operand_count(); ++n) {
+            if (i.operand(n)->ty()->is_vector()) {
+                return fail("the interpreter does not support vector operations yet");
+            }
+            auto v = evaluate(fr, i.operand(n));
+            if (!v) {
+                return v;
+            }
+            ops.push_back(std::move(*v));
+        }
+    }
+    auto any_poison = [&] {
+        for (const rt_value& v : ops) {
+            if (v.poison) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    switch (category(i.op())) {
+    case opcode_category::int_binary: {
+        if (t->is_vector()) {
+            return fail("the interpreter does not support vector operations yet");
+        }
+        const apint& a = ops[0].bits;
+        const apint& b = ops[1].bits;
+        u32 width = a.width();
+        bool divides = i.op() == opcode::udiv || i.op() == opcode::sdiv || i.op() == opcode::urem ||
+                       i.op() == opcode::srem;
+        if (divides && !ops[1].poison && b.is_zero()) {
+            return fail("division by zero");
+        }
+        if (divides && ops[1].poison) {
+            return fail("division by a poison value");
+        }
+        if ((i.op() == opcode::sdiv || i.op() == opcode::srem) && !ops[0].poison &&
+            a.is_signed_min() && b.is_all_ones()) {
+            return fail("signed division overflow");
+        }
+        if (any_poison()) {
+            return rt_value::poisoned(width);
+        }
+        bool nsw = i.has_flag(flag::nsw);
+        bool nuw = i.has_flag(flag::nuw);
+        bool exact = i.has_flag(flag::exact);
+        switch (i.op()) {
+        case opcode::add:
+            if ((nsw && a.add_overflows_signed(b)) || (nuw && a.add_overflows_unsigned(b))) {
+                return rt_value::poisoned(width);
+            }
+            return rt_value::of(a.add(b));
+        case opcode::sub:
+            if ((nsw && a.sub_overflows_signed(b)) || (nuw && a.sub_overflows_unsigned(b))) {
+                return rt_value::poisoned(width);
+            }
+            return rt_value::of(a.sub(b));
+        case opcode::mul:
+            if ((nsw && a.mul_overflows_signed(b)) || (nuw && a.mul_overflows_unsigned(b))) {
+                return rt_value::poisoned(width);
+            }
+            return rt_value::of(a.mul(b));
+        case opcode::udiv:
+            if (exact && !a.urem(b).is_zero()) {
+                return rt_value::poisoned(width);
+            }
+            return rt_value::of(a.udiv(b));
+        case opcode::sdiv:
+            if (exact && !a.srem(b).is_zero()) {
+                return rt_value::poisoned(width);
+            }
+            return rt_value::of(a.sdiv(b));
+        case opcode::urem:
+            return rt_value::of(a.urem(b));
+        case opcode::srem:
+            return rt_value::of(a.srem(b));
+        case opcode::shl:
+        case opcode::lshr:
+        case opcode::ashr: {
+            if (!b.ult(apint(width, width)) || (width > 32 && b.active_bits() > 32)) {
+                return rt_value::poisoned(width); // shifting by the width or more is poison
+            }
+            auto amount = static_cast<u32>(b.low_u64());
+            if (i.op() == opcode::shl) {
+                if ((nsw && a.shl_overflows_signed(amount)) ||
+                    (nuw && a.shl_overflows_unsigned(amount))) {
+                    return rt_value::poisoned(width);
+                }
+                return rt_value::of(a.shl(amount));
+            }
+            if (exact && a.count_trailing_zeros() < amount) {
+                return rt_value::poisoned(width);
+            }
+            return rt_value::of(i.op() == opcode::lshr ? a.lshr(amount) : a.ashr(amount));
+        }
+        case opcode::and_:
+            return rt_value::of(a.bit_and(b));
+        case opcode::or_:
+            return rt_value::of(a.bit_or(b));
+        case opcode::xor_:
+            return rt_value::of(a.bit_xor(b));
+        default:
+            ALPINE_UNREACHABLE("not an integer binary opcode");
+        }
+    }
+    case opcode_category::float_binary:
+    case opcode_category::float_unary: {
+        if (!is_supported_float(t)) {
+            return fail("the interpreter does not support " + t->to_string() + " arithmetic yet");
+        }
+        if (any_poison()) {
+            return rt_value::poisoned(t->scalar_bits());
+        }
+        double a = to_double(t, ops[0].bits);
+        double b = ops.size() > 1 ? to_double(t, ops[1].bits) : 0.0;
+        double r = 0;
+        bool f32 = is_f32(t);
+        switch (i.op()) {
+        case opcode::fadd:
+            r = f32 ? static_cast<double>(static_cast<float>(a) + static_cast<float>(b)) : a + b;
+            break;
+        case opcode::fsub:
+            r = f32 ? static_cast<double>(static_cast<float>(a) - static_cast<float>(b)) : a - b;
+            break;
+        case opcode::fmul:
+            r = f32 ? static_cast<double>(static_cast<float>(a) * static_cast<float>(b)) : a * b;
+            break;
+        case opcode::fdiv:
+            r = f32 ? static_cast<double>(static_cast<float>(a) / static_cast<float>(b)) : a / b;
+            break;
+        case opcode::frem:
+            r = f32 ? static_cast<double>(std::fmod(static_cast<float>(a), static_cast<float>(b)))
+                    : std::fmod(a, b);
+            break;
+        case opcode::fneg:
+            r = -a;
+            break;
+        default:
+            ALPINE_UNREACHABLE("not a float opcode");
+        }
+        bool has_nan = std::isnan(a) || std::isnan(b) || std::isnan(r);
+        bool has_inf = std::isinf(a) || std::isinf(b) || std::isinf(r);
+        if ((i.has_flag(flag::nnan) && has_nan) || (i.has_flag(flag::ninf) && has_inf)) {
+            return rt_value::poisoned(t->scalar_bits());
+        }
+        return rt_value::of(from_double(t, r));
+    }
+    case opcode_category::int_compare:
+        if (any_poison()) {
+            return rt_value::poisoned(1);
+        }
+        return rt_value::of(apint(1, compare_int(i.int_pred(), ops[0].bits, ops[1].bits) ? 1 : 0));
+    case opcode_category::float_compare: {
+        const type* operand = i.operand(0)->ty();
+        if (!is_supported_float(operand)) {
+            return fail("the interpreter does not support comparing " + operand->to_string() +
+                        " yet");
+        }
+        if (any_poison()) {
+            return rt_value::poisoned(1);
+        }
+        bool r = compare_float(i.float_pred(), to_double(operand, ops[0].bits),
+                               to_double(operand, ops[1].bits));
+        return rt_value::of(apint(1, r ? 1 : 0));
+    }
+    case opcode_category::cast: {
+        const type* from = i.operand(0)->ty();
+        u32 to_bits = value_bits(t, pointer_bits);
+        if (any_poison()) {
+            return rt_value::poisoned(to_bits);
+        }
+        const apint& v = ops[0].bits;
+        switch (i.op()) {
+        case opcode::trunc:
+            return rt_value::of(v.trunc(to_bits));
+        case opcode::zext:
+            return rt_value::of(v.zext(to_bits));
+        case opcode::sext:
+            return rt_value::of(v.sext(to_bits));
+        case opcode::ptrtoint:
+        case opcode::inttoptr:
+            return rt_value::of(v.zext_or_trunc(to_bits));
+        case opcode::bitcast:
+            return rt_value::of(v);
+        case opcode::fptrunc:
+        case opcode::fpext:
+            if (!is_supported_float(from) || !is_supported_float(t)) {
+                return fail("the interpreter does not support converting " + from->to_string() +
+                            " to " + t->to_string() + " yet");
+            }
+            return rt_value::of(from_double(t, to_double(from, v)));
+        case opcode::fptoui:
+        case opcode::fptosi: {
+            if (!is_supported_float(from)) {
+                return fail("the interpreter does not support converting " + from->to_string() +
+                            " yet");
+            }
+            auto r = float_to_int(to_double(from, v), to_bits, i.op() == opcode::fptosi);
+            return r ? rt_value::of(*r) : rt_value::poisoned(to_bits);
+        }
+        case opcode::uitofp:
+        case opcode::sitofp: {
+            if (!is_supported_float(t)) {
+                return fail("the interpreter does not support converting to " + t->to_string() +
+                            " yet");
+            }
+            bool negative = i.op() == opcode::sitofp && v.is_negative();
+            double magnitude =
+                unsigned_to_float(negative ? v.neg().zext(v.width() + 1) : v, is_f32(t));
+            return rt_value::of(from_double(t, negative ? -magnitude : magnitude));
+        }
+        default:
+            ALPINE_UNREACHABLE("not a cast");
+        }
+    }
+    case opcode_category::select:
+        if (ops[0].poison) {
+            return rt_value::poisoned(value_bits(t, pointer_bits));
+        }
+        return ops[0].bits.is_zero() ? ops[2] : ops[1];
+    case opcode_category::freeze:
+        if (ops[0].poison) {
+            return rt_value::of(apint::zero(ops[0].bits.width()));
+        }
+        return ops[0];
+    case opcode_category::memory:
+        switch (i.op()) {
+        case opcode::alloca: {
+            u64 size = layout.alloc_size(i.aux_type());
+            u64 align = std::max(i.align(), layout.alignment(i.aux_type()));
+            if (memory_used_ + size > options_.max_memory) {
+                return fail("memory limit reached");
+            }
+            u64 address = allocate(size, align, false, true);
+            fr.stack_allocations.push_back(address);
+            return rt_value::of(apint(pointer_bits, address));
+        }
+        case opcode::load:
+            if (ops[0].poison) {
+                return fail("load from a poison address");
+            }
+            return load(t, ops[0].bits.low_u64(), i.align());
+        case opcode::store: {
+            if (ops[1].poison) {
+                return fail("store to a poison address");
+            }
+            auto stored = store(i.aux_type(), ops[0], ops[1].bits.low_u64(), i.align());
+            if (!stored) {
+                return std::unexpected(stored.error());
+            }
+            return rt_value::of(apint::zero(1));
+        }
+        case opcode::ptradd: {
+            if (any_poison()) {
+                return rt_value::poisoned(pointer_bits);
+            }
+            apint sum = ops[0].bits.add(ops[1].bits);
+            if (i.has_flag(flag::inbounds)) {
+                u64 base = ops[0].bits.low_u64();
+                auto it = memory_.upper_bound(base);
+                bool in_bounds = false;
+                if (it != memory_.begin()) {
+                    --it;
+                    const allocation& a = *it->second;
+                    u64 end = a.base + a.bytes.size();
+                    u64 result = sum.low_u64();
+                    bool overflowed = ops[0].bits.add_overflows_signed(ops[1].bits) &&
+                                      ops[0].bits.add_overflows_unsigned(ops[1].bits);
+                    in_bounds = base >= a.base && base <= end && result >= a.base &&
+                                result <= end && !overflowed;
+                }
+                if (!in_bounds) {
+                    return rt_value::poisoned(pointer_bits);
+                }
+            }
+            return rt_value::of(sum);
+        }
+        default:
+            ALPINE_UNREACHABLE("not a memory opcode");
+        }
+    case opcode_category::call: {
+        auto callee = evaluate(fr, i.callee());
+        if (!callee) {
+            return callee;
+        }
+        if (callee->poison) {
+            return fail("call through a poison pointer");
+        }
+        auto target = functions_by_address_.find(callee->bits.low_u64());
+        if (target == functions_by_address_.end()) {
+            return fail("call through a pointer that is not a function");
+        }
+        std::vector<rt_value> args;
+        for (usize a = 0; a < i.call_arg_count(); ++a) {
+            if (i.call_arg(a)->ty()->is_vector()) {
+                return fail("the interpreter does not support vector arguments yet");
+            }
+            auto v = evaluate(fr, i.call_arg(a));
+            if (!v) {
+                return v;
+            }
+            args.push_back(std::move(*v));
+        }
+        const function* f = target->second;
+        if (!f->is_declaration() && f->signature() != i.aux_type()) {
+            return fail("indirect call to '@" + std::string(f->name()) +
+                        "' with a mismatched signature");
+        }
+        return run(*f, args, depth + 1);
+    }
+    case opcode_category::terminator:
+        break;
+    }
+    ALPINE_UNREACHABLE("unhandled instruction");
+}
+
+} // namespace alpine::lil

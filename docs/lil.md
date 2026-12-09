@@ -1,0 +1,103 @@
+# LIL reference
+
+LIL (the low-level intermediate language) is Alpine's target-independent SSA form. Frontends
+usually produce HIL, which lowers to LIL, but LIL can also be built directly with
+`alpine::lil::builder` or written as text. Every optimization runs on LIL.
+
+## Lexical rules
+
+- Comments start with `;` and run to the end of the line.
+- Each declaration, block label and instruction starts on its own line.
+- Local values are written `%name`, globals and functions `@name`. Names use letters, digits,
+  `_`, `.` and `$`. Any other name is quoted: `%"my value"`, with `\XX` hex escapes.
+- Unnamed values print as `%0`, `%1`, … and unnamed blocks as `bb0`, `bb1`, ….
+
+## Types
+
+| Syntax | Meaning |
+| --- | --- |
+| `i1` … `i65535` | Sign-less integers of any width. Signedness belongs to operations. |
+| `f16`, `bf16`, `f32`, `f64`, `f128` | IEEE binary floats and bfloat16. |
+| `ptr` | An opaque pointer. |
+| `<N x T>` | A SIMD vector of integers, floats or pointers. |
+| `[N x T]` | An array. |
+| `{T, U}` / `<{T, U}>` | A struct, laid out with padding / packed. |
+| `void` | No value, only as a return type. |
+
+Integers take their width rounded up to whole bytes in memory, aligned to the next power of two
+of that byte count (at most 16): `i5` is 1 byte, `i24` is 4 bytes, `i80` is 16 bytes.
+
+## Module structure
+
+```
+module "name"
+target "x86_64-linux-gnu"
+
+global @counter : i32 = 0                    ; internal, mutable
+export const @msg : [3 x i8] = c"hi\00"      ; exported, read-only
+global @table : [4 x i64] = zeroinit, align 16
+global @self : ptr = @counter                ; a global's address
+extern global @errno : i32                   ; defined elsewhere
+
+extern func @puts(ptr) -> i32                ; declaration
+export func @main() -> i32 { ... }           ; exported definition
+func @helper(i32 %x) { ... }                 ; internal, returns void
+```
+
+## Functions and blocks
+
+A function body is a list of blocks. The first block is the entry block; it takes no
+parameters and nothing may branch to it. Every other block may declare parameters, which take
+the place of phi nodes:
+
+```
+loop(i64 %i, i64 %acc):
+```
+
+Branches pass one argument per parameter, as a parallel copy: `jmp loop(%acc, %i)` swaps the
+two values. Every value must be defined before it is used along every path (it dominates its
+uses), and every block ends with exactly one terminator.
+
+## Constants
+
+Integer literals are decimal or `0x` hex and may be negative; they take the type the operand
+position requires. `true` and `false` are `i1`. Floats are written in decimal (`1.5`, `-0.0`,
+`1e-9`, `inf`, `nan`) or as raw bits in hex (`0x3c00` for an `f16` 1.0). `null` is the null
+pointer and `poison` is a poison value of any type.
+
+## Instructions
+
+Flags and predicates are written as dotted suffixes on the opcode, for example `add.nsw.nuw`,
+`icmp.slt` or `load.volatile`.
+
+| Instruction | Form | Notes |
+| --- | --- | --- |
+| `add sub mul` | `%r = add T %a, %b` | Wrap on overflow. `nsw`/`nuw`: overflow is poison. |
+| `udiv sdiv urem srem` | `%r = sdiv T %a, %b` | Division by zero, and `sdiv` of the minimum by -1, trap. `exact`: a remainder is poison. |
+| `shl lshr ashr` | `%r = shl T %a, %b` | Shifting by the width or more is poison. |
+| `and or xor` | `%r = and T %a, %b` | |
+| `fadd fsub fmul fdiv frem` | `%r = fadd T %a, %b` | Fast-math flags: `reassoc nnan ninf nsz arcp contract`. |
+| `fneg` | `%r = fneg T %a` | |
+| `icmp.P` | `%r = icmp.slt T %a, %b` | `eq ne ult ule ugt uge slt sle sgt sge`; works on pointers too. Result `i1`. |
+| `fcmp.P` | `%r = fcmp.olt T %a, %b` | `oeq one olt ole ogt oge ord ueq une ult ule ugt uge uno`. |
+| casts | `%r = zext T %a to U` | `trunc zext sext fptrunc fpext fptoui fptosi uitofp sitofp ptrtoint inttoptr bitcast`. Out-of-range float-to-int is poison. |
+| `select` | `%r = select i1 %c, T %a, %b` | |
+| `freeze` | `%r = freeze T %a` | Turns poison into an arbitrary fixed value. |
+| `alloca` | `%p = alloca T, align N` | Stack memory, freed when the function returns. |
+| `load` | `%v = load T, %p, align N` | `volatile` flag. |
+| `store` | `store T %v, %p, align N` | `volatile` flag. |
+| `ptradd` | `%q = ptradd %p, i64 %offset` | Byte offset. `inbounds`: leaving the allocation is poison. |
+| `call` | `%r = call T @f(A %a, B %b)` | Direct or through a pointer. `tail` guarantees a tail call. |
+| `ret` | `ret %v` / `ret` | |
+| `jmp` | `jmp block(%args)` | |
+| `br` | `br %cond, then(%a), else` | |
+| `switch` | `switch T %v, default [1: one, 2: two(%x)]` | |
+| `unreachable` | `unreachable` | Reaching it is undefined behavior. |
+| `trap` | `trap` | Stops the program. |
+
+## Undefined behavior
+
+LIL has no `undef`. Operations whose flags are violated produce **poison**, which spreads through
+arithmetic. Branching on poison, using it as an address or dividing by it is undefined behavior.
+Without flags, every operation is fully defined, so code that does not opt in never has hidden
+undefined behavior. The interpreter (`alpine lil run`) reports each of these as an error.

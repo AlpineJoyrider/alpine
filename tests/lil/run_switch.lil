@@ -1,0 +1,33 @@
+; RUN: run @main
+
+extern func @print_i64(i64)
+
+func @classify(i8 %x) -> i64 {
+entry:
+    switch i8 %x, other [0: zero, 1: one, -1: minus_one]
+zero:
+    ret 100
+one:
+    ret 101
+minus_one:
+    ret 99
+other:
+    %w = sext i8 %x to i64
+    ret %w
+}
+
+func @main() {
+entry:
+    %a = call i64 @classify(i8 0)
+    call void @print_i64(i64 %a)
+    %b = call i64 @classify(i8 255)
+    call void @print_i64(i64 %b)
+    %c = call i64 @classify(i8 -5)
+    call void @print_i64(i64 %c)
+    ret
+}
+
+; CHECK: print: 100
+; CHECK-NEXT: print: 99
+; CHECK-NEXT: print: -5
+; CHECK-NEXT: result: void

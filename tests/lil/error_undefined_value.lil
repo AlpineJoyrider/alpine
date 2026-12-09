@@ -1,0 +1,11 @@
+; RUN: verify-fail
+
+func @f() -> i32 {
+entry:
+    %x = add i32 %missing, 1
+    ret %x
+}
+
+; CHECK: error_undefined_value.lil:5:18: error: '%missing' is used but never defined
+; CHECK-NEXT: %x = add i32 %missing, 1
+; CHECK-NEXT: ^

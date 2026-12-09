@@ -1,0 +1,8 @@
+; RUN: run @main
+
+func @main() -> i32 {
+entry:
+    trap
+}
+
+; CHECK: error: trap in '@main'

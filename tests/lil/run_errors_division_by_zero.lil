@@ -1,0 +1,9 @@
+; RUN: run @f 0
+
+func @f(i32 %x) -> i32 {
+entry:
+    %q = udiv i32 100, %x
+    ret %q
+}
+
+; CHECK: error: division by zero

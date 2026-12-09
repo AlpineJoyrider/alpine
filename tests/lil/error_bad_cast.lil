@@ -1,0 +1,9 @@
+; RUN: verify-fail
+
+func @f(i32 %x) -> i64 {
+entry:
+    %y = trunc i32 %x to i64
+    ret %y
+}
+
+; CHECK: error: in function '@f': 'trunc': cannot cast i32 to i64

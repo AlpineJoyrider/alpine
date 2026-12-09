@@ -1,0 +1,8 @@
+; RUN: verify-fail
+
+func @f() -> i32 {
+entry:
+    %x = add i32 1, 2
+}
+
+; CHECK: error: in function '@f': 'add': block 'entry' does not end with a terminator
