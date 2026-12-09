@@ -87,6 +87,9 @@ alpine build examples/hello.hil -o hello              # compile and link an exec
 alpine build program.lil helper.o -o program --strip  # link in other ELF objects, strip symbols
 alpine build program.lil --emit=obj -o program.o      # write an ELF object file
 alpine build program.lil --emit=asm -o program.s      # print the generated assembly
+alpine build program.hil libfoo.a -o program          # link against static libraries
+alpine build library.hil --emit=lib -o liblibrary.a   # write a static library
+alpine archive libfoo.a a.o b.o                       # bundle objects into a static library
 ```
 
 Executables are static x86-64 Linux programs. The entry point calls the exported LIL function

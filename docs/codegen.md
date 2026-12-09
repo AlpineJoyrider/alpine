@@ -130,9 +130,21 @@ relocatable files, so objects from GCC and Clang can be linked too.
   plus bss) and a `PT_GNU_STACK` header for a non-executable stack.
 - References through the GOT get a small GOT in the data segment.
 - `strip` drops the symbol table and section headers.
+- Static archives: members are taken only when they define a symbol that is still undefined
+  (and not weak). Members can pull in more members from any archive until nothing changes, so
+  archive order does not matter, as with GNU ld's `--start-group`. `link::select_archive_members`
+  exposes this step on its own.
 
-Dynamic linking, shared libraries, archives, other formats (Mach-O, COFF) and LTO come in later
+Dynamic linking, shared libraries, other formats (Mach-O, COFF) and LTO come in later
 milestones.
+
+## Static archives
+
+`obj::read_archive` reads System V / GNU archives (GNU ar, llvm-ar, Alpine), including the
+`//` long-name table and 32- and 64-bit symbol indexes, and BSD archives as macOS writes them.
+When an archive has no index, it builds one from the ELF members. `obj::write_archive` writes a
+GNU archive with a symbol index, fixed timestamps, owners and modes, so output is
+deterministic. `alpine build --emit=lib` and `alpine archive` produce them.
 
 ## The runtime
 

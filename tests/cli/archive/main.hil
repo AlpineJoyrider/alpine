@@ -1,0 +1,8 @@
+// Links against libsquare.a (square.o, unused.o) and libtwice.a (twice.o), built by the
+// system ar. square.o needs twice.o; unused.o would fail to link, so it must stay out.
+extern i32 square(i32 x);
+extern i32 quad(i32 x);
+
+export i32 main() {
+    return square(3) + quad(5); // 9 + 20
+}

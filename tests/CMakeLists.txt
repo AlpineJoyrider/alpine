@@ -65,5 +65,16 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                      -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/structs_main.c
                      -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_structs
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
+    find_program(ALPINE_TEST_AR NAMES ar llvm-ar)
+    if(ALPINE_TEST_AR)
+      add_test(NAME cli/static_library
+               COMMAND ${CMAKE_COMMAND}
+                       -DALPINE=$<TARGET_FILE:alpine_cli>
+                       -DCC=${ALPINE_TEST_CC}
+                       -DAR=${ALPINE_TEST_AR}
+                       -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli/archive
+                       -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/static_library
+                       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/static_library.cmake)
+    endif()
   endif()
 endif()

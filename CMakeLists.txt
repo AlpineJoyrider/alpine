@@ -51,6 +51,7 @@ add_library(alpine
   src/x86/isel.cpp
   src/x86/lowering.cpp
   src/x86/x86.cpp
+  src/obj/archive.cpp
   src/obj/elf.cpp
   src/link/linker.cpp
   src/codegen/codegen.cpp

@@ -8,8 +8,11 @@
 //   alpine hil check <file>                parse and type-check a HIL file
 //   alpine hil lower <file>                print the LIL a HIL file lowers to
 //   alpine hil run <file> [func] [ints]    interpret a HIL function (default main)
-//   alpine build <file.hil|file.lil> [objects...] -o <out> [--emit=exe|obj|asm] [--strip]
+//   alpine build <file.hil|file.lil> [objects.o|libraries.a...] -o <out>
+//                [--emit=exe|obj|asm|lib] [--strip]
 //                                          compile, and link a static x86-64 Linux executable
+//                                          or bundle a static library
+//   alpine archive <out.a> <objects.o...>  bundle objects into a static library
 
 #include "alpine/codegen/codegen.hpp"
 #include "alpine/context.hpp"
@@ -21,6 +24,7 @@
 #include "alpine/lil/parser.hpp"
 #include "alpine/lil/printer.hpp"
 #include "alpine/lil/verifier.hpp"
+#include "alpine/obj/archive.hpp"
 #include "alpine/obj/elf.hpp"
 #include "alpine/x86/codegen.hpp"
 #include "alpine/x86/x86.hpp"
@@ -47,8 +51,9 @@ int usage() {
                          "  alpine hil check <file>\n"
                          "  alpine hil lower <file>\n"
                          "  alpine hil run <file> [function] [integer arguments...]\n"
-                         "  alpine build <file.hil|file.lil> [objects.o...] -o <output> "
-                         "[--emit=exe|obj|asm] [--strip]\n");
+                         "  alpine build <file.hil|file.lil> [objects.o|libraries.a...] "
+                         "-o <output> [--emit=exe|obj|asm|lib] [--strip]\n"
+                         "  alpine archive <output.a> <objects.o...>\n");
     return 2;
 }
 
@@ -148,11 +153,41 @@ int run_function(lil::module& m, const std::vector<std::string>& args, usize nex
     return 0;
 }
 
+/// A file's bytes, or nothing after reporting that it cannot be read.
+std::optional<std::vector<u8>> read_bytes(const std::string& path) {
+    std::optional<std::string> text = read_file(path);
+    if (!text) {
+        std::fprintf(stderr, "alpine: cannot read '%s'\n", path.c_str());
+        return std::nullopt;
+    }
+    return std::vector<u8>(text->begin(), text->end());
+}
+
+int archive_command(const std::vector<std::string>& args) {
+    if (args.empty()) {
+        return usage();
+    }
+    std::vector<obj::archive_member> members;
+    for (usize i = 1; i < args.size(); ++i) {
+        auto bytes = read_bytes(args[i]);
+        if (!bytes) {
+            return 1;
+        }
+        members.push_back({std::filesystem::path(args[i]).filename().string(), std::move(*bytes)});
+    }
+    if (!write_file(args[0], obj::write_archive(members), false)) {
+        std::fprintf(stderr, "alpine: cannot write '%s'\n", args[0].c_str());
+        return 1;
+    }
+    return 0;
+}
+
 int build_command(const std::vector<std::string>& args) {
     std::string input;
     std::string output;
     std::string emit = "exe";
     std::vector<std::string> objects;
+    std::vector<std::string> libraries;
     link::options link_options;
     for (usize i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
@@ -164,13 +199,16 @@ int build_command(const std::vector<std::string>& args) {
             link_options.strip = true;
         } else if (a.ends_with(".o")) {
             objects.push_back(a);
+        } else if (a.ends_with(".a")) {
+            libraries.push_back(a);
         } else if (input.empty()) {
             input = a;
         } else {
             return usage();
         }
     }
-    if (input.empty() || output.empty() || (emit != "exe" && emit != "obj" && emit != "asm")) {
+    if (input.empty() || output.empty() ||
+        (emit != "exe" && emit != "obj" && emit != "asm" && emit != "lib")) {
         return usage();
     }
     std::optional<std::string> text = read_file(input);
@@ -213,22 +251,47 @@ int build_command(const std::vector<std::string>& args) {
     if (emit == "obj") {
         return write_file(output, obj::write_elf_relocatable(*object), false) ? 0 : 1;
     }
+    if (emit == "lib") {
+        // The compiled object first, then the extra objects as they are.
+        std::vector<obj::archive_member> members;
+        members.push_back({std::filesystem::path(input).stem().string() + ".o",
+                           obj::write_elf_relocatable(*object)});
+        for (const std::string& path : objects) {
+            auto bytes = read_bytes(path);
+            if (!bytes) {
+                return 1;
+            }
+            members.push_back({std::filesystem::path(path).filename().string(), std::move(*bytes)});
+        }
+        return write_file(output, obj::write_archive(members), false) ? 0 : 1;
+    }
     std::vector<obj::object_file> inputs{std::move(*object)};
     for (const std::string& path : objects) {
-        std::optional<std::string> bytes = read_file(path);
+        auto bytes = read_bytes(path);
         if (!bytes) {
-            std::fprintf(stderr, "alpine: cannot read '%s'\n", path.c_str());
             return 1;
         }
-        auto parsed = obj::read_elf_relocatable(
-            std::span(reinterpret_cast<const u8*>(bytes->data()), bytes->size()), path);
+        auto parsed = obj::read_elf_relocatable(*bytes, path);
         if (!parsed) {
             std::fprintf(stderr, "alpine: %s\n", parsed.error().c_str());
             return 1;
         }
         inputs.push_back(std::move(*parsed));
     }
-    auto executable = codegen::link_executable(inputs, link_options);
+    std::vector<obj::archive> archives;
+    for (const std::string& path : libraries) {
+        auto bytes = read_bytes(path);
+        if (!bytes) {
+            return 1;
+        }
+        auto parsed = obj::read_archive(*bytes, path);
+        if (!parsed) {
+            std::fprintf(stderr, "alpine: %s\n", parsed.error().c_str());
+            return 1;
+        }
+        archives.push_back(std::move(*parsed));
+    }
+    auto executable = codegen::link_executable(inputs, link_options, "main", archives);
     if (!executable) {
         std::fprintf(stderr, "alpine: link error: %s\n", executable.error().c_str());
         return 1;
@@ -328,6 +391,9 @@ int main(int argc, char** argv) {
     }
     if (args[0] == "build") {
         return build_command({args.begin() + 1, args.end()});
+    }
+    if (args[0] == "archive") {
+        return archive_command({args.begin() + 1, args.end()});
     }
     if (args[0] == "lil") {
         return lil_command({args.begin() + 1, args.end()});

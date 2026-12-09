@@ -1,6 +1,7 @@
 #include "../framework/test.hpp"
 
 #include "alpine/link/linker.hpp"
+#include "alpine/obj/archive.hpp"
 #include "alpine/obj/elf.hpp"
 #include "alpine/obj/object.hpp"
 
@@ -216,4 +217,102 @@ ALPINE_TEST(link, common_symbols_are_zero) {
 #ifdef ALPINE_CAN_RUN_ELF
     CHECK_EQ(run(*defined, "alpine_link_test_common_defined"), 5);
 #endif
+}
+
+namespace {
+
+obj::archive_member member(const obj::object_file& o) {
+    return {o.name, obj::write_elf_relocatable(o)};
+}
+
+/// An object whose `value` is defined by reference to another symbol, so taking it from an
+/// archive pulls in whatever defines `other`.
+obj::object_file forwarding_object() {
+    obj::object_file o;
+    o.name = "a_member_with_a_long_name.o";
+    obj::section data{".data", obj::section_kind::data, 8, {}, 0, {}};
+    data.bytes.assign(8, 0);
+    u32 index = o.add_section(std::move(data));
+    o.add_symbol({"value", obj::symbol_binding::global, obj::symbol_type::object,
+                  static_cast<i32>(index), 0, 8, false});
+    u32 other = o.add_symbol(
+        {"other", obj::symbol_binding::global, obj::symbol_type::none, -1, 0, 0, false});
+    o.sections[index].relocs.push_back({0, other, obj::reloc_kind::abs64, 0});
+    return o;
+}
+
+obj::object_file defines(std::string name, std::string symbol) {
+    obj::object_file o;
+    o.name = std::move(name);
+    obj::section data{".data", obj::section_kind::data, 4, {}, 0, {}};
+    data.bytes = {1, 0, 0, 0};
+    u32 index = o.add_section(std::move(data));
+    o.add_symbol({std::move(symbol), obj::symbol_binding::global, obj::symbol_type::object,
+                  static_cast<i32>(index), 0, 4, false});
+    return o;
+}
+
+} // namespace
+
+ALPINE_TEST(archive, round_trip) {
+    std::vector<obj::archive_member> members{
+        member(value_object("short.o", 3, obj::symbol_binding::global)),
+        member(forwarding_object()),
+        {"notes.txt", {'h', 'i', '!'}}, // not an object: kept, but adds no symbols
+    };
+    std::vector<u8> bytes = obj::write_archive(members);
+    CHECK(obj::is_archive(bytes));
+    CHECK_EQ(obj::write_archive(members), bytes); // deterministic
+    auto a = obj::read_archive(bytes, "lib.a");
+    REQUIRE(a.has_value());
+    REQUIRE(a->members.size() == usize{3});
+    CHECK_EQ(a->members[0].name, std::string("short.o"));
+    CHECK_EQ(a->members[1].name, std::string("a_member_with_a_long_name.o"));
+    CHECK_EQ(a->members[2].name, std::string("notes.txt"));
+    CHECK_EQ(a->members[2].bytes, (std::vector<u8>{'h', 'i', '!'}));
+    CHECK_EQ(a->members[1].bytes, members[1].bytes);
+    REQUIRE(a->symbols.size() == usize{2});
+    CHECK_EQ(a->symbols[0].first, std::string("value"));
+    CHECK_EQ(a->symbols[0].second, u32{0});
+    CHECK_EQ(a->symbols[1].second, u32{1});
+
+    CHECK(!obj::read_archive(std::vector<u8>{'!', '<', 'a'}, "short.a").has_value());
+    bytes.resize(bytes.size() - 10);
+    CHECK(!obj::read_archive(bytes, "truncated.a").has_value());
+}
+
+ALPINE_TEST(archive, member_selection) {
+    std::vector<obj::archive> archives(2);
+    archives[0].name = "first.a";
+    archives[0].members = {member(defines("unused.o", "unused")), member(forwarding_object())};
+    archives[0].symbols = {{"unused", 0}, {"value", 1}};
+    archives[1].name = "second.a";
+    archives[1].members = {member(defines("other.o", "other"))};
+    archives[1].symbols = {{"other", 0}};
+
+    // _start needs value, whose member needs other from the second archive; unused stays out.
+    std::vector<obj::object_file> objects{exit_with_value_object()};
+    auto selected = link::select_archive_members(objects, archives);
+    REQUIRE(selected.has_value());
+    REQUIRE(selected->size() == usize{2});
+    CHECK_EQ((*selected)[0].name, std::string("first.a(a_member_with_a_long_name.o)"));
+    CHECK_EQ((*selected)[1].name, std::string("second.a(other.o)"));
+    CHECK(link::link_executable(objects, {}, archives).has_value());
+
+    // A symbol an object already defines does not pull a member.
+    objects.push_back(value_object("value.o", 6, obj::symbol_binding::global));
+    selected = link::select_archive_members(objects, archives);
+    REQUIRE(selected.has_value());
+    CHECK(selected->empty());
+    auto image = link::link_executable(objects, {}, archives);
+    REQUIRE(image.has_value());
+#ifdef ALPINE_CAN_RUN_ELF
+    CHECK_EQ(run(*image, "alpine_link_test_archive"), 6);
+#endif
+
+    // Without the second archive, other stays undefined.
+    std::vector<obj::object_file> start{exit_with_value_object()};
+    auto missing = link::link_executable(start, {}, std::span(archives).first(1));
+    REQUIRE(!missing.has_value());
+    CHECK(missing.error().find("undefined symbol 'other'") != std::string::npos);
 }
