@@ -163,6 +163,7 @@ public:
 
     [[nodiscard]] const type* value_type() const { return value_type_; }
     [[nodiscard]] bool is_const() const { return is_const_; }
+    void set_const(bool c) { is_const_ = c; }
     /// A global without an initializer is a declaration of a global defined elsewhere.
     [[nodiscard]] bool is_declaration() const { return init_.which == initializer::kind::none; }
     [[nodiscard]] const lil::initializer& init() const { return init_; }
@@ -186,6 +187,8 @@ public:
     [[nodiscard]] u32 index() const { return index_; }
 
 private:
+    friend class function;
+
     function* parent_;
     u32 index_;
 };
@@ -344,6 +347,10 @@ public:
     [[nodiscard]] basic_block* entry() const { return blocks_.front(); }
     /// Creates a block at the end of the function.
     basic_block* create_block(std::string_view name = {});
+    /// Changes the signature to one whose parameters are those of the arguments at the indices
+    /// in keep, in order; the other arguments must be unused and are dropped. Calls are not
+    /// updated.
+    void change_signature(const type* signature, std::span<const usize> keep);
 
     [[nodiscard]] source_location location() const { return location_; }
     void set_location(source_location l) { location_ = l; }
@@ -401,6 +408,8 @@ public:
     /// Deletes a function that nothing uses any more, body included.
     void erase_function(function* f);
     [[nodiscard]] const std::vector<global_variable*>& globals() const { return globals_; }
+    /// Deletes a global variable that nothing uses any more.
+    void erase_global(global_variable* g);
 
     /// Creates a detached instruction with room for the given operands and targets.
     instruction* create_instruction(opcode op, const type* result_type, usize operand_count,

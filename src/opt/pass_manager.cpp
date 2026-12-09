@@ -72,11 +72,15 @@ const std::map<std::string_view, factory>& registry() {
     static const std::map<std::string_view, factory> passes{
         {"cse", function_pass_factory<create_cse>()},
         {"dce", function_pass_factory<create_dce>()},
+        {"deadargelim", [](pass_manager& pm) { pm.add(create_deadargelim()); }},
         {"dse", function_pass_factory<create_dse>()},
+        {"globalopt", [](pass_manager& pm) { pm.add(create_globalopt()); }},
         {"gvn", function_pass_factory<create_gvn>()},
         {"inline", [](pass_manager& pm) { pm.add(create_inliner()); }},
+        {"inline-cost", [](pass_manager& pm) { pm.add(create_inliner(inline_o2)); }},
         {"instcombine", function_pass_factory<create_instcombine>()},
         {"indvars", function_pass_factory<create_indvars>()},
+        {"ipsccp", [](pass_manager& pm) { pm.add(create_ipsccp()); }},
         {"jump-threading", function_pass_factory<create_jump_threading>()},
         {"licm", function_pass_factory<create_licm>()},
         {"loop-rotate", function_pass_factory<create_loop_rotate>()},
@@ -88,11 +92,13 @@ const std::map<std::string_view, factory>& registry() {
         {"sccp", function_pass_factory<create_sccp>()},
         {"simplify-cfg", function_pass_factory<create_simplify_cfg>()},
         {"sroa", function_pass_factory<create_sroa>()},
+        {"tailcallelim", function_pass_factory<create_tailcallelim>()},
     };
     return passes;
 }
 
-/// The function simplification pipeline that runs before and after inlining.
+/// The function simplification pipeline that runs before and after inlining. From O2,
+/// tail recursion becomes a loop after instcombine, before GVN.
 void add_simplification(pass_manager& pm, level l) {
     pm.add(create_simplify_cfg());
     if (l != level::o1) {
@@ -105,6 +111,7 @@ void add_simplification(pass_manager& pm, level l) {
     if (l == level::o1) {
         pm.add(create_cse());
     } else {
+        pm.add(create_tailcallelim());
         pm.add(create_gvn());
         pm.add(create_dse());
     }
@@ -160,8 +167,18 @@ void add_level(pass_manager& pm, level l) {
     // Callees are simplified before they are measured for inlining, and the inlined code is
     // simplified in its new context.
     add_simplification(pm, l);
+    if (l != level::o1) {
+        // Constants across calls, constant and dead globals, and unused parameters, before
+        // the inliner measures the callees.
+        pm.add(create_ipsccp());
+        pm.add(create_globalopt());
+        pm.add(create_deadargelim());
+    }
     bool small = l == level::os || l == level::oz;
-    pm.add(create_inliner(small ? inline_threshold_small : inline_threshold));
+    pm.add(create_inliner(l == level::o1   ? inline_o1
+                          : small          ? inline_small
+                          : l == level::o3 ? inline_o3
+                                           : inline_o2));
     add_simplification(pm, l);
     if (l != level::o1) {
         add_loop_passes(pm, l);

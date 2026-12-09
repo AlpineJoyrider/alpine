@@ -1,0 +1,84 @@
+; RUN: opt globalopt
+; Internal globals whose address does not escape: never stored to means constant, never
+; loaded from means dead.
+
+; Never stored: becomes const, and its loads at constant offsets fold.
+global @table : [4 x i32] = c"\01\00\00\00\02\00\00\00\03\00\00\00\04\00\00\00"
+; Stored but never loaded: the stores and the global go.
+global @log : i64 = 0
+; Loaded and stored: stays.
+global @counter : i64 = 0
+; Its address is passed to a call: stays, and so do its loads.
+global @shared : i64 = 9
+; Unused: deleted.
+global @unused : i8 = 0
+; Exported: anything may store to it.
+export global @visible : i64 = 3
+; Declared const: loads fold even though the address escapes.
+const @limits : {i32, i64} = zeroinit
+; A scalar initializer.
+global @answer : i64 = 42
+
+; CHECK: const @table : [4 x i32] = c"\01\00\00\00\02\00\00\00\03\00\00\00\04\00\00\00"
+; CHECK-NEXT: global @counter : i64 = 0
+; CHECK-NEXT: global @shared : i64 = 9
+; CHECK-NEXT: export global @visible : i64 = 3
+; CHECK-NEXT: const @limits : {i32, i64} = zeroinit
+; CHECK-NOT: @unused
+; CHECK-NOT: @log
+; CHECK-NOT: @answer
+; CHECK: extern func @sink(ptr)
+
+extern func @sink(ptr)
+
+export func @f(i64 %i) -> i64 {
+entry:
+    %a = ptradd @table, i64 8
+    %third = load i32, %a
+    %b = shl i64 %i, 2
+    %c = ptradd @table, i64 %b
+    %any = load i32, %c
+    store i64 %i, @log
+    %l = ptradd @log, i64 0
+    store i64 1, %l
+    %n = load i64, @counter
+    %n1 = add i64 %n, 1
+    store i64 %n1, @counter
+    call void @sink(ptr @shared)
+    %s = load i64, @shared
+    %v = load i64, @visible
+    %lim = ptradd @limits, i64 8
+    call void @sink(ptr @limits)
+    %big = load i64, %lim
+    %ans = load i64, @answer
+    %t = zext i32 %third to i64
+    %u = zext i32 %any to i64
+    %r1 = add i64 %t, %u
+    %r2 = add i64 %r1, %s
+    %r3 = add i64 %r2, %v
+    %r4 = add i64 %r3, %big
+    %r5 = add i64 %r4, %ans
+    ret %r5
+}
+
+; CHECK: export func @f(i64 %i) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %b = shl i64 %i, 2
+; CHECK-NEXT:     %c = ptradd @table, i64 %b
+; CHECK-NEXT:     %any = load i32, %c
+; CHECK-NEXT:     %n = load i64, @counter
+; CHECK-NEXT:     %n1 = add i64 %n, 1
+; CHECK-NEXT:     store i64 %n1, @counter
+; CHECK-NEXT:     call void @sink(ptr @shared)
+; CHECK-NEXT:     %s = load i64, @shared
+; CHECK-NEXT:     %v = load i64, @visible
+; CHECK-NEXT:     call void @sink(ptr @limits)
+; CHECK-NEXT:     %t = zext i32 3 to i64
+; CHECK-NEXT:     %u = zext i32 %any to i64
+; CHECK-NEXT:     %r1 = add i64 %t, %u
+; CHECK-NEXT:     %r2 = add i64 %r1, %s
+; CHECK-NEXT:     %r3 = add i64 %r2, %v
+; CHECK-NEXT:     %r4 = add i64 %r3, 0
+; CHECK-NEXT:     %r5 = add i64 %r4, 42
+; CHECK-NEXT:     ret %r5
+; CHECK-NEXT: }

@@ -1,0 +1,100 @@
+; RUN: opt deadargelim
+; Unused parameters, and results that no call uses, are removed from functions whose calls
+; are all visible.
+
+extern func @print_i64(i64)
+
+; %unused is never read, and no call uses the result.
+func @report(i64 %value, i64 %unused) -> i64 {
+entry:
+    call void @print_i64(i64 %value)
+    ret %value
+}
+
+; CHECK: func @report(i64 %value) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     call void @print_i64(i64 %value)
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; Its address is taken: unchanged.
+func @taken(i64 %unused) -> i64 {
+entry:
+    ret 1
+}
+
+; CHECK: func @taken(i64 %unused) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 1
+; CHECK-NEXT: }
+
+; Exported: unchanged.
+export func @api(i64 %unused) -> i64 {
+entry:
+    ret 2
+}
+
+; CHECK: export func @api(i64 %unused) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 2
+; CHECK-NEXT: }
+
+; Every parameter is unused, but one call uses the result: only the parameters go.
+func @constant({i64, i64} %pair, ptr %p) -> i64 {
+entry:
+    ret 3
+}
+
+; CHECK: func @constant() -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 3
+; CHECK-NEXT: }
+
+; A parameter that is only passed on to a recursive call still counts as used.
+func @recurse(i64 %n, i64 %carried) -> i64 {
+entry:
+    %stop = icmp.eq i64 %n, 0
+    br %stop, done, more
+done:
+    ret 0
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @recurse(i64 %m, i64 %carried)
+    ret %r
+}
+
+; CHECK: func @recurse(i64 %n, i64 %carried) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %stop = icmp.eq i64 %n, 0
+; CHECK-NEXT:     br %stop, done, more
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret 0
+; CHECK-NEXT: more:
+; CHECK-NEXT:     %m = sub i64 %n, 1
+; CHECK-NEXT:     %r = call i64 @recurse(i64 %m, i64 %carried)
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+export func @main(ptr %p) -> i64 {
+entry:
+    %ignored = call i64 @report(i64 7, i64 8)
+    %again = call i64 @report(i64 9, i64 10)
+    %f = ptradd @taken, i64 0
+    %pair = load {i64, i64}, %p
+    %c = call i64 @constant({i64, i64} %pair, ptr %p)
+    %r = call i64 @recurse(i64 3, i64 4)
+    %s = add i64 %c, %r
+    ret %s
+}
+
+; CHECK: export func @main(ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     call void @report(i64 7)
+; CHECK-NEXT:     call void @report(i64 9)
+; CHECK-NEXT:     %f = ptradd @taken, i64 0
+; CHECK-NEXT:     %pair = load {i64, i64}, %p
+; CHECK-NEXT:     %c = call i64 @constant()
+; CHECK-NEXT:     %r = call i64 @recurse(i64 3, i64 4)
+; CHECK-NEXT:     %s = add i64 %c, %r
+; CHECK-NEXT:     ret %s
+; CHECK-NEXT: }

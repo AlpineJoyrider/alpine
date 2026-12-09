@@ -1,0 +1,200 @@
+; RUN: opt ipsccp
+; Interprocedural constant propagation: a parameter is constant when every call that runs
+; passes the same constant, and a call's result is constant when its callee always returns
+; the same constant.
+
+extern func @print_i64(i64)
+
+; Every call passes 4 for %k: %k becomes 4, and the result folds to %x + 12.
+func @scale(i64 %x, i64 %k) -> i64 {
+entry:
+    %t = mul i64 %k, 3
+    %r = add i64 %x, %t
+    ret %r
+}
+
+; CHECK: func @scale(i64 %x, i64 %k) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %r = add i64 %x, 12
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; The flag is always false at the calls that run, so only one branch runs and the result is
+; always 7.
+func @choose(i1 %flag) -> i64 {
+entry:
+    br %flag, yes, no
+yes:
+    ret 1
+no:
+    ret 7
+}
+
+; CHECK: func @choose(i1 %flag) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br false, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     ret 1
+; CHECK-NEXT: no:
+; CHECK-NEXT:     ret 7
+; CHECK-NEXT: }
+
+; Called with 1 and with 2: nothing is known.
+func @varies(i64 %v) -> i64 {
+entry:
+    %r = add i64 %v, 1
+    ret %r
+}
+
+; CHECK: func @varies(i64 %v) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %r = add i64 %v, 1
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; Exported: its callers are unknown, so its parameter stays, but its own calls count.
+export func @api(i64 %x) -> i64 {
+entry:
+    %a = call i64 @scale(i64 %x, i64 4)
+    %b = call i64 @scale(i64 1, i64 4)
+    %c = call i64 @choose(i1 false)
+    %d = call i64 @varies(i64 1)
+    %e = call i64 @varies(i64 2)
+    %s1 = add i64 %a, %b
+    %s2 = add i64 %s1, %c
+    %s3 = add i64 %s2, %d
+    %s4 = add i64 %s3, %e
+    ret %s4
+}
+
+; CHECK: export func @api(i64 %x) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %a = call i64 @scale(i64 %x, i64 4)
+; CHECK-NEXT:     %b = call i64 @scale(i64 1, i64 4)
+; CHECK-NEXT:     %c = call i64 @choose(i1 false)
+; CHECK-NEXT:     %d = call i64 @varies(i64 1)
+; CHECK-NEXT:     %e = call i64 @varies(i64 2)
+; CHECK-NEXT:     %s1 = add i64 %a, %b
+; CHECK-NEXT:     %s2 = add i64 %s1, 7
+; CHECK-NEXT:     %s3 = add i64 %s2, %d
+; CHECK-NEXT:     %s4 = add i64 %s3, %e
+; CHECK-NEXT:     ret %s4
+; CHECK-NEXT: }
+
+; Only reached through a call that never runs: the dead call's arguments do not count, so %n
+; is 5 from the other call.
+func @counted(i64 %n) -> i64 {
+entry:
+    ret %n
+}
+
+; CHECK: func @counted(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 5
+; CHECK-NEXT: }
+
+export func @guarded(i64 %x) -> i64 {
+entry:
+    %never = icmp.ne i64 0, 0
+    br %never, dead, live
+dead:
+    %a = call i64 @counted(i64 %x)
+    ret %a
+live:
+    %b = call i64 @counted(i64 5)
+    ret %b
+}
+
+; CHECK: export func @guarded(i64 %x) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br false, dead, live
+; CHECK-NEXT: dead:
+; CHECK-NEXT:     %a = call i64 @counted(i64 %x)
+; CHECK-NEXT:     ret %a
+; CHECK-NEXT: live:
+; CHECK-NEXT:     %b = call i64 @counted(i64 5)
+; CHECK-NEXT:     ret 5
+; CHECK-NEXT: }
+
+; Mutual recursion still converges: @ping always passes 3 to @pong and @pong 3 to @ping.
+func @ping(i64 %n, i64 %depth) -> i64 {
+entry:
+    %stop = icmp.eq i64 %depth, 0
+    br %stop, done, more
+done:
+    ret %n
+more:
+    %d = sub i64 %depth, 1
+    %r = call i64 @pong(i64 %n, i64 %d)
+    ret %r
+}
+
+; CHECK: func @ping(i64 %n, i64 %depth) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %stop = icmp.eq i64 %depth, 0
+; CHECK-NEXT:     br %stop, done, more
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret 3
+; CHECK-NEXT: more:
+; CHECK-NEXT:     %d = sub i64 %depth, 1
+; CHECK-NEXT:     %r = call i64 @pong(i64 3, i64 %d)
+; CHECK-NEXT:     ret 3
+; CHECK-NEXT: }
+
+func @pong(i64 %n, i64 %depth) -> i64 {
+entry:
+    %r = call i64 @ping(i64 %n, i64 %depth)
+    ret %r
+}
+
+; CHECK: func @pong(i64 %n, i64 %depth) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %r = call i64 @ping(i64 3, i64 %depth)
+; CHECK-NEXT:     ret 3
+; CHECK-NEXT: }
+
+export func @game(i64 %depth) -> i64 {
+entry:
+    %r = call i64 @ping(i64 3, i64 %depth)
+    ret %r
+}
+
+; CHECK: export func @game(i64 %depth) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %r = call i64 @ping(i64 3, i64 %depth)
+; CHECK-NEXT:     ret 3
+; CHECK-NEXT: }
+
+; Its own address is passed to it, so a call through that pointer (passing 9) is not visible:
+; %x is not constant.
+func @trampoline(ptr %self, i64 %x, i1 %again) -> i64 {
+entry:
+    br %again, call_self, done
+call_self:
+    %r = call i64 %self(ptr %self, i64 9, i1 false)
+    ret %r
+done:
+    ret %x
+}
+
+; CHECK: func @trampoline(ptr %self, i64 %x, i1 %again) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %again, call_self, done
+; CHECK-NEXT: call_self:
+; CHECK-NEXT:     %r = call i64 %self(ptr %self, i64 9, i1 false)
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret %x
+; CHECK-NEXT: }
+
+export func @bounce() -> i64 {
+entry:
+    %r = call i64 @trampoline(ptr @trampoline, i64 3, i1 true)
+    ret %r
+}
+
+; CHECK: export func @bounce() -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %r = call i64 @trampoline(ptr @trampoline, i64 3, i1 true)
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
