@@ -11,8 +11,8 @@ machine code for the chosen target, and links executables and libraries itself.
 > and lowering to LIL. Milestone 4 completes x86-64 Linux: floats, 128-bit integers, structs
 > by value under the C ABI, static archives, shared libraries and dynamic executables.
 > Milestone 5 (in progress) adds the optimizer: a pass manager with textual pipelines and `-O1`,
-> dead-code elimination and CFG simplification so far. See [the design](docs/design.md) for the
-> full plan, [the HIL reference](docs/hil.md), [code generation](docs/codegen.md) and
+> mem2reg, dead-code elimination and CFG simplification so far. See [the design](docs/design.md)
+> for the full plan, [the HIL reference](docs/hil.md), [code generation](docs/codegen.md) and
 > [optimization](docs/optimization.md).
 
 ## The layers

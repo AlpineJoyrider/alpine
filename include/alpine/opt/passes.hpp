@@ -18,6 +18,8 @@ struct dominators {
 
 /// "dce": deletes instructions whose results are unused and that have no other effect.
 [[nodiscard]] std::unique_ptr<function_pass> create_dce();
+/// "mem2reg": promotes entry-block allocas that are only loaded and stored to SSA values.
+[[nodiscard]] std::unique_ptr<function_pass> create_mem2reg();
 
 /// "simplify-cfg": folds branches on constants, deletes unreachable blocks, merges a block
 /// into its only predecessor, and bypasses blocks that only jump elsewhere.

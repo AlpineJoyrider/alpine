@@ -27,12 +27,14 @@ file(GLOB lil_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lil/*.lil")
 foreach(lil_file IN LISTS lil_files)
   get_filename_component(test_name "${lil_file}" NAME_WE)
   add_test(NAME lil/${test_name} COMMAND lil_test "${lil_file}")
+  set_tests_properties(lil/${test_name} PROPERTIES TIMEOUT 300)
 endforeach()
 
 file(GLOB hil_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hil/*.hil")
 foreach(hil_file IN LISTS hil_files)
   get_filename_component(test_name "${hil_file}" NAME_WE)
   add_test(NAME hil/${test_name} COMMAND lil_test "${hil_file}")
+  set_tests_properties(hil/${test_name} PROPERTIES TIMEOUT 300)
 endforeach()
 
 # End-to-end: the CLI builds real executables, which run on Linux x86-64 hosts.

@@ -33,11 +33,11 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | Level | Passes |
 | --- | --- |
 | `O0` | none |
-| `O1` | `simplify-cfg`, `dce`, `simplify-cfg` |
+| `O1` | `simplify-cfg`, `mem2reg`, `dce`, `simplify-cfg` |
 | `O2`, `O3`, `Os`, `Oz` | the O1 pipeline, until their own passes land |
 
-The O1 pipeline grows over milestone 5: mem2reg, SCCP, light instcombine, local CSE and a small
-inliner come next.
+The O1 pipeline grows over milestone 5: SCCP, light instcombine, local CSE and a small inliner
+come next.
 
 ## The pass manager
 
@@ -64,6 +64,29 @@ operands, so whole dead chains go in one pass. These always stay: stores, calls,
 terminators, and divisions or remainders that might trap (a divisor that is not a nonzero
 constant, or a signed division by -1, which can overflow). `opt::has_side_effects` is the
 shared definition.
+
+### `mem2reg`: promote stack slots to SSA values
+
+Frontends such as HIL lowering give every local variable an `alloca` and access it with loads
+and stores. `mem2reg` turns those slots into SSA values, which is what makes the rest of the
+pipeline effective.
+
+A slot is promoted when it is an `alloca` in the entry block of a first-class type (integer,
+float, pointer or vector), and every use is a non-volatile `load` of exactly that type or a
+non-volatile `store` of a value of that type *to* it. A slot whose address escapes (passed to a
+call, stored, offset with `ptradd`), is read as another type, or holds an aggregate stays in
+memory.
+
+The algorithm is the classic SSA construction with block parameters in place of phi nodes:
+
+1. Dominance frontiers come from the cached `dominators` analysis.
+2. For each slot, block parameters go at the iterated dominance frontier of the blocks that
+   store to it, but only where the slot's value is live on entry (pruned SSA), so a variable
+   that is dead after a join gets no parameter. New parameters follow the block's own.
+3. A walk of the dominator tree replaces each load with the slot's current value and appends
+   the current value to every edge into a block with new parameters. A load before any store
+   reads `poison`. Unreachable blocks are rewritten the same way, with every slot `poison`.
+4. The loads, stores and slots are deleted. The CFG is unchanged, so CFG analyses stay valid.
 
 ### `simplify-cfg`: CFG simplification
 
