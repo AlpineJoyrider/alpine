@@ -16,10 +16,19 @@ struct dominators {
 
 // Transformations. Each is also registered under its name for textual pipelines.
 
-/// "dce": deletes instructions whose results are unused and that have no other effect.
+/// "cse": reuses the result of an identical pure instruction that dominates.
+[[nodiscard]] std::unique_ptr<function_pass> create_cse();
+/// "dce": deletes instructions whose results are unused and that have no other effect, and
+/// block parameters whose values are never used.
 [[nodiscard]] std::unique_ptr<function_pass> create_dce();
 /// "mem2reg": promotes entry-block allocas that are only loaded and stored to SSA values.
 [[nodiscard]] std::unique_ptr<function_pass> create_mem2reg();
+
+/// "instcombine": folds constants, applies algebraic identities, and canonicalizes
+/// instructions (constants on the right, sub of a constant as add, powers of two as shifts).
+[[nodiscard]] std::unique_ptr<function_pass> create_instcombine();
+/// "sccp": sparse conditional constant propagation.
+[[nodiscard]] std::unique_ptr<function_pass> create_sccp();
 
 /// "simplify-cfg": folds branches on constants, deletes unreachable blocks, merges a block
 /// into its only predecessor, and bypasses blocks that only jump elsewhere.

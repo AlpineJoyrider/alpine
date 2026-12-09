@@ -64,9 +64,8 @@ using factory = std::function<std::unique_ptr<function_pass>()>;
 
 const std::map<std::string_view, factory>& registry() {
     static const std::map<std::string_view, factory> passes{
-        {"dce", create_dce},
-        {"mem2reg", create_mem2reg},
-        {"simplify-cfg", create_simplify_cfg},
+        {"cse", create_cse},         {"dce", create_dce},   {"instcombine", create_instcombine},
+        {"mem2reg", create_mem2reg}, {"sccp", create_sccp}, {"simplify-cfg", create_simplify_cfg},
     };
     return passes;
 }
@@ -90,6 +89,10 @@ void add_level(pass_manager& pm, level l) {
     }
     pm.add(create_simplify_cfg());
     pm.add(create_mem2reg());
+    pm.add(create_sccp());
+    pm.add(create_simplify_cfg());
+    pm.add(create_instcombine());
+    pm.add(create_cse());
     pm.add(create_dce());
     pm.add(create_simplify_cfg());
 }

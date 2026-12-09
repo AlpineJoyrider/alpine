@@ -199,6 +199,8 @@ public:
     [[nodiscard]] u32 index() const { return index_; }
 
 private:
+    friend class basic_block;
+
     basic_block* parent_;
     u32 index_;
 };
@@ -295,6 +297,9 @@ public:
     [[nodiscard]] std::span<block_param* const> params() const { return params_; }
     [[nodiscard]] block_param* param(usize i) const { return params_[i]; }
     block_param* add_param(const type* t, std::string_view name = {});
+    /// Removes parameter i, which must have no uses, and renumbers the rest. Every edge into
+    /// this block must then drop the matching argument.
+    void erase_param(usize i);
 
     [[nodiscard]] intrusive_list<instruction>& instructions() { return instructions_; }
     [[nodiscard]] const intrusive_list<instruction>& instructions() const { return instructions_; }

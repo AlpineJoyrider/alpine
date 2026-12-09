@@ -66,6 +66,14 @@ block_param* basic_block::add_param(const type* t, std::string_view name) {
     return p;
 }
 
+void basic_block::erase_param(usize i) {
+    ALPINE_ASSERT(i < params_.size() && !params_[i]->has_uses());
+    params_.erase(params_.begin() + static_cast<std::ptrdiff_t>(i));
+    for (usize n = i; n < params_.size(); ++n) {
+        params_[n]->index_ = static_cast<u32>(n);
+    }
+}
+
 instruction* basic_block::terminator() const {
     instruction* last = instructions_.back();
     return last != nullptr && last->is_terminator() ? last : nullptr;

@@ -1,0 +1,30 @@
+; RUN: opt dce
+; DCE also removes block parameters nothing reads, including loop parameters that are only
+; passed around the loop, and the arguments on every edge into them.
+
+func @loop(i64 %n) -> i64 {
+entry:
+    jmp head(0, 100, 5)
+head(i64 %i, i64 %unused, i64 %kept):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, exit(%unused)
+body:
+    %u2 = add i64 %unused, 1
+    %i2 = add i64 %i, 1
+    jmp head(%i2, %u2, %kept)
+exit(i64 %dead):
+    ret %kept
+}
+
+; CHECK: func @loop(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0, 5)
+; CHECK-NEXT: head(i64 %i, i64 %kept):
+; CHECK-NEXT:     %more = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %more, body, exit
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %i2 = add i64 %i, 1
+; CHECK-NEXT:     jmp head(%i2, %kept)
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret %kept
+; CHECK-NEXT: }
