@@ -153,7 +153,7 @@ std::string print(const mir::module& m, const mir::function& f) {
             text = sse_mnemonic(i).value_or(text);
             out += "    " + text;
             for (usize n = 0; n < i.ops.size(); ++n) {
-                out += n == 0 ? std::string(std::max<usize>(1, 8 - text.size()), ' ') : ", ";
+                out += n == 0 ? std::string(text.size() < 8 ? 8 - text.size() : 1, ' ') : ", ";
                 const mir::operand& operand = i.ops[n];
                 switch (operand.kind) {
                 case mir::operand_kind::reg_ref:

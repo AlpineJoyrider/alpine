@@ -1039,6 +1039,12 @@ private:
         }
         case lil::opcode::ptradd: {
             auto p = value_reg(i.operand(0));
+            if (auto k = immediate_of(i.operand(1)); k && p) {
+                reg r = copy(*p);
+                emit(make(op::add, {use_def(r), operand::immediate(*k, 8)}));
+                values_[&i] = r;
+                return {};
+            }
             auto offset = value_reg(i.operand(1));
             if (!p || !offset) {
                 return fail(!p ? p.error() : offset.error());

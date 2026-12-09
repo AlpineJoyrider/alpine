@@ -1,0 +1,87 @@
+; RUN: opt loop-strength-reduce,dce
+; Strength reduction turns values that grow by a constant each trip into induction variables.
+
+; The address p + i * 8 becomes a pointer that moves by 8 each trip, and i * 12 a variable
+; that grows by 12.
+func @reduce(ptr %p, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %o = shl i64 %i, 3
+    %a = ptradd %p, i64 %o
+    %v = load i64, %a
+    %k = mul i64 %i, 12
+    %t = add i64 %v, %k
+    %sum1 = add i64 %sum, %t
+    %i1 = add i64 %i, 1
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1, %sum1), done(%sum1)
+done(i64 %r):
+    ret %r
+}
+
+; CHECK: func @reduce(ptr %p, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0, 0, %p, 0)
+; CHECK-NEXT: head(i64 %i, i64 %sum, ptr %a, i64 %k):
+; CHECK-NEXT:     %v = load i64, %a
+; CHECK-NEXT:     %t = add i64 %v, %k
+; CHECK-NEXT:     %sum1 = add i64 %sum, %t
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %0 = ptradd %a, i64 8
+; CHECK-NEXT:     %1 = add i64 %k, 12
+; CHECK-NEXT:     %more = icmp.slt i64 %i1, %n
+; CHECK-NEXT:     br %more, head(%i1, %sum1, %0, %1), done(%sum1)
+; CHECK-NEXT: done(i64 %r):
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; An unrolled loop: the counter's step is a chain of adds, and the four addresses, whose
+; offsets differ by 8, share one pointer.
+func @unrolled(ptr %p, i64 %n) {
+entry:
+    jmp head(0)
+head(i64 %i):
+    %o = shl i64 %i, 3
+    %a = ptradd %p, i64 %o
+    store i64 %i, %a
+    %i1 = add i64 %i, 1
+    %o1 = shl i64 %i1, 3
+    %a1 = ptradd %p, i64 %o1
+    store i64 %i1, %a1
+    %i2 = add i64 %i1, 1
+    %o2 = mul i64 %i2, 8
+    %a2 = ptradd %p, i64 %o2
+    store i64 %i2, %a2
+    %i3 = sub i64 %i2, -1
+    %o3 = shl i64 %i3, 3
+    %a3 = ptradd %p, i64 %o3
+    store i64 %i3, %a3
+    %i4 = add i64 1, %i3
+    %more = icmp.slt i64 %i4, %n
+    br %more, head(%i4), done
+done:
+    ret
+}
+
+; CHECK: func @unrolled(ptr %p, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0, %p)
+; CHECK-NEXT: head(i64 %i, ptr %a):
+; CHECK-NEXT:     store i64 %i, %a
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %0 = ptradd %a, i64 8
+; CHECK-NEXT:     store i64 %i1, %0
+; CHECK-NEXT:     %i2 = add i64 %i1, 1
+; CHECK-NEXT:     %1 = ptradd %a, i64 16
+; CHECK-NEXT:     store i64 %i2, %1
+; CHECK-NEXT:     %i3 = sub i64 %i2, -1
+; CHECK-NEXT:     %2 = ptradd %a, i64 24
+; CHECK-NEXT:     store i64 %i3, %2
+; CHECK-NEXT:     %i4 = add i64 1, %i3
+; CHECK-NEXT:     %3 = ptradd %a, i64 32
+; CHECK-NEXT:     %more = icmp.slt i64 %i4, %n
+; CHECK-NEXT:     br %more, head(%i4, %3), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }

@@ -1,0 +1,64 @@
+; RUN: opt loop-unroll,sccp,instcombine,simplify-cfg
+; Loops with a small constant trip count are unrolled fully.
+
+; Four trips: the loop is replaced by four copies of its body.
+func @full(ptr %p) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %o = shl i64 %i, 3
+    %a = ptradd %p, i64 %o
+    %v = load i64, %a
+    %sum1 = add i64 %sum, %v
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, 4
+    br %more, head(%i1, %sum1), done(%sum1)
+done(i64 %r):
+    ret %r
+}
+
+; CHECK: func @full(ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     %a = ptradd %p, i64 8
+; CHECK-NEXT:     %v.1 = load i64, %a
+; CHECK-NEXT:     %sum1 = add i64 %v, %v.1
+; CHECK-NEXT:     %a.1 = ptradd %p, i64 16
+; CHECK-NEXT:     %v.2 = load i64, %a.1
+; CHECK-NEXT:     %sum1.1 = add i64 %sum1, %v.2
+; CHECK-NEXT:     %a.2 = ptradd %p, i64 24
+; CHECK-NEXT:     %v.3 = load i64, %a.2
+; CHECK-NEXT:     %sum1.2 = add i64 %sum1.1, %v.3
+; CHECK-NEXT:     ret %sum1.2
+; CHECK-NEXT: }
+
+; Too many trips for the budget: kept as it is.
+func @long(ptr %p) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %o = shl i64 %i, 3
+    %a = ptradd %p, i64 %o
+    %v = load i64, %a
+    %sum1 = add i64 %sum, %v
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, 1000
+    br %more, head(%i1, %sum1), done(%sum1)
+done(i64 %r):
+    ret %r
+}
+
+; CHECK: func @long(ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0, 0)
+; CHECK-NEXT: head(i64 %i, i64 %sum):
+; CHECK-NEXT:     %o = shl i64 %i, 3
+; CHECK-NEXT:     %a = ptradd %p, i64 %o
+; CHECK-NEXT:     %v = load i64, %a
+; CHECK-NEXT:     %sum1 = add i64 %sum, %v
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, 1000
+; CHECK-NEXT:     br %more, head(%i1, %sum1), done(%sum1)
+; CHECK-NEXT: done(i64 %r):
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }

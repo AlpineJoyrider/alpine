@@ -11,9 +11,9 @@
 //
 // On x86-64 Linux, "run" tests are also compiled to a native executable and run, and the
 // native output must equal the interpreter's output exactly (differential testing). Every
-// "run" test is then repeated after the -O1 and -O2 pipelines, interpreted and native, and
-// must print the same output, unless the unoptimized run hit undefined behavior or another
-// error.
+// "run" test is then repeated after the -O1, -O2, -O3 and -Os pipelines, interpreted and
+// native, and must print the same output, unless the unoptimized run hit undefined behavior
+// or another error.
 
 #include "../framework/filecheck.hpp"
 
@@ -390,14 +390,15 @@ run_result run_once(const std::string& path, const std::string& text,
     return {true, output, !result.has_value()};
 }
 
-/// Runs the program unoptimized, then after -O1 and -O2; every run must print the same.
+/// Runs the program unoptimized, then after -O1, -O2, -O3 and -Os; every run must print the
+/// same.
 run_result run_interpreter(const std::string& path, const std::string& text,
                            const std::vector<std::string>& words) {
     run_result plain = run_once(path, text, words, "O0");
     if (!plain.ok || plain.program_error) {
         return plain; // after an error (perhaps undefined behavior) any output is allowed
     }
-    for (std::string_view level : {"O1", "O2"}) {
+    for (std::string_view level : {"O1", "O2", "O3", "Os"}) {
         std::string flag = "-" + std::string(level);
         run_result optimized = run_once(path, text, words, level);
         if (!optimized.ok) {

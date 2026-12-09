@@ -76,10 +76,13 @@ const std::map<std::string_view, factory>& registry() {
         {"gvn", function_pass_factory<create_gvn>()},
         {"inline", [](pass_manager& pm) { pm.add(create_inliner()); }},
         {"instcombine", function_pass_factory<create_instcombine>()},
+        {"indvars", function_pass_factory<create_indvars>()},
         {"jump-threading", function_pass_factory<create_jump_threading>()},
         {"licm", function_pass_factory<create_licm>()},
         {"loop-rotate", function_pass_factory<create_loop_rotate>()},
         {"loop-simplify", function_pass_factory<create_loop_simplify>()},
+        {"loop-strength-reduce", function_pass_factory<create_lsr>()},
+        {"loop-unroll", [](pass_manager& pm) { pm.add(create_loop_unroll()); }},
         {"loop-unswitch", function_pass_factory<create_loop_unswitch>()},
         {"mem2reg", function_pass_factory<create_mem2reg>()},
         {"sccp", function_pass_factory<create_sccp>()},
@@ -110,12 +113,20 @@ void add_simplification(pass_manager& pm, level l) {
 }
 
 /// The loop pipeline of O2 and above, after inlining: rotate loops so their first block always
-/// runs, move invariant code out, unswitch (not when optimizing for size), then clean up.
+/// runs, move invariant code out, unswitch (not when optimizing for size), simplify induction
+/// variables and delete dead loops, unroll (not for size; partially too at O3), clean up, and
+/// finally strength-reduce what is left in the loops.
 void add_loop_passes(pass_manager& pm, level l) {
+    bool size = l == level::os || l == level::oz;
     pm.add(create_loop_rotate());
     pm.add(create_licm());
-    if (l == level::o2 || l == level::o3) {
+    if (!size) {
         pm.add(create_loop_unswitch());
+    }
+    pm.add(create_indvars());
+    if (!size) {
+        bool o3 = l == level::o3;
+        pm.add(create_loop_unroll(o3 ? unroll_budget_large : unroll_budget, o3));
     }
     pm.add(create_sccp());
     pm.add(create_simplify_cfg());
@@ -124,6 +135,7 @@ void add_loop_passes(pass_manager& pm, level l) {
     pm.add(create_simplify_cfg());
     pm.add(create_gvn());
     pm.add(create_dse());
+    pm.add(create_lsr());
     pm.add(create_dce());
     pm.add(create_simplify_cfg());
 }

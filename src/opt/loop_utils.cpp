@@ -185,6 +185,36 @@ bool form_lcssa(const loop& l, const lil::dominator_tree& dom) {
     return true;
 }
 
+loop_copy clone_loop(const loop& l, std::string_view suffix) {
+    lil::function& f = *l.header()->parent();
+    lil::module& m = *f.parent();
+    loop_copy copy;
+    for (lil::basic_block* b : l.blocks()) {
+        lil::basic_block* c = f.create_block(std::string(b->name()) + std::string(suffix));
+        copy.blocks[b] = c;
+        for (lil::block_param* p : b->params()) {
+            copy.values[p] = c->add_param(p->ty(), p->name());
+        }
+    }
+    auto map_value = [&](lil::value* v) {
+        auto it = copy.values.find(v);
+        return it == copy.values.end() ? v : it->second;
+    };
+    auto map_block = [&](lil::basic_block* b) {
+        auto it = copy.blocks.find(b);
+        return it == copy.blocks.end() ? b : it->second;
+    };
+    lil::builder bld(m);
+    // Reverse post-order: definitions are copied before their uses.
+    for (lil::basic_block* b : l.blocks()) {
+        bld.set_insert_point(copy.blocks[b]);
+        for (lil::instruction& i : b->instructions()) {
+            copy.values[&i] = bld.clone(i, map_value, map_block);
+        }
+    }
+    return copy;
+}
+
 void delete_block(lil::basic_block* b) {
     for (lil::instruction& i : b->instructions()) {
         for (usize n = 0; n < i.operand_count(); ++n) {
