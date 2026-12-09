@@ -2,6 +2,7 @@
 #include "alpine/x86/x86.hpp"
 
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 
 namespace alpine::x86 {
@@ -48,6 +49,11 @@ bool is_sse_float(const lil::type* t) {
            (t->float_kind() == float_format::f32 || t->float_kind() == float_format::f64);
 }
 
+/// Integers of 65 to 128 bits live in two 64-bit registers: the low and the high half.
+bool is_wide(const lil::type* t) {
+    return t->is_integer() && t->integer_width() > 64 && t->integer_width() <= 128;
+}
+
 /// The size of an SSE value in bytes.
 u8 float_size(const lil::type* t) {
     return t->float_kind() == float_format::f32 ? 4 : 8;
@@ -81,7 +87,7 @@ private:
     reg fresh() { return fn_->new_vreg(8); }
 
     std::expected<void, std::string> check_type(const lil::type* t) {
-        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 64) || is_sse_float(t)) {
+        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_sse_float(t)) {
             return {};
         }
         return fail("the O0 x86-64 backend does not support " + t->to_string() + " values yet");
@@ -173,6 +179,7 @@ private:
         fn_ = out_.functions.back().get();
         fn_->set_global(f.linkage() == lil::linkage::external);
         values_.clear();
+        high_.clear();
         blocks_.clear();
 
         for (const lil::basic_block& b : f.blocks()) {
@@ -183,6 +190,9 @@ private:
                     return r;
                 }
                 values_[p] = fresh();
+                if (is_wide(p->ty())) {
+                    high_[p] = fresh();
+                }
             }
         }
 
@@ -198,7 +208,20 @@ private:
                 return r;
             }
             reg v = fresh();
-            if (is_sse_float(a->ty()) && next_float < std::size(float_argument_registers)) {
+            if (is_wide(a->ty())) {
+                reg hi = fresh();
+                if (next_int + 2 <= std::size(argument_registers)) {
+                    emit(make(op::mov, {def(v), use(argument_registers[next_int++])}));
+                    emit(make(op::mov, {def(hi), use(argument_registers[next_int++])}));
+                } else {
+                    next_stack += next_stack % 2; // 16-byte aligned on the stack
+                    emit(make(op::mov,
+                              {def(v), mem(rbp, static_cast<i32>(16 + 8 * next_stack++), 8)}));
+                    emit(make(op::mov,
+                              {def(hi), mem(rbp, static_cast<i32>(16 + 8 * next_stack++), 8)}));
+                }
+                high_[a] = hi;
+            } else if (is_sse_float(a->ty()) && next_float < std::size(float_argument_registers)) {
                 u8 size = float_size(a->ty());
                 emit(make(op::movq,
                           {def(v, size),
@@ -229,6 +252,9 @@ private:
             if (auto r = check_type(i.ty()); !r) {
                 return r;
             }
+        }
+        if (involves_wide(i)) {
+            return select_wide(i);
         }
         switch (lil::category(i.op())) {
         case lil::opcode_category::int_binary:
@@ -675,11 +701,7 @@ private:
         if (auto r = check_type(t); !r) {
             return std::unexpected(r.error());
         }
-        u64 size = module_.layout().store_size(t);
-        if (size != 1 && size != 2 && size != 4 && size != 8) {
-            return fail("the O0 x86-64 backend cannot load or store " + t->to_string() + " yet");
-        }
-        return static_cast<u8>(size);
+        return static_cast<u8>(module_.layout().store_size(t));
     }
 
     std::expected<void, std::string> select_memory(const lil::instruction& i) {
@@ -702,29 +724,23 @@ private:
             if (!size || !p) {
                 return fail(!size ? size.error() : p.error());
             }
-            reg r = fresh();
-            mir::memory m;
-            m.base = *p;
-            if (*size == 8) {
-                emit(make(op::mov, {def(r), operand::mem_ref(m, 8)}));
-            } else if (*size == 4) {
-                emit(make(op::mov, {def(r, 4), operand::mem_ref(m, 4)}));
-            } else {
-                emit(make(op::movzx, {def(r), operand::mem_ref(m, *size)}));
-            }
-            values_[&i] = r;
+            values_[&i] = load_bytes(*p, 0, *size);
             return {};
         }
         case lil::opcode::store: {
-            auto size = access_size(i.operand(0)->ty());
+            const lil::type* t = i.operand(0)->ty();
+            auto size = access_size(t);
             auto v = value_reg(i.operand(0));
             auto p = value_reg(i.operand(1));
             if (!size || !v || !p) {
                 return fail(!size ? size.error() : !v ? v.error() : p.error());
             }
-            mir::memory m;
-            m.base = *p;
-            emit(make(op::mov, {operand::mem_ref(m, *size), use(*v, *size)}));
+            // Memory gets the value zero-extended to whole bytes.
+            reg x = *v;
+            if (value_width(t) < 8u * *size) {
+                x = extend(*v, value_width(t), false);
+            }
+            store_bytes(*p, 0, *size, x);
             return {};
         }
         case lil::opcode::ptradd: {
@@ -745,15 +761,27 @@ private:
 
     std::expected<void, std::string> select_call(const lil::instruction& i) {
         std::vector<reg> args;
+        std::vector<reg> highs; // the high halves of wide arguments, or no_reg
         for (usize a = 0; a < i.call_arg_count(); ++a) {
-            if (auto r = check_type(i.call_arg(a)->ty()); !r) {
+            const lil::type* t = i.call_arg(a)->ty();
+            if (auto r = check_type(t); !r) {
                 return r;
+            }
+            if (is_wide(t)) {
+                auto w = wide(i.call_arg(a));
+                if (!w) {
+                    return std::unexpected(w.error());
+                }
+                args.push_back((*w)[0]);
+                highs.push_back((*w)[1]);
+                continue;
             }
             auto v = value_reg(i.call_arg(a));
             if (!v) {
                 return std::unexpected(v.error());
             }
             args.push_back(*v);
+            highs.push_back(mir::no_reg);
         }
         std::optional<reg> target;
         const lil::value* callee = i.callee();
@@ -772,7 +800,22 @@ private:
         usize next_stack = 0;
         for (usize a = 0; a < args.size(); ++a) {
             const lil::type* t = i.call_arg(a)->ty();
-            if (is_sse_float(t) && next_float < std::size(float_argument_registers)) {
+            if (highs[a] != mir::no_reg) {
+                // A wide integer takes two registers, or two 16-byte aligned stack slots.
+                if (next_int + 2 <= std::size(argument_registers)) {
+                    for (reg part : {args[a], highs[a]}) {
+                        reg r = argument_registers[next_int++];
+                        emit(make(op::mov, {def(r), use(part)}));
+                        call.implicit_uses.push_back(r);
+                    }
+                } else {
+                    next_stack += next_stack % 2;
+                    for (reg part : {args[a], highs[a]}) {
+                        emit(make(op::mov,
+                                  {mem(rsp, static_cast<i32>(8 * next_stack++), 8), use(part)}));
+                    }
+                }
+            } else if (is_sse_float(t) && next_float < std::size(float_argument_registers)) {
                 reg x = float_argument_registers[next_float++];
                 u8 size = float_size(t);
                 emit(make(op::movq, {operand::def_reg(x, size), use(args[a], size)}));
@@ -798,6 +841,9 @@ private:
         if (!i.ty()->is_void()) {
             if (is_sse_float(i.ty())) {
                 values_[&i] = from_xmm(0, float_size(i.ty()));
+            } else if (is_wide(i.ty())) {
+                values_[&i] = copy(rax);
+                high_[&i] = copy(rdx);
             } else {
                 reg r = fresh();
                 emit(make(op::mov, {def(r), use(rax)}));
@@ -810,16 +856,27 @@ private:
     /// Emits the block argument copies for an edge and a jump to its destination.
     std::expected<void, std::string> edge(const lil::instruction& i, usize target) {
         const lil::basic_block* dest = i.target(target);
-        std::vector<reg> temporaries;
+        std::vector<std::pair<reg, reg>> temporaries; // (destination, copy of the value)
+        usize p = 0;
         for (const lil::use& arg : i.target_args(target)) {
+            const lil::block_param* param = dest->param(p++);
+            if (is_wide(param->ty())) {
+                auto w = wide(arg.get());
+                if (!w) {
+                    return std::unexpected(w.error());
+                }
+                temporaries.emplace_back(values_.at(param), copy((*w)[0]));
+                temporaries.emplace_back(high_.at(param), copy((*w)[1]));
+                continue;
+            }
             auto v = value_reg(arg.get());
             if (!v) {
                 return std::unexpected(v.error());
             }
-            temporaries.push_back(copy(*v)); // parallel copy: read every argument first
+            temporaries.emplace_back(values_.at(param), copy(*v)); // parallel copy: read all first
         }
-        for (usize p = 0; p < temporaries.size(); ++p) {
-            emit(make(op::mov, {def(values_.at(dest->param(p))), use(temporaries[p])}));
+        for (const auto& [destination, value] : temporaries) {
+            emit(make(op::mov, {def(destination), use(value)}));
         }
         emit(make(op::jmp, {operand::block_ref(blocks_.at(dest))}));
         return {};
@@ -846,7 +903,15 @@ private:
         switch (i.op()) {
         case lil::opcode::ret: {
             mir::instr ret = make(op::ret, {});
-            if (i.operand_count() == 1) {
+            if (i.operand_count() == 1 && is_wide(i.operand(0)->ty())) {
+                auto w = wide(i.operand(0));
+                if (!w) {
+                    return std::unexpected(w.error());
+                }
+                emit(make(op::mov, {def(rax), use((*w)[0])}));
+                emit(make(op::mov, {def(rdx), use((*w)[1])}));
+                ret.implicit_uses = {rax, rdx};
+            } else if (i.operand_count() == 1) {
                 auto v = value_reg(i.operand(0));
                 if (!v) {
                     return std::unexpected(v.error());
@@ -885,6 +950,9 @@ private:
             if (auto r = check_type(t); !r) {
                 return r;
             }
+            if (is_wide(t)) {
+                return select_wide_switch(i);
+            }
             auto v = value_reg(i.operand(0));
             if (!v) {
                 return std::unexpected(v.error());
@@ -920,6 +988,477 @@ private:
         default:
             return fail("unsupported terminator");
         }
+    }
+
+    // ---- Wide integers ---------------------------------------------------------------------
+    //
+    // Integers of 65 to 128 bits live in two virtual registers, the low and the high 64 bits.
+    // As with narrow values, the bits of the high half above the value's width are undefined.
+
+    using pair = std::array<reg, 2>;
+
+    static bool involves_wide(const lil::instruction& i) {
+        lil::opcode_category c = lil::category(i.op());
+        if (c == lil::opcode_category::call || c == lil::opcode_category::terminator) {
+            return false;
+        }
+        if (!i.ty()->is_void() && is_wide(i.ty())) {
+            return true;
+        }
+        for (usize n = 0; n < i.operand_count(); ++n) {
+            if (is_wide(i.operand(n)->ty())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    reg constant(u64 bits) {
+        reg r = fresh();
+        emit(make(op::mov, {def(r), imm(static_cast<i64>(bits))}));
+        return r;
+    }
+
+    /// The two halves of a wide value. Constants are materialized into new registers.
+    std::expected<pair, std::string> wide(const lil::value* v) {
+        switch (v->kind()) {
+        case lil::value_kind::constant_int: {
+            apint x = static_cast<const lil::constant_int*>(v)->get().zext_or_trunc(128);
+            return pair{constant(x.low_u64()), constant(x.lshr(64).low_u64())};
+        }
+        case lil::value_kind::constant_poison:
+            return pair{constant(0), constant(0)};
+        default: {
+            auto lo = values_.find(v);
+            auto hi = high_.find(v);
+            if (lo == values_.end() || hi == high_.end()) {
+                return fail("value used before it was selected");
+            }
+            return pair{lo->second, hi->second};
+        }
+        }
+    }
+
+    /// v with the high half zero- or sign-extended from the value's width.
+    pair extended(pair v, u32 width, bool sign) { return {v[0], extend(v[1], width - 64, sign)}; }
+
+    pair copy(pair v) { return {copy(v[0]), copy(v[1])}; }
+
+    void define(const lil::instruction& i, pair v) {
+        values_[&i] = v[0];
+        high_[&i] = v[1];
+    }
+
+    /// Sets ZF when a and b are equal.
+    void compare_equal(pair a, pair b) {
+        reg lo = copy(a[0]);
+        emit(make(op::xor_, {use_def(lo), use(b[0])}));
+        reg hi = copy(a[1]);
+        emit(make(op::xor_, {use_def(hi), use(b[1])}));
+        emit(make(op::or_, {use_def(lo), use(hi)}));
+    }
+
+    /// (v ^ mask) - mask: negates v when mask is all ones, and leaves it when mask is zero.
+    pair conditional_negate(pair v, reg mask) {
+        pair r = copy(v);
+        emit(make(op::xor_, {use_def(r[0]), use(mask)}));
+        emit(make(op::xor_, {use_def(r[1]), use(mask)}));
+        emit(make(op::sub, {use_def(r[0]), use(mask)}));
+        emit(make(op::sbb, {use_def(r[1]), use(mask)}));
+        return r;
+    }
+
+    std::expected<void, std::string> select_wide(const lil::instruction& i) {
+        switch (lil::category(i.op())) {
+        case lil::opcode_category::int_binary:
+            return select_wide_binary(i);
+        case lil::opcode_category::int_compare:
+            return select_wide_compare(i);
+        case lil::opcode_category::cast:
+            return select_wide_cast(i);
+        case lil::opcode_category::select: {
+            auto c = value_reg(i.operand(0));
+            auto a = wide(i.operand(1));
+            auto b = wide(i.operand(2));
+            if (!c || !a || !b) {
+                return fail(!c ? c.error() : !a ? a.error() : b.error());
+            }
+            pair r = copy(*b);
+            emit(make(op::test, {use(*c, 1), imm(1, 1)}));
+            emit(make_cond(op::cmovcc, cond::ne, {use_def(r[0]), use((*a)[0])}));
+            emit(make_cond(op::cmovcc, cond::ne, {use_def(r[1]), use((*a)[1])}));
+            define(i, r);
+            return {};
+        }
+        case lil::opcode_category::freeze: {
+            auto v = wide(i.operand(0));
+            if (!v) {
+                return std::unexpected(v.error());
+            }
+            define(i, copy(*v));
+            return {};
+        }
+        case lil::opcode_category::memory:
+            return select_wide_memory(i);
+        default:
+            return fail("the O0 x86-64 backend does not support '" +
+                        std::string(lil::opcode_name(i.op())) + "' on " + i.ty()->to_string() +
+                        " values yet");
+        }
+    }
+
+    std::expected<void, std::string> select_wide_binary(const lil::instruction& i) {
+        auto a = wide(i.operand(0));
+        auto b = wide(i.operand(1));
+        if (!a || !b) {
+            return fail(!a ? a.error() : b.error());
+        }
+        u32 width = i.ty()->integer_width();
+        switch (i.op()) {
+        case lil::opcode::add:
+        case lil::opcode::sub:
+        case lil::opcode::and_:
+        case lil::opcode::or_:
+        case lil::opcode::xor_: {
+            op low = i.op() == lil::opcode::add    ? op::add
+                     : i.op() == lil::opcode::sub  ? op::sub
+                     : i.op() == lil::opcode::and_ ? op::and_
+                     : i.op() == lil::opcode::or_  ? op::or_
+                                                   : op::xor_;
+            op high = low == op::add ? op::adc : low == op::sub ? op::sbb : low;
+            pair r = copy(*a);
+            emit(make(low, {use_def(r[0]), use((*b)[0])}));
+            emit(make(high, {use_def(r[1]), use((*b)[1])}));
+            define(i, r);
+            return {};
+        }
+        case lil::opcode::mul: {
+            // lo(a) * lo(b) gives 128 bits; the cross products add to the high half.
+            emit(make(op::mov, {def(rax), use((*a)[0])}));
+            mir::instr m = make(op::mul, {use((*b)[0])});
+            m.implicit_uses = {rax};
+            m.implicit_defs = {rax, rdx};
+            emit(std::move(m));
+            pair r{copy(rax), copy(rdx)};
+            reg cross = copy((*a)[0]);
+            emit(make(op::imul, {use_def(cross), use((*b)[1])}));
+            emit(make(op::add, {use_def(r[1]), use(cross)}));
+            cross = copy((*a)[1]);
+            emit(make(op::imul, {use_def(cross), use((*b)[0])}));
+            emit(make(op::add, {use_def(r[1]), use(cross)}));
+            define(i, r);
+            return {};
+        }
+        case lil::opcode::shl:
+        case lil::opcode::lshr:
+        case lil::opcode::ashr: {
+            // Shift by the amount mod 64 with shld/shrd, then move one half into the other when
+            // the amount is 64 or more. Amounts of the width or more are poison.
+            bool left = i.op() == lil::opcode::shl;
+            bool sign = i.op() == lil::opcode::ashr;
+            pair x = left ? *a : extended(*a, width, sign);
+            pair r = copy(x);
+            reg fill = copy(x[1]);
+            if (sign) {
+                emit(make(op::sar, {use_def(fill), imm(63, 1)}));
+            } else {
+                emit(make(op::mov, {def(fill), imm(0)}));
+            }
+            emit(make(op::mov, {def(rcx), use((*b)[0])}));
+            if (left) {
+                emit(make(op::shld, {use_def(r[1]), use(r[0]), use(rcx, 1)}));
+                emit(make(op::shl, {use_def(r[0]), use(rcx, 1)}));
+            } else {
+                emit(make(op::shrd, {use_def(r[0]), use(r[1]), use(rcx, 1)}));
+                emit(make(sign ? op::sar : op::shr, {use_def(r[1]), use(rcx, 1)}));
+            }
+            emit(make(op::test, {use(rcx, 1), imm(64, 1)}));
+            // The half that moves goes first, before the other one is filled.
+            reg moved = left ? r[1] : r[0];
+            reg filled = left ? r[0] : r[1];
+            emit(make_cond(op::cmovcc, cond::ne, {use_def(moved), use(filled)}));
+            emit(make_cond(op::cmovcc, cond::ne, {use_def(filled), use(fill)}));
+            define(i, r);
+            return {};
+        }
+        case lil::opcode::udiv:
+        case lil::opcode::urem:
+        case lil::opcode::sdiv:
+        case lil::opcode::srem:
+            return select_wide_division(i, *a, *b);
+        default:
+            return fail("unsupported integer operation");
+        }
+    }
+
+    /// Division by shift and subtract, one quotient bit per step, as there is no 128-bit divide.
+    std::expected<void, std::string> select_wide_division(const lil::instruction& i, pair a,
+                                                          pair b) {
+        u32 width = i.ty()->integer_width();
+        bool sign = i.op() == lil::opcode::sdiv || i.op() == lil::opcode::srem;
+        bool remainder = i.op() == lil::opcode::urem || i.op() == lil::opcode::srem;
+        pair x = extended(a, width, sign);
+        pair y = extended(b, width, sign);
+
+        u32 trap = new_block("trap");
+        u32 checked = new_block("divide");
+        reg any = copy(y[0]);
+        emit(make(op::or_, {use_def(any), use(y[1])}));
+        emit(make_cond(op::jcc, cond::e, {operand::block_ref(trap)}));
+        if (sign) {
+            // The minimum divided by -1 overflows, which LIL says traps.
+            u32 minus_one = new_block("minus.one");
+            emit(make(op::jmp, {operand::block_ref(minus_one)}));
+            block_ = minus_one;
+            reg ones = copy(y[0]);
+            emit(make(op::and_, {use_def(ones), use(y[1])}));
+            emit(make(op::cmp, {use(ones), imm(-1)}));
+            emit(make_cond(op::jcc, cond::ne, {operand::block_ref(checked)}));
+            reg minimum_high = constant(~u64{0} << (width - 65));
+            emit(make(op::xor_, {use_def(minimum_high), use(x[1])}));
+            emit(make(op::or_, {use_def(minimum_high), use(x[0])}));
+            emit(make_cond(op::jcc, cond::e, {operand::block_ref(trap)}));
+        }
+        emit(make(op::jmp, {operand::block_ref(checked)}));
+        block_ = trap;
+        emit(make(op::ud2, {}));
+        block_ = checked;
+
+        reg x_sign = mir::no_reg;
+        reg y_sign = mir::no_reg;
+        if (sign) {
+            x_sign = copy(x[1]);
+            emit(make(op::sar, {use_def(x_sign), imm(63, 1)}));
+            y_sign = copy(y[1]);
+            emit(make(op::sar, {use_def(y_sign), imm(63, 1)}));
+            x = conditional_negate(x, x_sign);
+            y = conditional_negate(y, y_sign);
+        }
+
+        pair q = copy(x);
+        pair r{constant(0), constant(0)};
+        reg count = constant(128);
+        u32 loop = new_block("step");
+        u32 done = new_block("divided");
+        emit(make(op::jmp, {operand::block_ref(loop)}));
+        block_ = loop;
+        // (r:q) <<= 1, keeping the bit that leaves r.
+        emit(make(op::add, {use_def(q[0]), use(q[0])}));
+        emit(make(op::adc, {use_def(q[1]), use(q[1])}));
+        emit(make(op::adc, {use_def(r[0]), use(r[0])}));
+        emit(make(op::adc, {use_def(r[1]), use(r[1])}));
+        reg out = fresh();
+        emit(make_cond(op::setcc, cond::b, {def(out, 1)}));
+        // Subtract y when it fits: when there is no borrow, or a bit left r.
+        pair t = copy(r);
+        emit(make(op::sub, {use_def(t[0]), use(y[0])}));
+        emit(make(op::sbb, {use_def(t[1]), use(y[1])}));
+        reg fits = fresh();
+        emit(make_cond(op::setcc, cond::ae, {def(fits, 1)}));
+        emit(make(op::or_, {use_def(fits, 1), use(out, 1)}));
+        emit(make(op::test, {use(fits, 1), imm(1, 1)}));
+        emit(make_cond(op::cmovcc, cond::ne, {use_def(r[0]), use(t[0])}));
+        emit(make_cond(op::cmovcc, cond::ne, {use_def(r[1]), use(t[1])}));
+        reg bit = fresh();
+        emit(make(op::movzx, {def(bit), use(fits, 1)}));
+        emit(make(op::or_, {use_def(q[0]), use(bit)}));
+        emit(make(op::sub, {use_def(count), imm(1)}));
+        emit(make_cond(op::jcc, cond::ne, {operand::block_ref(loop)}));
+        emit(make(op::jmp, {operand::block_ref(done)}));
+        block_ = done;
+
+        pair result = remainder ? r : q;
+        if (sign) {
+            reg result_sign = x_sign;
+            if (!remainder) {
+                result_sign = copy(x_sign);
+                emit(make(op::xor_, {use_def(result_sign), use(y_sign)}));
+            }
+            result = conditional_negate(result, result_sign);
+        } else {
+            result = copy(result);
+        }
+        define(i, result);
+        return {};
+    }
+
+    std::expected<void, std::string> select_wide_compare(const lil::instruction& i) {
+        auto a = wide(i.operand(0));
+        auto b = wide(i.operand(1));
+        if (!a || !b) {
+            return fail(!a ? a.error() : b.error());
+        }
+        using ip = lil::int_predicate;
+        ip p = i.int_pred();
+        bool sign = p == ip::slt || p == ip::sle || p == ip::sgt || p == ip::sge;
+        u32 width = i.operand(0)->ty()->integer_width();
+        pair x = extended(*a, width, sign);
+        pair y = extended(*b, width, sign);
+        reg r = fresh();
+        if (p == ip::eq || p == ip::ne) {
+            compare_equal(x, y);
+            emit(make_cond(op::setcc, p == ip::eq ? cond::e : cond::ne, {def(r, 1)}));
+            values_[&i] = r;
+            return {};
+        }
+        // A 128-bit subtraction sets CF, SF and OF as a 128-bit compare would. Greater and
+        // less-or-equal swap the operands.
+        bool swap = p == ip::ugt || p == ip::ule || p == ip::sgt || p == ip::sle;
+        if (swap) {
+            std::swap(x, y);
+        }
+        reg high = copy(x[1]);
+        emit(make(op::cmp, {use(x[0]), use(y[0])}));
+        emit(make(op::sbb, {use_def(high), use(y[1])}));
+        bool less = p == ip::ult || p == ip::slt || p == ip::ugt || p == ip::sgt;
+        cond c = sign ? (less ? cond::l : cond::ge) : (less ? cond::b : cond::ae);
+        emit(make_cond(op::setcc, c, {def(r, 1)}));
+        values_[&i] = r;
+        return {};
+    }
+
+    std::expected<void, std::string> select_wide_cast(const lil::instruction& i) {
+        const lil::type* from = i.operand(0)->ty();
+        const lil::type* to = i.ty();
+        if (auto r = check_type(from); !r) {
+            return r;
+        }
+        bool sign = i.op() == lil::opcode::sext;
+        switch (i.op()) {
+        case lil::opcode::trunc:
+        case lil::opcode::zext:
+        case lil::opcode::sext:
+        case lil::opcode::bitcast:
+        case lil::opcode::ptrtoint:
+        case lil::opcode::inttoptr:
+            break;
+        default:
+            return fail("the O0 x86-64 backend does not support '" +
+                        std::string(lil::opcode_name(i.op())) + "' from " + from->to_string() +
+                        " to " + to->to_string() + " yet");
+        }
+        if (is_wide(from)) {
+            auto v = wide(i.operand(0));
+            if (!v) {
+                return std::unexpected(v.error());
+            }
+            if (!is_wide(to)) {
+                values_[&i] = copy((*v)[0]); // trunc to 64 bits or fewer, or inttoptr
+                return {};
+            }
+            pair x = i.op() == lil::opcode::zext || sign ? extended(*v, from->integer_width(), sign)
+                                                         : *v;
+            define(i, copy(x));
+            return {};
+        }
+        // Widening a value of 64 bits or fewer.
+        auto v = value_reg(i.operand(0));
+        if (!v) {
+            return std::unexpected(v.error());
+        }
+        reg lo = copy(extend(*v, value_width(from), sign));
+        reg hi = copy(lo);
+        if (sign) {
+            emit(make(op::sar, {use_def(hi), imm(63, 1)}));
+        } else {
+            emit(make(op::mov, {def(hi), imm(0)}));
+        }
+        define(i, {lo, hi});
+        return {};
+    }
+
+    /// Loads size bytes (1 to 8) at base + offset, zero-extended to 64 bits.
+    reg load_bytes(reg base, i32 offset, u64 size) {
+        reg r = fresh();
+        if (size == 8) {
+            emit(make(op::mov, {def(r), mem(base, offset, 8)}));
+            return r;
+        }
+        if (size == 4) {
+            emit(make(op::mov, {def(r, 4), mem(base, offset, 4)}));
+            return r;
+        }
+        if (size == 1 || size == 2) {
+            emit(make(op::movzx, {def(r), mem(base, offset, static_cast<u8>(size))}));
+            return r;
+        }
+        // 3, 5, 6 or 7 bytes: the largest power of two first, then the rest above it.
+        u64 first = size > 4 ? 4 : 2;
+        r = load_bytes(base, offset, first);
+        reg rest = load_bytes(base, offset + static_cast<i32>(first), size - first);
+        emit(make(op::shl, {use_def(rest), imm(static_cast<i64>(8 * first), 1)}));
+        emit(make(op::or_, {use_def(r), use(rest)}));
+        return r;
+    }
+
+    /// Stores the low size bytes (1 to 8) of v at base + offset.
+    void store_bytes(reg base, i32 offset, u64 size, reg v) {
+        if (size == 1 || size == 2 || size == 4 || size == 8) {
+            emit(make(op::mov,
+                      {mem(base, offset, static_cast<u8>(size)), use(v, static_cast<u8>(size))}));
+            return;
+        }
+        u64 first = size > 4 ? 4 : 2;
+        store_bytes(base, offset, first, v);
+        reg rest = copy(v);
+        emit(make(op::shr, {use_def(rest), imm(static_cast<i64>(8 * first), 1)}));
+        store_bytes(base, offset + static_cast<i32>(first), size - first, rest);
+    }
+
+    std::expected<void, std::string> select_wide_memory(const lil::instruction& i) {
+        switch (i.op()) {
+        case lil::opcode::load: {
+            auto p = value_reg(i.operand(0));
+            if (!p) {
+                return std::unexpected(p.error());
+            }
+            u64 size = module_.layout().store_size(i.ty());
+            reg lo = load_bytes(*p, 0, 8);
+            define(i, {lo, load_bytes(*p, 8, size - 8)});
+            return {};
+        }
+        case lil::opcode::store: {
+            auto v = wide(i.operand(0));
+            auto p = value_reg(i.operand(1));
+            if (!v || !p) {
+                return fail(!v ? v.error() : p.error());
+            }
+            const lil::type* t = i.operand(0)->ty();
+            u64 size = module_.layout().store_size(t);
+            // Memory gets the value zero-extended to whole bytes.
+            pair x = extended(*v, t->integer_width(), false);
+            store_bytes(*p, 0, 8, x[0]);
+            store_bytes(*p, 8, size - 8, x[1]);
+            return {};
+        }
+        default:
+            return fail("the O0 x86-64 backend does not support '" +
+                        std::string(lil::opcode_name(i.op())) + "' on " + i.ty()->to_string() +
+                        " values yet");
+        }
+    }
+
+    std::expected<void, std::string> select_wide_switch(const lil::instruction& i) {
+        auto v = wide(i.operand(0));
+        if (!v) {
+            return std::unexpected(v.error());
+        }
+        pair x = extended(*v, i.operand(0)->ty()->integer_width(), false);
+        std::vector<u32> targets;
+        for (usize c = 0; c <= i.case_count(); ++c) {
+            auto b = edge_block(i, c);
+            if (!b) {
+                return std::unexpected(b.error());
+            }
+            targets.push_back(*b);
+        }
+        for (usize c = 0; c < i.case_count(); ++c) {
+            apint k = i.case_value(c)->get().zext_or_trunc(128);
+            compare_equal(x, {constant(k.low_u64()), constant(k.lshr(64).low_u64())});
+            emit(make_cond(op::jcc, cond::e, {operand::block_ref(targets[c + 1])}));
+        }
+        emit(make(op::jmp, {operand::block_ref(targets[0])}));
+        return {};
     }
 
     // ---- Data ------------------------------------------------------------------------------
@@ -970,7 +1509,9 @@ private:
     mir::module& out_;
     mir::function* fn_ = nullptr;
     u32 block_ = 0;
-    std::unordered_map<const lil::value*, reg> values_;
+    std::unordered_map<const lil::value*, reg>
+        values_;                                      ///< The value, or the low half of a wide one.
+    std::unordered_map<const lil::value*, reg> high_; ///< The high half of wide values.
     std::unordered_map<const lil::basic_block*, u32> blocks_;
 };
 
