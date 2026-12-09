@@ -177,8 +177,7 @@ std::string print(const mir::module& m, const mir::function& f) {
                         first = false;
                     };
                     if (mem.symbol >= 0) {
-                        term(m.symbols()[static_cast<usize>(mem.symbol)] +
-                             (mem.got ? "@got" : ""));
+                        term(m.symbols()[static_cast<usize>(mem.symbol)] + (mem.got ? "@got" : ""));
                     }
                     if (mem.frame >= 0) {
                         term("frame" + std::to_string(mem.frame));

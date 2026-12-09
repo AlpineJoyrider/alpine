@@ -1,0 +1,133 @@
+; RUN: run @main
+; Register pressure: 20 values live at once across calls, divisions, shifts and a loop,
+; so the O1 allocator must use callee-saved registers and spill.
+
+extern func @print_i64(i64)
+
+; Recursive, so -O1 keeps real calls to it (inlining stops at one level).
+func @opaque(i64 %x) -> i64 {
+entry:
+    %z = icmp.eq i64 %x, 123456789
+    br %z, again, out
+again:
+    %r = call i64 @opaque(i64 0)
+    ret %r
+out:
+    %y = xor i64 %x, 1
+    ret %y
+}
+
+func @pressure(i64 %seed, i64 %n) -> i64 {
+entry:
+    %v0 = mul i64 %seed, 3
+    %v1 = mul i64 %seed, 10
+    %v2 = mul i64 %seed, 17
+    %v3 = mul i64 %seed, 24
+    %v4 = mul i64 %seed, 31
+    %v5 = mul i64 %seed, 38
+    %v6 = mul i64 %seed, 45
+    %v7 = mul i64 %seed, 52
+    %v8 = mul i64 %seed, 59
+    %v9 = mul i64 %seed, 66
+    %v10 = mul i64 %seed, 73
+    %v11 = mul i64 %seed, 80
+    %v12 = mul i64 %seed, 87
+    %v13 = mul i64 %seed, 94
+    %v14 = mul i64 %seed, 101
+    %v15 = mul i64 %seed, 108
+    %v16 = mul i64 %seed, 115
+    %v17 = mul i64 %seed, 122
+    %v18 = mul i64 %seed, 129
+    %v19 = mul i64 %seed, 136
+    jmp loop(0, %v0, %v1, %v2, %v3)
+loop(i64 %i, i64 %a, i64 %b, i64 %c, i64 %d):
+    %q = udiv i64 %a, 3
+    %r = srem i64 %b, 7
+    %s = shl i64 %c, 2
+    %t = lshr i64 %d, 1
+    %u = call i64 @opaque(i64 %q)
+    %a2 = add i64 %u, %r
+    %b2 = sub i64 %s, %t
+    %c2 = xor i64 %a2, %i
+    %d2 = add i64 %b2, %v19
+    %i2 = add i64 %i, 1
+    %more = icmp.slt i64 %i2, %n
+    br %more, loop(%i2, %a2, %b2, %c2, %d2), done
+done:
+    %w0 = call i64 @opaque(i64 %v0)
+    %w1 = call i64 @opaque(i64 %v1)
+    %w2 = call i64 @opaque(i64 %v2)
+    %w3 = call i64 @opaque(i64 %v3)
+    %w4 = call i64 @opaque(i64 %v4)
+    %w5 = call i64 @opaque(i64 %v5)
+    %w6 = call i64 @opaque(i64 %v6)
+    %w7 = call i64 @opaque(i64 %v7)
+    %w8 = call i64 @opaque(i64 %v8)
+    %w9 = call i64 @opaque(i64 %v9)
+    %w10 = call i64 @opaque(i64 %v10)
+    %w11 = call i64 @opaque(i64 %v11)
+    %w12 = call i64 @opaque(i64 %v12)
+    %w13 = call i64 @opaque(i64 %v13)
+    %w14 = call i64 @opaque(i64 %v14)
+    %w15 = call i64 @opaque(i64 %v15)
+    %w16 = call i64 @opaque(i64 %v16)
+    %w17 = call i64 @opaque(i64 %v17)
+    %w18 = call i64 @opaque(i64 %v18)
+    %w19 = call i64 @opaque(i64 %v19)
+    %s0 = add i64 %d, %w0
+    %m0 = mul i64 %s0, %v19
+    %s1 = add i64 %m0, %w1
+    %m1 = mul i64 %s1, %v18
+    %s2 = add i64 %m1, %w2
+    %m2 = mul i64 %s2, %v17
+    %s3 = add i64 %m2, %w3
+    %m3 = mul i64 %s3, %v16
+    %s4 = add i64 %m3, %w4
+    %m4 = mul i64 %s4, %v15
+    %s5 = add i64 %m4, %w5
+    %m5 = mul i64 %s5, %v14
+    %s6 = add i64 %m5, %w6
+    %m6 = mul i64 %s6, %v13
+    %s7 = add i64 %m6, %w7
+    %m7 = mul i64 %s7, %v12
+    %s8 = add i64 %m7, %w8
+    %m8 = mul i64 %s8, %v11
+    %s9 = add i64 %m8, %w9
+    %m9 = mul i64 %s9, %v10
+    %s10 = add i64 %m9, %w10
+    %m10 = mul i64 %s10, %v9
+    %s11 = add i64 %m10, %w11
+    %m11 = mul i64 %s11, %v8
+    %s12 = add i64 %m11, %w12
+    %m12 = mul i64 %s12, %v7
+    %s13 = add i64 %m12, %w13
+    %m13 = mul i64 %s13, %v6
+    %s14 = add i64 %m13, %w14
+    %m14 = mul i64 %s14, %v5
+    %s15 = add i64 %m14, %w15
+    %m15 = mul i64 %s15, %v4
+    %s16 = add i64 %m15, %w16
+    %m16 = mul i64 %s16, %v3
+    %s17 = add i64 %m16, %w17
+    %m17 = mul i64 %s17, %v2
+    %s18 = add i64 %m17, %w18
+    %m18 = mul i64 %s18, %v1
+    %s19 = add i64 %m18, %w19
+    %m19 = mul i64 %s19, %v0
+    %r1 = add i64 %m19, %a
+    %r2 = add i64 %r1, %b
+    %r3 = add i64 %r2, %c
+    ret %r3
+}
+
+func @main() {
+entry:
+    %x = call i64 @pressure(i64 5, i64 10)
+    call void @print_i64(i64 %x)
+    %y = call i64 @pressure(i64 -12345, i64 3)
+    call void @print_i64(i64 %y)
+    ret
+}
+; CHECK: print: -8443149594926752248
+; CHECK-NEXT: print: -6696587890811530264
+; CHECK-NEXT: result: void

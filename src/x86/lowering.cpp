@@ -112,8 +112,39 @@ std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
     return {};
 }
 
+/// Lets blocks fall through to the next one: a jmp to the next block goes, and "jcc next;
+/// jmp other" becomes "jncc other".
+void layout_branches(mir::function& f) {
+    auto& blocks = f.blocks();
+    auto targets = [](const mir::instr& i, u32 block) {
+        return i.ops.size() == 1 && i.ops[0].kind == operand_kind::block &&
+               i.ops[0].imm == static_cast<i64>(block);
+    };
+    for (usize b = 0; b + 1 < blocks.size(); ++b) {
+        auto& code = blocks[b].instrs;
+        auto next = static_cast<u32>(b + 1);
+        if (!code.empty() && static_cast<op>(code.back().op) == op::jmp &&
+            targets(code.back(), next)) {
+            code.pop_back();
+        } else if (code.size() >= 2 && static_cast<op>(code.back().op) == op::jmp &&
+                   static_cast<op>(code[code.size() - 2].op) == op::jcc &&
+                   targets(code[code.size() - 2], next)) {
+            mir::instr& jcc = code[code.size() - 2];
+            jcc.cond = static_cast<u8>(invert(static_cast<cond>(jcc.cond)));
+            jcc.ops = code.back().ops;
+            code.pop_back();
+        }
+    }
+}
+
 void lower_frame(mir::function& f) {
+    layout_branches(f);
     // Frame objects sit below the saved rbp; outgoing stack arguments sit at the bottom.
+    // Callee-saved registers get slots of their own.
+    std::vector<i32> save_slots;
+    for (usize n = 0; n < f.saved_registers().size(); ++n) {
+        save_slots.push_back(f.add_frame_object(8, 8));
+    }
     i64 offset = 0;
     for (mir::frame_object& o : f.frame_objects()) {
         offset = align_to(offset + static_cast<i64>(o.size),
@@ -135,12 +166,22 @@ void lower_frame(mir::function& f) {
         }
     }
 
+    auto save_slot = [&](usize n) {
+        mir::memory m;
+        m.base = rbp;
+        m.disp = static_cast<i32>(f.frame_objects()[static_cast<usize>(save_slots[n])].offset);
+        return operand::mem_ref(m, 8);
+    };
     std::vector<mir::instr> prologue;
     prologue.push_back(make(op::push, {operand::use_reg(rbp, 8)}));
     prologue.push_back(make(op::mov, {operand::def_reg(rbp, 8), operand::use_reg(rsp, 8)}));
     if (frame_size != 0) {
         prologue.push_back(
             make(op::sub, {operand::use_def_reg(rsp, 8), operand::immediate(frame_size, 8)}));
+    }
+    for (usize n = 0; n < f.saved_registers().size(); ++n) {
+        prologue.push_back(
+            make(op::mov, {save_slot(n), operand::use_reg(f.saved_registers()[n], 8)}));
     }
     auto& entry = f.blocks().front().instrs;
     entry.insert(entry.begin(), prologue.begin(), prologue.end());
@@ -149,6 +190,10 @@ void lower_frame(mir::function& f) {
         std::vector<mir::instr> rewritten;
         for (mir::instr& i : b.instrs) {
             if (static_cast<op>(i.op) == op::ret) {
+                for (usize n = 0; n < f.saved_registers().size(); ++n) {
+                    rewritten.push_back(
+                        make(op::mov, {operand::def_reg(f.saved_registers()[n], 8), save_slot(n)}));
+                }
                 rewritten.push_back(
                     make(op::mov, {operand::def_reg(rsp, 8), operand::use_reg(rbp, 8)}));
                 rewritten.push_back(make(op::pop, {operand::def_reg(rbp, 8)}));
@@ -241,13 +286,14 @@ std::expected<obj::object_file, std::string> emit_object(const mir::module& m, s
     return out;
 }
 
-std::expected<obj::object_file, std::string> compile(const lil::module& m) {
+std::expected<obj::object_file, std::string> compile(const lil::module& m, bool optimize) {
     auto machine = select_instructions(m);
     if (!machine) {
         return std::unexpected(machine.error());
     }
     for (auto& f : machine->functions) {
-        if (auto r = allocate_registers_fast(*f); !r) {
+        auto r = optimize ? allocate_registers_linear(*f) : allocate_registers_fast(*f);
+        if (!r) {
             return fail("in function '@" + f->name() + "': " + r.error());
         }
         lower_frame(*f);

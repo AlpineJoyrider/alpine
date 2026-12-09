@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <unordered_map>
 
@@ -258,6 +260,38 @@ private:
     }
 
     /// The low width bits of src, zero- or sign-extended to 64 bits.
+    /// A constant integer operand as a 32-bit immediate, sign-extended from its width (which
+    /// keeps the low bits that matter), if it fits.
+    static std::optional<i64> immediate_of(const lil::value* v) {
+        if (v->kind() != lil::value_kind::constant_int) {
+            return std::nullopt;
+        }
+        const apint& bits = static_cast<const lil::constant_int*>(v)->get();
+        if (bits.width() > 64) {
+            return std::nullopt;
+        }
+        i64 x = bits.sext_or_trunc(64).low_i64();
+        if (x < INT32_MIN || x > INT32_MAX) {
+            return std::nullopt;
+        }
+        return x;
+    }
+
+    /// The compare that a br in the same block tests, when it can set the flags for the branch
+    /// directly: the compare comes right before the br and has no other use.
+    static bool fuses_into_branch(const lil::instruction& cmp) {
+        const lil::basic_block* b = cmp.parent();
+        const lil::instruction* term = b->terminator();
+        if (term == nullptr || term->op() != lil::opcode::br || term->operand(0) != &cmp ||
+            cmp.first_use()->next_use() != nullptr) {
+            return false;
+        }
+        auto it = b->instructions().end();
+        --it;
+        --it;
+        return &*it == &cmp;
+    }
+
     reg extend(reg src, u32 width, bool sign) {
         if (width >= 64) {
             return src;
@@ -359,6 +393,7 @@ private:
         values_.clear();
         high_.clear();
         blocks_.clear();
+        fused_branch_ = nullptr;
 
         for (const lil::basic_block& b : f.blocks()) {
             blocks_[&b] = fn_->add_block(b.name().empty() ? "bb" + std::to_string(blocks_.size())
@@ -496,6 +531,27 @@ private:
     }
 
     std::expected<void, std::string> select_binary(const lil::instruction& i) {
+        // Arithmetic and logic with a constant right operand use an immediate.
+        if (i.op() == lil::opcode::add || i.op() == lil::opcode::sub ||
+            i.op() == lil::opcode::and_ || i.op() == lil::opcode::or_ ||
+            i.op() == lil::opcode::xor_) {
+            if (auto k = immediate_of(i.operand(1))) {
+                auto a = value_reg(i.operand(0));
+                if (!a) {
+                    return std::unexpected(a.error());
+                }
+                op o = i.op() == lil::opcode::add    ? op::add
+                       : i.op() == lil::opcode::sub  ? op::sub
+                       : i.op() == lil::opcode::and_ ? op::and_
+                       : i.op() == lil::opcode::or_  ? op::or_
+                                                     : op::xor_;
+                reg r = fresh();
+                emit(make(op::mov, {def(r), use(*a)}));
+                emit(make(o, {use_def(r), imm(*k)}));
+                values_[&i] = r;
+                return {};
+            }
+        }
         auto a = value_reg(i.operand(0));
         auto b = value_reg(i.operand(1));
         if (!a || !b) {
@@ -543,7 +599,13 @@ private:
             bool sign = i.op() == lil::opcode::sdiv || i.op() == lil::opcode::srem;
             reg x = extend(*a, width, sign);
             reg y = extend(*b, width, sign);
-            if (sign && width < 64) {
+            // A constant divisor other than -1 cannot overflow.
+            bool may_overflow = true;
+            if (i.operand(1)->kind() == lil::value_kind::constant_int) {
+                may_overflow =
+                    static_cast<const lil::constant_int*>(i.operand(1))->get().is_all_ones();
+            }
+            if (sign && width < 64 && may_overflow) {
                 // In 64 bits the minimum divided by -1 does not fault, but LIL says it traps.
                 u32 ok = fn_->add_block(fn_->blocks()[block_].name + ".div");
                 u32 check = fn_->add_block(fn_->blocks()[block_].name + ".min");
@@ -834,18 +896,39 @@ private:
         if (auto r = check_type(t); !r) {
             return r;
         }
-        auto a = value_reg(i.operand(0));
-        auto b = value_reg(i.operand(1));
-        if (!a || !b) {
-            return fail(!a ? a.error() : b.error());
-        }
         lil::int_predicate p = i.int_pred();
         bool sign = p == lil::int_predicate::slt || p == lil::int_predicate::sle ||
                     p == lil::int_predicate::sgt || p == lil::int_predicate::sge;
         u32 width = value_width(t);
+        auto a = value_reg(i.operand(0));
+        if (!a) {
+            return std::unexpected(a.error());
+        }
         reg x = extend(*a, width, sign);
-        reg y = extend(*b, width, sign);
-        emit(make(op::cmp, {use(x), use(y)}));
+        // A constant compares as an immediate: its value extended the way x was.
+        std::optional<i64> k;
+        if (i.operand(1)->kind() == lil::value_kind::constant_int && width <= 64) {
+            const apint& c = static_cast<const lil::constant_int*>(i.operand(1))->get();
+            i64 ext = (sign ? c.sext_or_trunc(64) : c.zext_or_trunc(64)).low_i64();
+            if (ext >= INT32_MIN && ext <= INT32_MAX) {
+                k = ext;
+            }
+        }
+        if (k) {
+            emit(make(op::cmp, {use(x), imm(*k)}));
+        } else {
+            auto b = value_reg(i.operand(1));
+            if (!b) {
+                return std::unexpected(b.error());
+            }
+            reg y = extend(*b, width, sign);
+            emit(make(op::cmp, {use(x), use(y)}));
+        }
+        if (fuses_into_branch(i)) {
+            fused_branch_ = i.parent()->terminator();
+            fused_condition_ = condition(p);
+            return {};
+        }
         reg r = fresh();
         emit(make_cond(op::setcc, condition(p), {def(r, 1)}));
         values_[&i] = r;
@@ -1206,17 +1289,23 @@ private:
         case lil::opcode::jmp:
             return edge(i, 0);
         case lil::opcode::br: {
-            auto c = value_reg(i.operand(0));
-            if (!c) {
-                return std::unexpected(c.error());
-            }
             auto if_true = edge_block(i, 0);
             auto if_false = edge_block(i, 1);
             if (!if_true || !if_false) {
                 return fail(!if_true ? if_true.error() : if_false.error());
             }
-            emit(make(op::test, {use(*c, 1), imm(1, 1)}));
-            emit(make_cond(op::jcc, cond::ne, {operand::block_ref(*if_true)}));
+            cond c = cond::ne;
+            if (fused_branch_ == &i) {
+                c = fused_condition_; // the compare right before set the flags
+                fused_branch_ = nullptr;
+            } else {
+                auto v = value_reg(i.operand(0));
+                if (!v) {
+                    return std::unexpected(v.error());
+                }
+                emit(make(op::test, {use(*v, 1), imm(1, 1)}));
+            }
+            emit(make_cond(op::jcc, c, {operand::block_ref(*if_true)}));
             emit(make(op::jmp, {operand::block_ref(*if_false)}));
             return {};
         }
@@ -1787,7 +1876,11 @@ private:
     std::unordered_map<const lil::value*, reg>
         values_;                                      ///< The value, or the low half of a wide one.
     std::unordered_map<const lil::value*, reg> high_; ///< The high half of wide values.
-    reg result_address_ = mir::no_reg;                ///< Where an aggregate result in memory goes.
+    /// A br whose compare was fused into it: the compare set the flags, and the branch tests
+    /// this condition.
+    const lil::instruction* fused_branch_ = nullptr;
+    cond fused_condition_ = cond::ne;
+    reg result_address_ = mir::no_reg; ///< Where an aggregate result in memory goes.
     std::unordered_map<const lil::basic_block*, u32> blocks_;
 };
 
