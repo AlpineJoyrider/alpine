@@ -1,0 +1,144 @@
+; RUN: opt mem2reg
+; mem2reg turns stack slots into SSA values, adding block parameters only where control flow
+; joins and the value is still needed.
+
+extern func @use(ptr)
+
+; Straight-line code: loads take the last stored value.
+func @straight(i64 %x) -> i64 {
+entry:
+    %s = alloca i64
+    store i64 %x, %s
+    %a = load i64, %s
+    %b = add i64 %a, 1
+    store i64 %b, %s
+    %c = load i64, %s
+    ret %c
+}
+
+; CHECK: func @straight(i64 %x) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %b = add i64 %x, 1
+; CHECK-NEXT:     ret %b
+; CHECK-NEXT: }
+
+; A diamond: the join gets a parameter, and each edge passes its value.
+func @diamond(i1 %c) -> i32 {
+entry:
+    %s = alloca i32
+    br %c, yes, no
+yes:
+    store i32 1, %s
+    jmp join
+no:
+    store i32 2, %s
+    jmp join
+join:
+    %v = load i32, %s
+    ret %v
+}
+
+; CHECK: func @diamond(i1 %c) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     jmp join(1)
+; CHECK-NEXT: no:
+; CHECK-NEXT:     jmp join(2)
+; CHECK-NEXT: join(i32 %s):
+; CHECK-NEXT:     ret %s
+; CHECK-NEXT: }
+
+; A loop: the header gets parameters for the counter and the sum, next to its own.
+func @loop(i64 %n) -> i64 {
+entry:
+    %i = alloca i64
+    %sum = alloca i64
+    store i64 0, %i
+    store i64 0, %sum
+    jmp head(7)
+head(i64 %k):
+    %iv = load i64, %i
+    %more = icmp.slt i64 %iv, %n
+    br %more, body, exit
+body:
+    %sv = load i64, %sum
+    %s2 = add i64 %sv, %iv
+    store i64 %s2, %sum
+    %i2 = add i64 %iv, 1
+    store i64 %i2, %i
+    jmp head(%k)
+exit:
+    %r = load i64, %sum
+    ret %r
+}
+
+; CHECK: func @loop(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(7, 0, 0)
+; CHECK-NEXT: head(i64 %k, i64 %i, i64 %sum):
+; CHECK-NEXT:     %more = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %more, body, exit
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %s2 = add i64 %sum, %i
+; CHECK-NEXT:     %i2 = add i64 %i, 1
+; CHECK-NEXT:     jmp head(%k, %i2, %s2)
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret %sum
+; CHECK-NEXT: }
+
+; Pruning: the value stored on both sides is dead after the join, so no parameter.
+; Loading before any store reads poison.
+func @pruned(i1 %c) -> i8 {
+entry:
+    %s = alloca i8
+    %early = load i8, %s
+    br %c, yes, no
+yes:
+    store i8 1, %s
+    jmp join
+no:
+    store i8 2, %s
+    jmp join
+join:
+    ret %early
+}
+
+; CHECK: func @pruned(i1 %c) -> i8 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     jmp join
+; CHECK-NEXT: no:
+; CHECK-NEXT:     jmp join
+; CHECK-NEXT: join:
+; CHECK-NEXT:     ret poison
+; CHECK-NEXT: }
+
+; Slots that stay in memory: the address escapes, is stored, is accessed as another type,
+; is accessed volatilely, or holds an aggregate.
+func @kept(ptr %p) -> i32 {
+entry:
+    %escapes = alloca i32
+    %stored = alloca ptr
+    %punned = alloca i64
+    %volatile = alloca i32
+    %pair = alloca {i32, i32}
+    call void @use(ptr %escapes)
+    store ptr %stored, %p
+    store i64 5, %punned
+    %low = load i32, %punned
+    store.volatile i32 1, %volatile
+    %v = load i32, %volatile
+    %agg = load {i32, i32}, %p
+    store {i32, i32} %agg, %pair
+    ret %low
+}
+
+; CHECK: func @kept(ptr %p) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %escapes = alloca i32
+; CHECK-NEXT:     %stored = alloca ptr
+; CHECK-NEXT:     %punned = alloca i64
+; CHECK-NEXT:     %volatile = alloca i32
+; CHECK-NEXT:     %pair = alloca {i32, i32}

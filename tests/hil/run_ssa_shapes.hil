@@ -1,0 +1,76 @@
+// RUN: run main
+// Variables that mem2reg turns into SSA values: values that change in loops and branches,
+// swaps through a temporary, variables whose address is taken, and mixed widths.
+
+extern void print_i64(i64 v);
+
+void bump(^i64 p) {
+    p^ = p^ + 1;
+}
+
+// Euclid's algorithm with a swap through a temporary.
+u64 gcd(u64 a, u64 b) {
+    while (b != 0) {
+        u64 t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+// Several variables updated on different paths of a nested loop.
+i64 mix(i32 n) {
+    i64 evens = 0;
+    i64 odds = 0;
+    i8 small = 0;
+    for (i32 i = 0; i < n; i += 1) {
+        if (i % 2 == 0) {
+            evens += i as i64;
+        } else {
+            odds += i as i64;
+            for (i32 j = 0; j < i; j += 1) {
+                if (j == 3) {
+                    break;
+                }
+                small += 1;
+            }
+        }
+    }
+    return evens * 10000 + odds * 100 + small as i64;
+}
+
+// One variable escapes through its address; the other stays in a register.
+i64 escape(i64 start) {
+    i64 counted = start;
+    i64 plain = start;
+    for (i32 i = 0; i < 5; i += 1) {
+        bump(&counted);
+        plain += 2;
+    }
+    return counted * 1000 + plain;
+}
+
+// A variable read before any assignment is zero in HIL.
+i64 zeroed(bool c) {
+    i64 v;
+    if (c) {
+        v = 42;
+    }
+    return v;
+}
+
+export i32 main() {
+    print_i64(gcd(1071, 462) as i64);
+    print_i64(mix(10));
+    print_i64(escape(3));
+    print_i64(zeroed(true));
+    print_i64(zeroed(false));
+    return 0;
+}
+
+// CHECK: print: 21
+// CHECK-NEXT: print: 202513
+// CHECK-NEXT: print: 8013
+// CHECK-NEXT: print: 42
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: result: 0

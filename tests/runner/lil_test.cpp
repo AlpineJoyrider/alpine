@@ -259,7 +259,8 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     std::filesystem::permissions(path, std::filesystem::perms::owner_exec,
                                  std::filesystem::perm_options::add);
     std::string output;
-    std::string command = "exec '" + path.string() + "'"; // exec: no shell message on a signal
+    // exec: no shell message on a signal. The CPU limit stops miscompiled infinite loops.
+    std::string command = "ulimit -t 20; exec '" + path.string() + "'";
     FILE* pipe = ::popen(command.c_str(), "r");
     if (pipe == nullptr) {
         error = "cannot run the native executable";
