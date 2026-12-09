@@ -403,6 +403,9 @@ int build_command(const std::vector<std::string>& args) {
                 std::fprintf(stderr, "alpine: %s\n", r.error().c_str());
                 return 1;
             }
+            if (optimize_backend) {
+                x86::optimize_machine_code(*f);
+            }
             x86::lower_frame(*f);
             listing += x86::print(*machine, *f) + "\n";
         }

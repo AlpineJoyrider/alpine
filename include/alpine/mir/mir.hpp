@@ -105,12 +105,16 @@ public:
         return static_cast<u32>(blocks_.size() - 1);
     }
 
-    reg new_vreg(u8 size) {
+    /// A new virtual register of a register class: 0 for the target's general-purpose
+    /// registers, other values as the target defines them.
+    reg new_vreg(u8 size, u8 reg_class = 0) {
         vreg_sizes_.push_back(size);
+        vreg_classes_.push_back(reg_class);
         return first_virtual + static_cast<reg>(vreg_sizes_.size() - 1);
     }
     [[nodiscard]] usize vreg_count() const { return vreg_sizes_.size(); }
     [[nodiscard]] u8 vreg_size(reg r) const { return vreg_sizes_[r - first_virtual]; }
+    [[nodiscard]] u8 vreg_class(reg r) const { return vreg_classes_[r - first_virtual]; }
 
     i32 add_frame_object(u64 size, u64 align) {
         frames_.push_back({size, align, 0});
@@ -134,6 +138,7 @@ private:
     std::string name_;
     std::vector<block> blocks_;
     std::vector<u8> vreg_sizes_;
+    std::vector<u8> vreg_classes_;
     std::vector<frame_object> frames_;
     u64 outgoing_args_ = 0;
     std::vector<reg> saved_;

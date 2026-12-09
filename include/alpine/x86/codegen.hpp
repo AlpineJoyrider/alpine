@@ -24,6 +24,10 @@ namespace alpine::x86 {
 /// registers are spilled to stack slots and accessed through r10 and r11.
 [[nodiscard]] std::expected<void, std::string> allocate_registers_linear(mir::function& f);
 
+/// Cleans up allocated machine code (O1 and up): small peephole rewrites, then block
+/// placement that lets the common path fall through and drops unreachable blocks.
+void optimize_machine_code(mir::function& f);
+
 /// Assigns frame offsets, saves and restores the callee-saved registers the function uses, rewrites
 /// frame references to rbp-relative memory, and inserts the prologue and epilogues.
 void lower_frame(mir::function& f);

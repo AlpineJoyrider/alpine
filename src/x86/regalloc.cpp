@@ -4,8 +4,9 @@
 // from block-level liveness. Physical registers that instructions name (argument and return
 // registers, rax and rdx around division, rcx for shifts, and everything a call clobbers) form
 // fixed ranges that an interval must not overlap. Intervals that find no register are spilled
-// to a stack slot for their whole life and go through the scratch registers r10 and r11, as
-// in the O0 allocator. Callee-saved registers that get used are saved by frame lowering.
+// to a stack slot for their whole life and go through the scratch registers r10 and r11
+// (xmm14 and xmm15 for the xmm class), as in the O0 allocator. Callee-saved registers that
+// get used are saved by frame lowering.
 
 #include "alpine/x86/codegen.hpp"
 #include "alpine/x86/x86.hpp"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <span>
 #include <vector>
 
 namespace alpine::x86 {
@@ -37,6 +39,12 @@ constexpr std::array<reg, 12> allocatable = {rax,
                                              reg_of(gpr::r13),
                                              reg_of(gpr::r14),
                                              reg_of(gpr::r15)};
+
+/// Allocatable xmm registers: all caller-saved in SysV; xmm14 and xmm15 are the scratch
+/// registers for spilled values.
+constexpr std::array<reg, 14> allocatable_xmm = {xmm(0),  xmm(1),  xmm(2),  xmm(3), xmm(4),
+                                                 xmm(5),  xmm(6),  xmm(7),  xmm(8), xmm(9),
+                                                 xmm(10), xmm(11), xmm(12), xmm(13)};
 
 bool callee_saved(reg r) {
     return r == rbx || r == reg_of(gpr::r12) || r == reg_of(gpr::r13) || r == reg_of(gpr::r14) ||
@@ -305,8 +313,7 @@ private:
                         }
                     });
                 // Hints: a copy prefers the register on its other side.
-                if (static_cast<op>(i.op) == op::mov && i.ops.size() == 2 &&
-                    i.ops[0].kind == operand_kind::reg_ref &&
+                if (is_copy(i) && i.ops[0].kind == operand_kind::reg_ref &&
                     i.ops[1].kind == operand_kind::reg_ref) {
                     reg dst = i.ops[0].r;
                     reg src = i.ops[1].r;
@@ -371,6 +378,16 @@ private:
         assigned_[vindex(it.v)] = p;
     }
 
+    /// A register-to-register copy within one class.
+    [[nodiscard]] bool is_copy(const mir::instr& i) const {
+        auto o = static_cast<op>(i.op);
+        if ((o != op::mov && o != op::movq) || i.ops.size() != 2 ||
+            i.ops[0].kind != operand_kind::reg_ref || i.ops[1].kind != operand_kind::reg_ref) {
+            return false;
+        }
+        return holds_xmm(f_, i.ops[0].r) == holds_xmm(f_, i.ops[1].r);
+    }
+
     void allocate() {
         usize nv = f_.vreg_count();
         assigned_.assign(nv, mir::no_reg);
@@ -389,11 +406,14 @@ private:
             if (mir::is_virtual(hint)) {
                 hint = assigned_[vindex(hint)];
             }
+            bool xmm_class_reg = f_.vreg_class(it->v) == xmm_class;
+            std::span<const reg> pool = xmm_class_reg ? std::span<const reg>(allocatable_xmm)
+                                                      : std::span<const reg>(allocatable);
             std::vector<reg> candidates;
-            if (std::ranges::find(allocatable, hint) != allocatable.end()) {
+            if (std::ranges::find(pool, hint) != pool.end()) {
                 candidates.push_back(hint);
             }
-            candidates.insert(candidates.end(), allocatable.begin(), allocatable.end());
+            candidates.insert(candidates.end(), pool.begin(), pool.end());
             // A free register, or else the cheapest set of virtual registers to evict.
             reg best = mir::no_reg;
             double best_cost = it->weight;
@@ -441,6 +461,7 @@ private:
 
     std::expected<void, std::string> rewrite() {
         constexpr reg scratch[] = {r10, r11};
+        constexpr reg scratch_xmm[] = {xmm(14), xmm(15)};
         std::vector<reg> saved;
         for (reg p : assigned_) {
             if (p != mir::no_reg && callee_saved(p) && std::ranges::find(saved, p) == saved.end()) {
@@ -482,11 +503,16 @@ private:
                         }
                     }
                     if (s == mir::no_reg) {
-                        if (spilled.size() == std::size(scratch)) {
+                        bool x = f_.vreg_class(v) == xmm_class;
+                        usize same = 0;
+                        for (const auto& [virt, phys] : spilled) {
+                            same += (f_.vreg_class(virt) == xmm_class) == x ? 1 : 0;
+                        }
+                        if (same == std::size(scratch)) {
                             return std::unexpected(
                                 std::string("an instruction uses more than two spilled values"));
                         }
-                        s = scratch[spilled.size()];
+                        s = x ? scratch_xmm[same] : scratch[same];
                         spilled.emplace_back(v, s);
                     }
                     if (is_use && std::ranges::find(loads, v) == loads.end()) {
@@ -520,23 +546,26 @@ private:
                     }
                     return mir::no_reg;
                 };
+                auto move_op = [&](reg v) {
+                    return f_.vreg_class(v) == xmm_class ? op::movq : op::mov;
+                };
                 for (reg v : loads) {
                     out.push_back(
-                        make(op::mov, {operand::def_reg(scratch_of(v), 8), slot_memory(v)}));
+                        make(move_op(v), {operand::def_reg(scratch_of(v), 8), slot_memory(v)}));
                 }
-                // A copy between equal registers does nothing (except a 4-byte one, which
-                // clears the upper half).
-                bool redundant = static_cast<op>(i.op) == op::mov && i.ops.size() == 2 &&
-                                 i.ops[0].kind == operand_kind::reg_ref &&
-                                 i.ops[1].kind == operand_kind::reg_ref &&
-                                 i.ops[0].r == i.ops[1].r && i.ops[0].size == i.ops[1].size &&
-                                 i.ops[0].size != 4 && stores.empty() && loads.empty();
+                // A copy between equal registers does nothing (except a 4-byte general-purpose
+                // one, which clears the upper half; for xmm registers only the low bits
+                // matter).
+                bool redundant = is_copy(i) && i.ops[0].r == i.ops[1].r &&
+                                 (is_xmm(i.ops[0].r) ||
+                                  (i.ops[0].size == i.ops[1].size && i.ops[0].size != 4)) &&
+                                 stores.empty() && loads.empty();
                 if (!redundant) {
                     out.push_back(std::move(i));
                 }
                 for (reg v : stores) {
                     out.push_back(
-                        make(op::mov, {slot_memory(v), operand::use_reg(scratch_of(v), 8)}));
+                        make(move_op(v), {slot_memory(v), operand::use_reg(scratch_of(v), 8)}));
                 }
             }
             b.instrs = std::move(out);

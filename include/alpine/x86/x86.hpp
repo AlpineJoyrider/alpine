@@ -45,6 +45,14 @@ enum class gpr : u8 {
     return r >= 17 && r < 33;
 }
 
+/// The register class of virtual registers that hold f32 and f64 values in xmm registers.
+inline constexpr u8 xmm_class = 1;
+
+/// Whether r is an xmm register, or a virtual register of the xmm class.
+[[nodiscard]] inline bool holds_xmm(const mir::function& f, mir::reg r) {
+    return mir::is_virtual(r) ? f.vreg_class(r) == xmm_class : is_xmm(r);
+}
+
 inline constexpr mir::reg rax = reg_of(gpr::rax);
 inline constexpr mir::reg rcx = reg_of(gpr::rcx);
 inline constexpr mir::reg rdx = reg_of(gpr::rdx);

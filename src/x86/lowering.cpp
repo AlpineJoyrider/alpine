@@ -26,6 +26,7 @@ i64 align_to(i64 value, i64 align) {
 
 std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
     constexpr reg scratch[] = {r10, r11};
+    constexpr reg scratch_xmm[] = {xmm(14), xmm(15)};
     std::vector<i32> slots(f.vreg_count(), -1);
     auto slot_of = [&](reg v) {
         i32& s = slots[v - mir::first_virtual];
@@ -53,10 +54,15 @@ std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
                         return phys;
                     }
                 }
-                if (assigned.size() == std::size(scratch)) {
+                bool x = f.vreg_class(v) == xmm_class;
+                usize same = 0;
+                for (const auto& [virt, phys] : assigned) {
+                    same += (f.vreg_class(virt) == xmm_class) == x ? 1 : 0;
+                }
+                if (same == std::size(scratch)) {
                     return fail("an instruction uses more than two virtual registers");
                 }
-                reg phys = scratch[assigned.size()];
+                reg phys = x ? scratch_xmm[same] : scratch[same];
                 assigned.emplace_back(v, phys);
                 return phys;
             };
@@ -98,14 +104,15 @@ std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
                 }
                 return mir::no_reg;
             };
+            auto move_op = [&](reg v) { return f.vreg_class(v) == xmm_class ? op::movq : op::mov; };
             for (reg v : loads) {
                 rewritten.push_back(
-                    make(op::mov, {operand::def_reg(scratch_of(v), 8), slot_memory(v)}));
+                    make(move_op(v), {operand::def_reg(scratch_of(v), 8), slot_memory(v)}));
             }
             rewritten.push_back(std::move(i));
             for (reg v : stores) {
                 rewritten.push_back(
-                    make(op::mov, {slot_memory(v), operand::use_reg(scratch_of(v), 8)}));
+                    make(move_op(v), {slot_memory(v), operand::use_reg(scratch_of(v), 8)}));
             }
         }
         b.instrs = std::move(rewritten);
@@ -173,19 +180,19 @@ void layout_branches(mir::function& f) {
 
 void lower_frame(mir::function& f) {
     layout_branches(f);
-    // Frame objects sit below the saved rbp; outgoing stack arguments sit at the bottom.
-    // Callee-saved registers get slots of their own.
-    std::vector<i32> save_slots;
-    for (usize n = 0; n < f.saved_registers().size(); ++n) {
-        save_slots.push_back(f.add_frame_object(8, 8));
-    }
-    i64 offset = 0;
+    // Below the saved rbp come the callee-saved registers the function uses (pushed, which
+    // the processor's stack engine handles cheaply), then the frame objects, then the outgoing
+    // stack arguments at the bottom.
+    const std::vector<reg>& saved = f.saved_registers();
+    i64 pushed = 8 * static_cast<i64>(saved.size());
+    i64 offset = pushed;
     for (mir::frame_object& o : f.frame_objects()) {
         offset = align_to(offset + static_cast<i64>(o.size),
                           static_cast<i64>(std::max<u64>(o.align, 1)));
         o.offset = -offset;
     }
-    i64 frame_size = align_to(offset + static_cast<i64>(f.outgoing_args_size()), 16);
+    // rsp is 16-byte aligned after `push rbp`; keep it so after the pushes and the frame.
+    i64 frame_size = align_to(offset + static_cast<i64>(f.outgoing_args_size()), 16) - pushed;
 
     for (mir::block& b : f.blocks()) {
         for (mir::instr& i : b.instrs) {
@@ -200,22 +207,15 @@ void lower_frame(mir::function& f) {
         }
     }
 
-    auto save_slot = [&](usize n) {
-        mir::memory m;
-        m.base = rbp;
-        m.disp = static_cast<i32>(f.frame_objects()[static_cast<usize>(save_slots[n])].offset);
-        return operand::mem_ref(m, 8);
-    };
     std::vector<mir::instr> prologue;
     prologue.push_back(make(op::push, {operand::use_reg(rbp, 8)}));
     prologue.push_back(make(op::mov, {operand::def_reg(rbp, 8), operand::use_reg(rsp, 8)}));
+    for (reg r : saved) {
+        prologue.push_back(make(op::push, {operand::use_reg(r, 8)}));
+    }
     if (frame_size != 0) {
         prologue.push_back(
             make(op::sub, {operand::use_def_reg(rsp, 8), operand::immediate(frame_size, 8)}));
-    }
-    for (usize n = 0; n < f.saved_registers().size(); ++n) {
-        prologue.push_back(
-            make(op::mov, {save_slot(n), operand::use_reg(f.saved_registers()[n], 8)}));
     }
     auto& entry = f.blocks().front().instrs;
     entry.insert(entry.begin(), prologue.begin(), prologue.end());
@@ -224,12 +224,21 @@ void lower_frame(mir::function& f) {
         std::vector<mir::instr> rewritten;
         for (mir::instr& i : b.instrs) {
             if (static_cast<op>(i.op) == op::ret) {
-                for (usize n = 0; n < f.saved_registers().size(); ++n) {
+                if (saved.empty()) {
                     rewritten.push_back(
-                        make(op::mov, {operand::def_reg(f.saved_registers()[n], 8), save_slot(n)}));
+                        make(op::mov, {operand::def_reg(rsp, 8), operand::use_reg(rbp, 8)}));
+                } else {
+                    if (frame_size != 0) {
+                        mir::memory m;
+                        m.base = rbp;
+                        m.disp = static_cast<i32>(-pushed);
+                        rewritten.push_back(
+                            make(op::lea, {operand::def_reg(rsp, 8), operand::mem_ref(m, 8)}));
+                    }
+                    for (usize n = saved.size(); n-- > 0;) {
+                        rewritten.push_back(make(op::pop, {operand::def_reg(saved[n], 8)}));
+                    }
                 }
-                rewritten.push_back(
-                    make(op::mov, {operand::def_reg(rsp, 8), operand::use_reg(rbp, 8)}));
                 rewritten.push_back(make(op::pop, {operand::def_reg(rbp, 8)}));
             }
             rewritten.push_back(std::move(i));
@@ -329,6 +338,9 @@ std::expected<obj::object_file, std::string> compile(const lil::module& m, bool 
         auto r = optimize ? allocate_registers_linear(*f) : allocate_registers_fast(*f);
         if (!r) {
             return fail("in function '@" + f->name() + "': " + r.error());
+        }
+        if (optimize) {
+            optimize_machine_code(*f);
         }
         lower_frame(*f);
     }

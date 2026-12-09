@@ -11,7 +11,8 @@ that run before it).
 lil::module
   └─ x86::select_instructions       LIL → MIR with virtual registers
        └─ allocate_registers_fast    O0: every virtual register gets a stack slot
-          allocate_registers_linear  O1: linear scan over live intervals
+          allocate_registers_linear  O1 and up: linear scan over live intervals
+            └─ optimize_machine_code  O1 and up: peephole rewrites and block placement
             └─ lower_frame           fall-through layout; frame offsets; prologue, epilogues
                                      and callee-saved registers
                  └─ encode         MIR → bytes and relocations
@@ -32,7 +33,9 @@ MIR (`include/alpine/mir/mir.hpp`) is target independent in shape and target spe
 - Operands are registers, immediates, memory references, blocks or symbols. Each operand carries
   its access size in bytes and whether it is read, written or both.
 - Registers below 1024 are physical (their meaning belongs to the target); registers from 1024 up
-  are virtual and are created with `function::new_vreg(size)`.
+  are virtual and are created with `function::new_vreg(size, reg_class)`. The register class
+  belongs to the target; on x86-64, class 0 is the general-purpose registers and `xmm_class`
+  is the xmm registers.
 - Memory references are `[base + index * scale + disp]`, optionally relative to a symbol (the
   RIP-relative form on x86-64) or to a frame object that frame lowering resolves.
 - A `mir::module` holds functions, data objects and the symbol table they share.
@@ -110,6 +113,48 @@ O1 uses the same instruction selection and replaces the O0 register allocator.
 
 On a small benchmark (recursive `fib(32)` plus the Collatz steps of every number below a
 million), `-O1` runs about 4.5 times faster than `-O0` and close to GCC's `-O1`.
+
+## The O2 x86-64 strategy
+
+Milestone 6 sharpens the optimizing backend. Everything below runs at every level from `-O1` up,
+except that the O0 allocator also learns about the xmm register class.
+
+- **Floats in xmm registers:** `f32` and `f64` values live in virtual registers of the xmm class
+  instead of passing through general-purpose registers. Arithmetic, compares (`ucomisd` on
+  registers), conversions, block arguments, arguments and results all stay in xmm registers;
+  only `fneg` (an `xor` of the sign bit), float `select` (a `cmov`) and `bitcast` move to a
+  general-purpose register. Float constants come from a read-only constant pool
+  (`__alpine_constant_N`), one entry per distinct bit pattern.
+- **Register allocation by class:** the linear-scan allocator keeps a pool per class (`xmm0` to
+  `xmm13`, with `xmm14` and `xmm15` as spill scratch registers), hints copies within a class,
+  and spills xmm values with `movq`. No xmm register survives a call, so a float live across one
+  is spilled.
+- **Division by constants:** unsigned division and remainder by a constant (other than a power of
+  two, which instruction combining already turns into shifts) multiply by a magic number
+  (Granlund and Montgomery): `mul` then `shr` when a 64-bit magic is exact enough, otherwise the
+  65-bit form `t = hi(x * m); q = (t + ((x - t) >> 1)) >> (l - 1)`. The remainder is
+  `x - q * d`. The magic is computed with 192-bit `apint` arithmetic.
+- **Immediates:** `imul r, a, imm` for multiplication by a 32-bit constant, and shifts by a
+  constant amount use the immediate forms.
+- **Bit tests:** an `and` with a constant mask below 2^31 whose only use compares it with zero
+  becomes `test a, mask` and is not selected itself; a compare with zero becomes `test x, x`.
+- **Calls:** `mov eax, N` (the number of vector registers used, for variadic callees) is set only
+  before indirect calls and calls to variadic functions.
+- **Peephole** (`optimize_machine_code`, `src/x86/peephole.cpp`): `mov r, a; add r, k` becomes
+  `lea r, [a + k]` (also `sub`, and `add r, b` with a register), and `mov r, 0` becomes
+  `xor r32, r32`, in both cases only when no later instruction reads the flags before something
+  sets them again.
+- **Block placement:** fall-through becomes an explicit jump, jumps to blocks that only jump are
+  forwarded, unreachable blocks go away, and blocks are laid out in chains that follow each
+  block's final jump, preferring the successor with fewer predecessors and, on a tie, the block
+  that came next. The encoder then removes jumps to the next block.
+- **Frames:** callee-saved registers are pushed right after `push rbp; mov rbp, rsp` and popped
+  before `pop rbp` (instead of moves to frame slots); frame objects sit below them.
+
+On the benchmarks in `bench/` at `-O2`, `matmul` runs in about a quarter of its O1 time (0.17 s,
+GCC `-O1` 0.16 s), `collatz` matches GCC `-O2`, and `particles` beats it (0.07 s against 0.12 s).
+Not done yet: a live-range-splitting allocator, machine LICM and CSE, instruction scheduling,
+shrink-wrapping and omitting the frame pointer.
 
 ## Alpine assembly (provisional)
 
