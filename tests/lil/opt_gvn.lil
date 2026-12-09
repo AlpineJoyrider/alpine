@@ -1,0 +1,201 @@
+; RUN: opt gvn
+; GVN replaces values that are already available: pure expressions, and loads whose bytes were
+; loaded or stored before with nothing in between that may write them.
+
+extern func @opaque()
+
+global @g : i64 = 0
+
+; Pure expressions (commutative operands in either order) and a load of a value just stored.
+func @redundant(i64 %x, ptr %p) -> i64 {
+entry:
+    %a = add i64 %x, 1
+    %b = add i64 1, %x
+    store i64 %a, %p
+    %c = load i64, %p
+    %d = add i64 %b, %c
+    ret %d
+}
+
+; CHECK: func @redundant(i64 %x, ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %a = add i64 %x, 1
+; CHECK-NEXT:     store i64 %a, %p
+; CHECK-NEXT:     %d = add i64 %a, %a
+; CHECK-NEXT:     ret %d
+; CHECK-NEXT: }
+
+; A store to a slot that does not escape cannot change %p, but an unknown call can.
+func @no_alias(ptr %p) -> i64 {
+entry:
+    %s = alloca i64
+    %v = load i64, %p
+    store i64 5, %s
+    call void @opaque()
+    %w = load i64, %p
+    %r = add i64 %v, %w
+    ret %r
+}
+
+; CHECK: func @no_alias(ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %s = alloca i64
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     store i64 5, %s
+; CHECK-NEXT:     call void @opaque()
+; CHECK-NEXT:     %w = load i64, %p
+; CHECK-NEXT:     %r = add i64 %v, %w
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; Every predecessor has the value: it becomes a block parameter.
+func @diamond(i1 %c, ptr %p) -> i64 {
+entry:
+    br %c, yes, no
+yes:
+    store i64 1, %p
+    jmp join
+no:
+    %v = load i64, %p
+    jmp join
+join:
+    %w = load i64, %p
+    ret %w
+}
+
+; CHECK: func @diamond(i1 %c, ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     store i64 1, %p
+; CHECK-NEXT:     jmp join(1)
+; CHECK-NEXT: no:
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     jmp join(%v)
+; CHECK-NEXT: join(i64 %w):
+; CHECK-NEXT:     ret %w
+; CHECK-NEXT: }
+
+; One predecessor lacks the value: the load is copied there (partial redundancy).
+func @pre(i1 %c, ptr %p) -> i64 {
+entry:
+    br %c, yes, no
+yes:
+    %v = load i64, %p
+    jmp join
+no:
+    jmp join
+join:
+    %w = load i64, %p
+    %x = add i64 %w, 1
+    ret %x
+}
+
+; CHECK: func @pre(i1 %c, ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     jmp join(%v)
+; CHECK-NEXT: no:
+; CHECK-NEXT:     %w = load i64, %p
+; CHECK-NEXT:     jmp join(%w)
+; CHECK-NEXT: join(i64 %w.1):
+; CHECK-NEXT:     %x = add i64 %w.1, 1
+; CHECK-NEXT:     ret %x
+; CHECK-NEXT: }
+
+; A load the loop never changes moves to the preheader and is carried around the loop.
+func @invariant_load(ptr %p, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %v = load i64, @g
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %sum1 = add i64 %sum, %v
+    %i1 = add i64 %i, 1
+    jmp head(%i1, %sum1)
+done:
+    ret %sum
+}
+
+; CHECK: func @invariant_load(ptr %p, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %v = load i64, @g
+; CHECK-NEXT:     jmp head(0, 0, %v)
+; CHECK-NEXT: head(i64 %i, i64 %sum, i64 %v.1):
+; CHECK-NEXT:     %more = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %more, body, done
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %sum1 = add i64 %sum, %v.1
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp head(%i1, %sum1, %v.1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret %sum
+; CHECK-NEXT: }
+
+; The loop stores the next value: the loads become a loop-carried value.
+func @clobbered_in_loop(ptr %p, i64 %n) -> i64 {
+entry:
+    jmp head(0)
+head(i64 %i):
+    %v = load i64, %p
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %v1 = add i64 %v, 1
+    store i64 %v1, %p
+    %i1 = add i64 %i, 1
+    jmp head(%i1)
+done:
+    ret %v
+}
+
+; CHECK: func @clobbered_in_loop(ptr %p, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     jmp head(0, %v)
+; CHECK-NEXT: head(i64 %i, i64 %v.1):
+; CHECK-NEXT:     %more = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %more, body, done
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %v1 = add i64 %v.1, 1
+; CHECK-NEXT:     store i64 %v1, %p
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp head(%i1, %v1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret %v.1
+; CHECK-NEXT: }
+
+; Something before the load in the join block may write %p: nothing changes.
+func @written_before(i1 %c, ptr %p, ptr %q) -> i64 {
+entry:
+    br %c, yes, no
+yes:
+    store i64 1, %p
+    jmp join
+no:
+    store i64 2, %p
+    jmp join
+join:
+    store i64 3, %q
+    %w = load i64, %p
+    ret %w
+}
+
+; CHECK: func @written_before(i1 %c, ptr %p, ptr %q) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     store i64 1, %p
+; CHECK-NEXT:     jmp join
+; CHECK-NEXT: no:
+; CHECK-NEXT:     store i64 2, %p
+; CHECK-NEXT:     jmp join
+; CHECK-NEXT: join:
+; CHECK-NEXT:     store i64 3, %q
+; CHECK-NEXT:     %w = load i64, %p
+; CHECK-NEXT:     ret %w
+; CHECK-NEXT: }

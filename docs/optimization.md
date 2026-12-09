@@ -1,7 +1,7 @@
 # Optimization
 
 LIL optimizations run in a pass pipeline between the frontend (or the LIL parser) and code
-generation. This page describes the pass manager, the analyses and the passes as of milestone 6, part 1. The plan for
+generation. This page describes the pass manager, the analyses and the passes as of milestone 6, part 2. The plan for
 each level is in [the design](design.md), decision 18.
 
 ## Using it
@@ -34,7 +34,7 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | --- | --- |
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
-| `O2`, `O3` | the O1 pipeline with `sroa` in front of each `mem2reg`; more passes come in later parts of milestone 6 |
+| `O2`, `O3` | the O1 pipeline with `sroa` in front of each `mem2reg`, and `gvn`, `dse` in place of `cse`; more passes come in later parts of milestone 6 |
 | `Os`, `Oz` | the O2 pipeline, inlining only callees of up to 10 instructions |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
@@ -81,7 +81,7 @@ Besides `opt::dominators`, passes can ask the analysis manager for:
   - an alloca whose address does not escape (it is only loaded from, stored to, offset and
     compared) aliases nothing that is not derived from it, and no call can access it.
 
-  The memory passes in the next part of milestone 6 (GVN, DSE) are its first users.
+  `gvn` and `dse` use it.
 
 ## Passes
 
@@ -157,6 +157,58 @@ casts, select, `ptradd`), keyed by opcode, type, flags, predicate and operands (
 commutative operations). An operation that a dominating identical one already computed reuses
 its result. Divisions qualify, since the dominating one already ran without trapping. Loads,
 calls and `freeze` never do.
+
+### `gvn`: global value numbering
+
+Replaces an instruction whose value is already available. Instructions are visited in reverse
+post-order, and a value is available at a point when an instruction that runs before it on
+every path (one that dominates it) computes it:
+
+- a **pure** instruction (arithmetic, compares, casts, selects, `ptradd`, and divisions, since a
+  dominating identical division has already run without trapping) with the same opcode, flags,
+  types and operands, commutative operands in either order;
+- a **load** of the same type from the same address (the same pointer, or the same object and
+  constant offset), when an earlier load read those bytes or a store wrote them, and nothing
+  that may write them runs in between. "In between" covers every block on a path from the
+  earlier instruction to the load; alias analysis decides what may write (stores that may
+  overlap, calls that may access the bytes). The search gives up beyond 256 blocks.
+
+When no single instruction dominates, GVN looks at the end of each predecessor of the block:
+
+- if every predecessor has the value, it becomes a new block parameter, and each edge passes
+  its value;
+- if all but one have it, and that predecessor only jumps to this block, the instruction is
+  copied to the end of that predecessor first: **partial redundancy elimination**. A load is
+  copied only when it runs whenever its block runs (nothing before it in the block can trap or
+  call), and only when nothing before it in the block may write its bytes. Divisions that may
+  trap are never copied.
+
+The values at the ends of predecessors include values from later in the function, so a
+loop header's predecessors are its preheader and its latches. A load or expression in the
+header that the loop does not change moves to the preheader and is carried around the loop;
+a load of a cell the loop updates becomes a loop-carried value, and only the store remains in
+the loop. Operands must be available in the predecessors, so an instruction that uses one of
+its block's own parameters is not merged (that would need translating the operands into each
+predecessor).
+
+At O2 and above, `gvn` replaces `cse`.
+
+### `dse`: dead store elimination
+
+Deletes a non-volatile store when nothing can read what it wrote:
+
+1. A later store in the same block writes every byte it wrote, and nothing in between may read
+   them (a load that may overlap, or a call that may access them).
+2. It writes to an alloca whose address does not escape, and no load from that alloca can run
+   after it on any path. A backward data-flow analysis over the CFG finds which allocas may
+   still be read at the end of each block. Calls cannot read such allocas.
+3. It stores a value that was loaded from the same address in the same block, with nothing in
+   between that may write it.
+
+LIL has no `memcpy` instruction: a copy of a struct is an aggregate load and store, so GVN and
+DSE together do the work of a memcpy optimizer. A load from a temporary that a struct was
+copied into is forwarded from the copy's load, and the stores to the temporary, now unread,
+are deleted.
 
 ### `inline`: a small inliner
 

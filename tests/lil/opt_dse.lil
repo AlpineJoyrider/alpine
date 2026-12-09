@@ -1,0 +1,121 @@
+; RUN: opt dse
+; DSE deletes stores that nothing can read.
+
+extern func @use(ptr)
+extern func @opaque()
+
+; A store overwritten before anything reads it.
+func @overwrite(ptr %p, i64 %x) {
+entry:
+    store i64 %x, %p
+    store i64 1, %p
+    ret
+}
+
+; CHECK: func @overwrite(ptr %p, i64 %x) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     store i64 1, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; %q may be %p, so the first store may be read.
+func @read_between(ptr %p, ptr %q) -> i64 {
+entry:
+    store i64 1, %p
+    %v = load i64, %q
+    store i64 2, %p
+    ret %v
+}
+
+; CHECK: func @read_between(ptr %p, ptr %q) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     store i64 1, %p
+; CHECK-NEXT:     %v = load i64, %q
+; CHECK-NEXT:     store i64 2, %p
+; CHECK-NEXT:     ret %v
+; CHECK-NEXT: }
+
+; Only a store that covers every byte of an earlier one kills it.
+func @partial(ptr %p) {
+entry:
+    store i64 1, %p
+    store i32 2, %p
+    %p4 = ptradd %p, i64 4
+    store i32 3, %p4
+    store i32 4, %p
+    ret
+}
+
+; CHECK: func @partial(ptr %p) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     store i64 1, %p
+; CHECK-NEXT:     %p4 = ptradd %p, i64 4
+; CHECK-NEXT:     store i32 3, %p4
+; CHECK-NEXT:     store i32 4, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; Stores to a slot that does not escape, with no load after them, are dead.
+func @unread_slot(i64 %x) -> i64 {
+entry:
+    %s = alloca i64
+    %t = alloca i64
+    store i64 %x, %s
+    store i64 %x, %t
+    %v = load i64, %t
+    store i64 9, %t
+    call void @opaque()
+    ret %v
+}
+
+; CHECK: func @unread_slot(i64 %x) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %s = alloca i64
+; CHECK-NEXT:     %t = alloca i64
+; CHECK-NEXT:     store i64 %x, %t
+; CHECK-NEXT:     %v = load i64, %t
+; CHECK-NEXT:     call void @opaque()
+; CHECK-NEXT:     ret %v
+; CHECK-NEXT: }
+
+; A slot whose address escaped may be read by any call.
+func @escaped(i64 %x) {
+entry:
+    %s = alloca i64
+    call void @use(ptr %s)
+    store i64 %x, %s
+    call void @opaque()
+    ret
+}
+
+; CHECK: func @escaped(i64 %x) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %s = alloca i64
+; CHECK-NEXT:     call void @use(ptr %s)
+; CHECK-NEXT:     store i64 %x, %s
+; CHECK-NEXT:     call void @opaque()
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; Storing back a value loaded from the same address does nothing, unless the address may
+; have been written in between.
+func @same_value(ptr %p, ptr %q) {
+entry:
+    %v = load i64, %p
+    store i64 7, %q
+    store i64 %v, %p
+    %w = load i64, %p
+    %p2 = ptradd %p, i64 0
+    store i64 %w, %p2
+    ret
+}
+
+; CHECK: func @same_value(ptr %p, ptr %q) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     store i64 7, %q
+; CHECK-NEXT:     store i64 %v, %p
+; CHECK-NEXT:     %w = load i64, %p
+; CHECK-NEXT:     %p2 = ptradd %p, i64 0
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
