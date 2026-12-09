@@ -39,6 +39,17 @@ bool canonicalize_loops(lil::function& f);
 /// false, changing nothing, when some use is not dominated by an exit block.
 bool form_lcssa(const loop& l, const lil::dominator_tree& dom);
 
+/// A copy of a loop's blocks, made by clone_loop.
+struct loop_copy {
+    std::unordered_map<const lil::basic_block*, lil::basic_block*> blocks;
+    std::unordered_map<const lil::value*, lil::value*> values;
+};
+
+/// Copies every block of the loop, with its parameters and instructions, at the end of the
+/// function. Operands and branch targets inside the loop refer to the copies; values and
+/// blocks outside it are kept. The copies' names get suffix.
+loop_copy clone_loop(const loop& l, std::string_view suffix);
+
 /// Deletes a block that nothing branches to any more, with its instructions. Values it
 /// defines must have no uses outside it.
 void delete_block(lil::basic_block* b);

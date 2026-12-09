@@ -46,6 +46,9 @@ struct aliases {
 /// "dce": deletes instructions whose results are unused and that have no other effect, and
 /// block parameters whose values are never used.
 [[nodiscard]] std::unique_ptr<function_pass> create_dce();
+/// "indvars": computes values a loop passes out from its induction variables directly after
+/// the loop, when its trip count is constant, and deletes loops left with no effect.
+[[nodiscard]] std::unique_ptr<function_pass> create_indvars();
 /// "jump-threading": sends an edge whose arguments decide the branch at the end of a small
 /// block to a copy of the block that jumps straight to the successor.
 [[nodiscard]] std::unique_ptr<function_pass> create_jump_threading();
@@ -57,6 +60,16 @@ struct aliases {
 [[nodiscard]] std::unique_ptr<function_pass> create_loop_rotate();
 /// "loop-simplify": gives every loop a preheader and exit blocks entered only from the loop.
 [[nodiscard]] std::unique_ptr<function_pass> create_loop_simplify();
+/// "loop-strength-reduce": turns addresses and multiplications that grow by a constant each
+/// trip into induction variables of their own.
+[[nodiscard]] std::unique_ptr<function_pass> create_lsr();
+/// Instructions (trips times body size) up to which loops are unrolled: at O2, and at O3.
+inline constexpr usize unroll_budget = 160;
+inline constexpr usize unroll_budget_large = 400;
+/// "loop-unroll": unrolls loops with a constant trip count fully when trips times size is at
+/// most budget, and otherwise, if partial, by a factor of 8, 4 or 2 that divides the count.
+[[nodiscard]] std::unique_ptr<function_pass> create_loop_unroll(usize budget = unroll_budget,
+                                                                bool partial = false);
 /// "loop-unswitch": copies small loops that branch on a loop-invariant condition, one copy for
 /// each value of the condition.
 [[nodiscard]] std::unique_ptr<function_pass> create_loop_unswitch();

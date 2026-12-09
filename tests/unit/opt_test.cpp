@@ -6,6 +6,7 @@
 #include "alpine/lil/verifier.hpp"
 #include "alpine/opt/pass.hpp"
 #include "alpine/opt/passes.hpp"
+#include "alpine/opt/scev.hpp"
 
 #include <algorithm>
 
@@ -106,10 +107,10 @@ ALPINE_TEST(opt, parse_pipeline) {
     CHECK(bad.error() == "unknown pass 'mystery'");
 
     CHECK((opt::registered_passes() ==
-           std::vector<std::string_view>{"cse", "dce", "dse", "gvn", "inline", "instcombine",
-                                         "jump-threading", "licm", "loop-rotate", "loop-simplify",
-                                         "loop-unswitch", "mem2reg", "sccp", "simplify-cfg",
-                                         "sroa"}));
+           std::vector<std::string_view>{
+               "cse", "dce", "dse", "gvn", "indvars", "inline", "instcombine", "jump-threading",
+               "licm", "loop-rotate", "loop-simplify", "loop-strength-reduce", "loop-unroll",
+               "loop-unswitch", "mem2reg", "sccp", "simplify-cfg", "sroa"}));
     // O2 adds SROA in front of each mem2reg, replaces CSE with GVN and DSE, and ends with the
     // loop passes.
     std::vector<std::string_view> o2 = opt::default_pipeline(opt::level::o2).pass_names();
@@ -126,15 +127,18 @@ ALPINE_TEST(opt, parse_pipeline) {
         o2_expected.push_back(name);
     }
     for (std::string_view name :
-         {"loop-rotate", "licm", "loop-unswitch", "sccp", "simplify-cfg", "instcombine",
-          "jump-threading", "simplify-cfg", "gvn", "dse", "dce", "simplify-cfg"}) {
+         {"loop-rotate", "licm", "loop-unswitch", "indvars", "loop-unroll", "sccp", "simplify-cfg",
+          "instcombine", "jump-threading", "simplify-cfg", "gvn", "dse", "loop-strength-reduce",
+          "dce", "simplify-cfg"}) {
         o2_expected.push_back(name);
     }
     CHECK(o2 == o2_expected);
-    // Os leaves out unswitching, which grows the code.
+    // Os leaves out unswitching and unrolling, which grow the code.
     std::vector<std::string_view> os = opt::default_pipeline(opt::level::os).pass_names();
     CHECK(std::ranges::find(os, "loop-unswitch") == os.end());
+    CHECK(std::ranges::find(os, "loop-unroll") == os.end());
     CHECK(std::ranges::find(os, "licm") != os.end());
+    CHECK(std::ranges::find(os, "indvars") != os.end());
 }
 
 ALPINE_TEST(opt, analyses_are_cached_until_invalidated) {
@@ -401,4 +405,84 @@ entry:
     opt::memory_location loc = opt::alias_analysis::location_of(store);
     CHECK(loc.pointer == v("a8"));
     CHECK_EQ(loc.size, u64{8});
+}
+
+ALPINE_TEST(opt, scalar_evolution) {
+    // %i counts up from 2 by 3, %k down from %n by 1; %j is not an induction variable.
+    loaded l(R"(
+func @f(i64 %n, ptr %p) {
+entry:
+    jmp head(2, %n, 1)
+head(i64 %i, i64 %k, i64 %j):
+    %a = shl i64 %i, 2
+    %b = add i64 %a, %n
+    %c = sub i64 %b, 7
+    %d = mul i64 %i, %k
+    %i1 = add i64 %i, 3
+    %k1 = sub i64 %k, 1
+    %j1 = mul i64 %j, 2
+    %more = icmp.ult i64 %i1, 20
+    br %more, head(%i1, %k1, %j1), done
+done:
+    ret
+}
+
+func @g(i64 %n) {
+entry:
+    jmp head(0)
+head(i64 %i):
+    %i1 = add i64 %i, 1
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1), done
+done:
+    ret
+}
+)");
+    REQUIRE(l.m != nullptr);
+    lil::function& f = *l.m->find_function("f");
+    lil::dominator_tree dom(f);
+    opt::loop_info loops(f, dom);
+    REQUIRE(loops.top_level().size() == usize{1});
+    opt::scalar_evolution se(*loops.top_level()[0]);
+    REQUIRE(se.canonical());
+    CHECK(se.latch() == block_named(f, "head"));
+    CHECK(se.exit() == block_named(f, "done"));
+    REQUIRE(se.inductions().size() == usize{2});
+    lil::basic_block* head = block_named(f, "head");
+    const opt::induction* i = se.induction_of(head->params()[0]);
+    const opt::induction* k = se.induction_of(head->params()[1]);
+    REQUIRE(i != nullptr);
+    REQUIRE(k != nullptr);
+    CHECK(se.induction_of(head->params()[2]) == nullptr);
+    CHECK(i->step == apint(64, 3));
+    CHECK(k->step == apint::all_ones(64));
+    CHECK(k->init == f.arg(0));
+
+    // %c = 4 * %i + %n - 7.
+    std::optional<opt::affine> c = se.evaluate(instruction_named(f, "c"), *i);
+    REQUIRE(c.has_value());
+    CHECK(c->scale == apint(64, 4));
+    CHECK(c->constant == apint::from_i64(64, -7));
+    REQUIRE(c->terms.size() == usize{1});
+    CHECK(c->terms[0].first == f.arg(0));
+    CHECK(c->terms[0].second == apint(64, 1));
+    std::optional<opt::affine> a = se.evaluate(instruction_named(f, "a"), *i);
+    REQUIRE(a.has_value());
+    CHECK(!a->same_offset(*c));
+    // %i * %k multiplies two variables, and %k is not invariant with respect to %i.
+    CHECK(!se.evaluate(instruction_named(f, "d"), *i).has_value());
+    CHECK(!se.evaluate(instruction_named(f, "k1"), *i).has_value());
+
+    // 2, 5, 8, 11, 14, 17 continue; 20 leaves: six trips.
+    CHECK(se.trip_count(100) == std::optional<u64>(6));
+    CHECK(!se.trip_count(5).has_value());
+
+    // A limit that is not a constant gives no trip count.
+    lil::function& g = *l.m->find_function("g");
+    lil::dominator_tree gdom(g);
+    opt::loop_info gloops(g, gdom);
+    opt::scalar_evolution gse(*gloops.top_level()[0]);
+    REQUIRE(gse.canonical());
+    CHECK(gse.inductions().size() == usize{1});
+    CHECK(!gse.trip_count(1000).has_value());
 }

@@ -1,0 +1,91 @@
+; RUN: opt indvars,instcombine,simplify-cfg
+; For loops with a constant trip count, values passed out of the loop that follow an
+; induction variable are computed directly after it, and loops left without effect are deleted.
+
+; The loop only counts: after it, the count is computed directly, and the loop, now without
+; effect, is deleted.
+func @count_up() -> i64 {
+entry:
+    jmp head(0, 5)
+head(i64 %i, i64 %j):
+    %i1 = add i64 %i, 1
+    %j1 = add i64 %j, 3
+    %more = icmp.slt i64 %i1, 10
+    br %more, head(%i1, %j1), done(%j1)
+done(i64 %r):
+    %r2 = mul i64 %r, 2
+    ret %r2
+}
+
+; CHECK: func @count_up() -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 70
+; CHECK-NEXT: }
+
+; An exit value with a loop-invariant part is computed from it after the loop.
+func @with_base(i64 %base) -> i64 {
+entry:
+    jmp head(0)
+head(i64 %i):
+    %i1 = add i64 %i, 1
+    %v = mul i64 %i, 4
+    %w = add i64 %v, %base
+    %more = icmp.ult i64 %i1, 100
+    br %more, head(%i1), done(%w)
+done(i64 %r):
+    ret %r
+}
+
+; CHECK: func @with_base(i64 %base) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %0 = add i64 %base, 396
+; CHECK-NEXT:     ret %0
+; CHECK-NEXT: }
+
+; A loop with a store is kept, but its exit value is still computed after it.
+func @stores(ptr %p) -> i64 {
+entry:
+    jmp head(0)
+head(i64 %i):
+    store i64 %i, %p
+    %i1 = add i64 %i, 2
+    %more = icmp.ne i64 %i1, 20
+    br %more, head(%i1), done(%i1)
+done(i64 %r):
+    ret %r
+}
+
+; CHECK: func @stores(ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0)
+; CHECK-NEXT: head(i64 %i):
+; CHECK-NEXT:     store i64 %i, %p
+; CHECK-NEXT:     %i1 = add i64 %i, 2
+; CHECK-NEXT:     %more = icmp.ne i64 %i1, 20
+; CHECK-NEXT:     br %more, head(%i1), done(%i1)
+; CHECK-NEXT: done(i64 %r):
+; CHECK-NEXT:     ret 20
+; CHECK-NEXT: }
+
+; The trip count depends on an argument: nothing changes.
+func @unknown(i64 %n) -> i64 {
+entry:
+    jmp head(0)
+head(i64 %i):
+    %i1 = add i64 %i, 1
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1), done(%i1)
+done(i64 %r):
+    ret %r
+}
+
+; CHECK: func @unknown(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0)
+; CHECK-NEXT: head(i64 %i):
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.slt i64 %i1, %n
+; CHECK-NEXT:     br %more, head(%i1), done(%i1)
+; CHECK-NEXT: done(i64 %r):
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }

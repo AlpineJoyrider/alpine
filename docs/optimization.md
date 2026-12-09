@@ -34,18 +34,22 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | --- | --- |
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
-| `O2`, `O3` | the O1 pipeline with `sroa` in front of each `mem2reg` and `gvn`, `dse` in place of `cse`, then the loop passes; more come in later parts of milestone 6 |
-| `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, inlining only callees of up to 10 instructions |
+| `O2` | the O1 pipeline with `sroa` in front of each `mem2reg` and `gvn`, `dse` in place of `cse`, then the loop passes; more come in later parts of milestone 6 |
+| `O3` | the O2 pipeline with a larger unrolling budget, and partial unrolling |
+| `Os`, `Oz` | the O2 pipeline without `loop-unswitch` and `loop-unroll`, inlining only callees of up to 10 instructions |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
 `simplify-cfg`. It runs before inlining, so callees are measured after they are simplified, and
 again after, so inlined code is simplified in its new context.
 
-The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, then a cleanup: `sccp`,
-`simplify-cfg`, `instcombine`, `jump-threading`, `simplify-cfg`, `gvn`, `dse`, `dce`,
-`simplify-cfg`. Rotation comes first so that the first block of each loop runs whenever the
-loop does, which lets LICM move its loads out; unswitching comes after LICM, which may have
-made a condition invariant.
+The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, `indvars`, `loop-unroll`, then a
+cleanup: `sccp`, `simplify-cfg`, `instcombine`, `jump-threading`, `simplify-cfg`, `gvn`, `dse`,
+and finally `loop-strength-reduce`, `dce`, `simplify-cfg`. Rotation comes first so that the
+first block of each loop runs whenever the loop does, which lets LICM move its loads out;
+unswitching comes after LICM, which may have made a condition invariant. `indvars` runs before
+unrolling so that loops it deletes are not unrolled, and the cleanup folds the unrolled copies.
+Strength reduction comes last, because the multiplications it replaces are what GVN and
+instcombine simplify best.
 
 From `-O1` up, the backend also uses its O1 strategy: linear-scan register allocation (see
 [code generation](codegen.md)).
@@ -88,6 +92,21 @@ Besides `opt::dominators`, passes can ask the analysis manager for:
     compared) aliases nothing that is not derived from it, and no call can access it.
 
   `gvn` and `dse` use it.
+
+Loop passes also use **`opt::scalar_evolution`** (in `alpine/opt/scev.hpp`), built for one
+loop with a preheader and a single latch rather than through the analysis manager:
+
+- **Induction variables** are integer header parameters whose value on the back edge is the
+  parameter plus or minus constants, directly or through a chain of `add`s and `sub`s (as
+  unrolling leaves). Each has a start (the preheader's argument) and a constant step; all
+  arithmetic wraps at the variable's width.
+- **`evaluate(v, iv)`** expresses a value as an affine function of one variable:
+  `scale * iv + constant + sum of coefficient * invariant`, through `add`, `sub`, and `mul` and
+  `shl` by constants.
+- **`trip_count(limit)`** finds how many times the body runs when the latch is the only block
+  that leaves the loop and the exit test depends only on variables with constant starts: it
+  steps the variables through the test with constant folding, up to `limit` trips. Stepping
+  instead of solving keeps it exact for any predicate and for counters that wrap.
 
 ## Passes
 
@@ -314,6 +333,47 @@ flag. The block must have at most six instructions besides the branch, none with
 or loads, and none of its values may be used outside it (the copies would not dominate those
 uses). Blocks that are no longer reached are removed by CFG simplification.
 
+### `indvars`: exit values and loop deletion
+
+For a loop with a constant trip count, a value that code after the loop uses and that is an
+affine function of an induction variable is replaced there by its closed form: the variable's
+last value is `start + (trips - 1) * step`, computed at compile time, plus the invariant terms,
+computed after the loop. A loop then left without effects (no stores, calls, or other
+instructions that may have side effects or trap) and with no value used after it is deleted:
+its preheader jumps straight to the exit. Loops are stepped through at most 65,536 trips.
+
+### `loop-unroll`: loop unrolling
+
+Copies the body of a loop with a constant trip count:
+
+- **Fully**, when it runs at most 64 times and trips times its size is within the budget (160
+  instructions, 400 at `O3`): the copies run one after the other, and the last one leaves the
+  loop. The exit tests of the others become constant and are folded by the cleanup.
+- **Partially**, at `O3` only, when full unrolling does not fit: by 8, 4 or 2 copies, the
+  largest that divides the trip count and fits the budget. Only the last copy keeps the exit
+  test, since the trip count is a multiple of the factor.
+
+Innermost loops go first, so an inner loop unrolled fully can make its outer loop small enough
+to unroll. The loop is put in loop-closed SSA form first so that each copy passes its own
+values to the exit.
+
+### `loop-strength-reduce`: strength reduction
+
+Values that grow by a constant each trip become induction variables of their own, so the loop
+adds instead of multiplying:
+
+- `ptradd base, offset`, with an invariant base and an offset that is an affine function of an
+  induction variable, becomes a pointer that starts at `base + offset(start)` in the preheader
+  and moves by `scale * step` each trip.
+- A `mul` or `shl` that is an affine function of an induction variable becomes an integer
+  variable that grows by `scale * step`.
+
+Values whose functions differ only by a constant (`p + 8i` and `p + 8i + 8`, as an unrolled
+loop has) share one variable plus a constant offset, which the backend folds into the address.
+Only innermost loops are reduced, with at most four new variables each, to bound register
+pressure. The update goes just before the exit test's compare, so the backend can still fuse
+the compare with the branch.
+
 ### `simplify-cfg`: CFG simplification
 
 Repeats these until nothing changes:
@@ -331,17 +391,22 @@ Repeats these until nothing changes:
 
 - `RUN: opt <pipeline>` file tests run a pipeline and match the printed LIL against `CHECK`
   lines (`tests/lil/opt_*.lil`). The printed result must also parse and verify.
-- Every `RUN: run` test runs three times: unoptimized, after `-O1` and after `-O2`. Each run is
-  interpreted and, on x86-64 Linux, also compiled and run natively; all six outputs must
-  match. A test whose unoptimized run fails (a trap or undefined behavior) is not compared
+- Every `RUN: run` test runs five times: unoptimized, and after `-O1`, `-O2`, `-O3` and `-Os`.
+  Each run is interpreted and, on x86-64 Linux, also compiled and run natively; all ten
+  outputs must match. A test whose unoptimized run fails (a trap or undefined behavior) is not compared
   after optimization, since the
   optimizer may assume undefined behavior does not happen. The function a test calls is made
   external first, as an entry point, so the inliner keeps it.
 - Unit tests in `tests/unit/opt_test.cpp` cover pipeline parsing, analysis caching and
-  invalidation, verify-each, loop nests and alias queries.
+  invalidation, verify-each, loop nests, alias queries and scalar evolution.
 - `tests/lil/run_loops.lil` runs loops whose loads must not run when the loop does not (with a
   null pointer), loops with several exits, values used after loops, invariant conditions read
   from memory, aliasing stores, and short-circuit flags, before and after optimization.
+- `tests/lil/run_induction.lil` runs loops with induction variables: an `i8` counter that wraps,
+  downward loops over memory, unrolled loops that also leave early, exit values, deleted
+  loops, nested loops, loops long enough to be unrolled partially at `-O3`, and addresses that
+  share a strength-reduced pointer. Its counts are arguments of `@main`, so that inlining
+  cannot turn them into constants.
 - `tests/unit/opt_exhaustive_test.cpp` uses the interpreter as the reference:
   - `opt::fold` must agree with the interpreter for every integer binary operation and flag
     combination and every compare predicate, on every pair of `i4` inputs, poison included.
@@ -355,7 +420,7 @@ Repeats these until nothing changes:
 ## Benchmarks
 
 `bench/run.sh <alpine executable> [C compiler] [runs]` builds each benchmark in `bench/` with
-Alpine at `-O0`, `-O1` and `-O2`, and its C version in `bench/c/` with the C compiler at `-O0`,
+Alpine at `-O0` to `-O3`, and its C version in `bench/c/` with the C compiler at `-O0`,
 `-O1` and `-O2`, runs every build, and prints a Markdown table of the best run times. It fails
 if any build prints a different result. The benchmarks are small programs, each stressing one
 thing: recursive calls (`fib`), integer loops (`collatz`), byte arrays in memory (`sieve`),

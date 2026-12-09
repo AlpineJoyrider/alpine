@@ -101,7 +101,7 @@ O1 uses the same instruction selection and replaces the O0 register allocator.
   times more inside loops. Spilled values live in stack slots for their whole life and go
   through `r10` and `r11`, as at O0. Copies between equal registers are deleted.
 - **Instruction selection improvements (all levels):** constant right operands of `add`, `sub`,
-  `and`, `or`, `xor` and `cmp` are immediates; a compare right before the `br` that uses it sets
+  `and`, `or`, `xor` and `cmp`, and constant offsets of `ptradd`, are immediates; a compare right before the `br` that uses it sets
   the flags for the branch directly (`cmp; jcc` instead of `cmp; setcc; test; jcc`); a constant
   divisor other than -1 skips the signed-overflow check; and blocks fall through to the next one
   instead of jumping, inverting a conditional jump when that lets it fall through. A jump to a

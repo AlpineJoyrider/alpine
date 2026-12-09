@@ -75,37 +75,14 @@ private:
             return false;
         }
 
-        lil::function& f = *pre->parent();
-        lil::module& m = *f.parent();
-        std::unordered_map<const lil::basic_block*, lil::basic_block*> blocks;
-        std::unordered_map<const lil::value*, lil::value*> values;
-        for (lil::basic_block* b : l.blocks()) {
-            lil::basic_block* copy = f.create_block(std::string(b->name()) + ".unswitched");
-            blocks[b] = copy;
-            for (lil::block_param* p : b->params()) {
-                values[p] = copy->add_param(p->ty(), p->name());
-            }
-        }
-        auto map_value = [&](lil::value* v) {
-            auto it = values.find(v);
-            return it == values.end() ? v : it->second;
-        };
-        auto map_block = [&](lil::basic_block* b) {
-            auto it = blocks.find(b);
-            return it == blocks.end() ? b : it->second;
-        };
+        lil::module& m = *pre->parent()->parent();
+        detail::loop_copy copy = detail::clone_loop(l, ".unswitched");
+        auto& blocks = copy.blocks;
         lil::builder bld(m);
-        // Blocks in reverse post-order, so definitions are copied before their uses.
-        for (lil::basic_block* b : l.blocks()) {
-            bld.set_insert_point(blocks[b]);
-            for (lil::instruction& i : b->instructions()) {
-                values[&i] = bld.clone(i, map_value, map_block);
-            }
-        }
         // In the original the condition is true, in the copy false.
         std::unordered_set<const lil::basic_block*> copies;
-        for (const auto& [original, copy] : blocks) {
-            copies.insert(copy);
+        for (const auto& [original, clone] : blocks) {
+            copies.insert(clone);
         }
         std::vector<lil::use*> uses;
         for (lil::use* u = condition->first_use(); u != nullptr; u = u->next_use()) {

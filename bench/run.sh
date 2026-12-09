@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds every benchmark with Alpine at -O0, -O1 and -O2, and with a C compiler at -O0, -O1
+# Builds every benchmark with Alpine at -O0 to -O3, and with a C compiler at -O0, -O1
 # and -O2 when one is found, runs each build, checks that they all print the same output, and
 # prints a Markdown table of the best run time of each.
 #
@@ -15,7 +15,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-alpine_levels=(O0 O1 O2)
+alpine_levels=(O0 O1 O2 O3)
 c_levels=(O0 O1 O2)
 benchmarks=(fib collatz sieve matmul particles)
 

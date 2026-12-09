@@ -1,0 +1,217 @@
+; RUN: run @main 8 3 5
+; Loops with induction variables, checked by running them before and after optimization:
+; counts that wrap around, downward loops over memory, unrolled loops that can also leave
+; early, exit values computed after the loop, loops deleted for having no effect, and inner
+; loops unrolled inside outer ones. The counts come in as arguments so that inlining cannot
+; make them constants. Loops of 100 and 66 trips are too long to unroll fully, so -O3 unrolls
+; them by 4 and by 2.
+
+extern func @print_i64(i64)
+
+global @data : [8 x i64] = zeroinit
+global @big : [100 x i64] = zeroinit
+
+; Fills @data with i * i - 3.
+func @fill() {
+entry:
+    jmp head(0)
+head(i64 %i):
+    %sq = mul i64 %i, %i
+    %v = sub i64 %sq, 3
+    %o = shl i64 %i, 3
+    %a = ptradd @data, i64 %o
+    store i64 %v, %a
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, 8
+    br %more, head(%i1), done
+done:
+    ret
+}
+
+; An i8 counter from 250 by 3 that wraps past 255 many times before it reaches 5: 89 trips.
+func @wrapping() -> i64 {
+entry:
+    jmp head(250, 0)
+head(i8 %c, i64 %trips):
+    %c1 = add i8 %c, 3
+    %t1 = add i64 %trips, 1
+    %more = icmp.ne i8 %c1, 5
+    br %more, head(%c1, %t1), done(%t1, %c1)
+done(i64 %r, i8 %last):
+    %l = zext i8 %last to i64
+    %r100 = mul i64 %r, 100
+    %s = add i64 %r100, %l
+    ret %s
+}
+
+; Sums @data from index %n - 1 down to 0, through addresses that move backwards.
+func @sum_down(i64 %n) -> i64 {
+entry:
+    %start = sub i64 %n, 1
+    jmp head(%start, 0)
+head(i64 %i, i64 %sum):
+    %o = mul i64 %i, 8
+    %a = ptradd @data, i64 %o
+    %v = load i64, %a
+    %sum1 = add i64 %sum, %v
+    %i1 = sub i64 %i, 1
+    %more = icmp.sge i64 %i1, 0
+    br %more, head(%i1, %sum1), done(%sum1)
+done(i64 %r):
+    ret %r
+}
+
+; Six trips at most, but leaves early at the first element above %limit.
+func @find_above(i64 %limit) -> i64 {
+entry:
+    jmp head(0)
+head(i64 %i):
+    %o = shl i64 %i, 3
+    %a = ptradd @data, i64 %o
+    %v = load i64, %a
+    %found = icmp.sgt i64 %v, %limit
+    br %found, hit(%i), latch
+latch:
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, 6
+    br %more, head(%i1), miss
+hit(i64 %at):
+    ret %at
+miss:
+    ret -1
+}
+
+; The inner loop (4 trips) is unrolled inside the outer one; the counts are used after both.
+func @nested(i64 %n) -> i64 {
+entry:
+    jmp outer(0, 0)
+outer(i64 %i, i64 %acc):
+    jmp inner(0, %acc)
+inner(i64 %j, i64 %a):
+    %ij = mul i64 %i, %j
+    %a1 = add i64 %a, %ij
+    %j1 = add i64 %j, 1
+    %more = icmp.ult i64 %j1, 4
+    br %more, inner(%j1, %a1), outer_latch(%a1, %j1)
+outer_latch(i64 %acc1, i64 %jn):
+    %i1 = add i64 %i, 1
+    %again = icmp.slt i64 %i1, %n
+    br %again, outer(%i1, %acc1), done(%acc1, %jn, %i1)
+done(i64 %r, i64 %jlast, i64 %ilast):
+    %r1000 = mul i64 %r, 1000
+    %j10 = mul i64 %jlast, 10
+    %x = add i64 %r1000, %j10
+    %y = add i64 %x, %ilast
+    ret %y
+}
+
+; A loop with no effect whose count is unused: deleted, and the result is still right.
+func @dead_loop(i64 %x) -> i64 {
+entry:
+    jmp head(0)
+head(i32 %i):
+    %i1 = add i32 %i, 1
+    %more = icmp.ult i32 %i1, 1000
+    br %more, head(%i1), done
+done:
+    ret %x
+}
+
+; Sums data[i + 1] * 3 + data[i + %k] * 5 - data[i] for i below %n: three addresses that move
+; together, one with an invariant part.
+func @pairs(i64 %k, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %i1 = add i64 %i, 1
+    %o1 = shl i64 %i1, 3
+    %a1 = ptradd @data, i64 %o1
+    %v1 = load i64, %a1
+    %ik = add i64 %i, %k
+    %ok = mul i64 %ik, 8
+    %ak = ptradd @data, i64 %ok
+    %vk = load i64, %ak
+    %o0 = shl i64 %i, 3
+    %a0 = ptradd @data, i64 %o0
+    %v0 = load i64, %a0
+    %t1 = mul i64 %v1, 3
+    %tk = mul i64 %vk, 5
+    %t = add i64 %t1, %tk
+    %t0 = sub i64 %t, %v0
+    %sum1 = add i64 %sum, %t0
+    %more = icmp.slt i64 %i1, %n
+    br %more, head(%i1, %sum1), done(%sum1)
+done(i64 %r):
+    ret %r
+}
+
+; Stores i * 7 - 50 at each of the 100 slots of @big.
+func @fill_big() {
+entry:
+    jmp head(0)
+head(i64 %i):
+    %m = mul i64 %i, 7
+    %v = sub i64 %m, 50
+    %o = shl i64 %i, 3
+    %a = ptradd @big, i64 %o
+    store i64 %v, %a
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, 100
+    br %more, head(%i1), done
+done:
+    ret
+}
+
+; A weighted sum over the first 66 slots, with the index's last value used after the loop.
+func @weigh_big() -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %o = shl i64 %i, 3
+    %a = ptradd @big, i64 %o
+    %v = load i64, %a
+    %w = mul i64 %v, %i
+    %sum1 = add i64 %sum, %w
+    %i1 = add i64 %i, 1
+    %more = icmp.ne i64 %i1, 66
+    br %more, head(%i1, %sum1), done(%sum1, %i)
+done(i64 %r, i64 %last):
+    %r10 = mul i64 %r, 100
+    %x = add i64 %r10, %last
+    ret %x
+}
+
+func @main(i64 %eight, i64 %three, i64 %five) {
+entry:
+    call void @fill()
+    %a = call i64 @wrapping()
+    call void @print_i64(i64 %a)
+    %b = call i64 @sum_down(i64 %eight)
+    call void @print_i64(i64 %b)
+    %c = call i64 @sum_down(i64 %three)
+    call void @print_i64(i64 %c)
+    %d = call i64 @find_above(i64 10)
+    call void @print_i64(i64 %d)
+    %e = call i64 @find_above(i64 100)
+    call void @print_i64(i64 %e)
+    %f = call i64 @nested(i64 %five)
+    call void @print_i64(i64 %f)
+    %g = call i64 @dead_loop(i64 77)
+    call void @print_i64(i64 %g)
+    %two = sub i64 %three, 1
+    %p = call i64 @pairs(i64 %two, i64 %five)
+    call void @print_i64(i64 %p)
+    call void @fill_big()
+    %h = call i64 @weigh_big()
+    call void @print_i64(i64 %h)
+    ret
+}
+; CHECK: print: 8905
+; CHECK-NEXT: print: 116
+; CHECK-NEXT: print: -4
+; CHECK-NEXT: print: 4
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: 60045
+; CHECK-NEXT: print: 77
+; CHECK-NEXT: print: 480
+; CHECK-NEXT: print: 54840565

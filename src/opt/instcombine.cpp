@@ -157,6 +157,10 @@ private:
             return nullptr;
         }
         default:
+            if (i.op() == lil::opcode::ptradd) {
+                const apint* offset = int_of(i.operand(1));
+                return offset != nullptr && offset->is_zero() ? i.operand(0) : nullptr;
+            }
             return nullptr;
         }
     }

@@ -62,17 +62,21 @@ add_library(alpine
   src/opt/edges.cpp
   src/opt/fold.cpp
   src/opt/gvn.cpp
+  src/opt/indvars.cpp
   src/opt/inline.cpp
   src/opt/instcombine.cpp
   src/opt/jump_threading.cpp
   src/opt/licm.cpp
   src/opt/loop_rotate.cpp
+  src/opt/loop_unroll.cpp
   src/opt/loop_unswitch.cpp
   src/opt/loop_utils.cpp
   src/opt/loops.cpp
+  src/opt/lsr.cpp
   src/opt/mem2reg.cpp
   src/opt/pass_manager.cpp
   src/opt/sccp.cpp
+  src/opt/scev.cpp
   src/opt/simplify_cfg.cpp
   src/opt/sroa.cpp
   src/codegen/codegen.cpp
