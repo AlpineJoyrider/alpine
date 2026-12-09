@@ -387,6 +387,17 @@ private:
         }
         type_table& types = f.parent()->types();
         const type* t = i.ty();
+        // Aggregate values only move between memory, calls and returns.
+        if (t->is_aggregate() && i.op() != opcode::load && i.op() != opcode::call) {
+            fail(i, "only load and call produce aggregate values");
+        }
+        for (usize n = 0; n < i.operand_count(); ++n) {
+            bool allowed = (i.op() == opcode::store && n == 0) ||
+                           (i.op() == opcode::call && n > 0) || i.op() == opcode::ret;
+            if (i.operand(n)->ty()->is_aggregate() && !allowed) {
+                fail(i, "aggregate values can only be stored, passed to calls or returned");
+            }
+        }
         switch (category(i.op())) {
         case opcode_category::int_binary:
             if (!scalar_of(t)->is_integer()) {
@@ -475,14 +486,14 @@ private:
             break;
         case opcode::load:
             expect_type(i, i.operand(0), types.ptr(), "address");
-            if (!i.ty()->is_first_class() || i.aux_type() != i.ty()) {
-                fail(i, "can only load integers, floats, pointers or vectors");
+            if (!i.ty()->is_sized() || i.aux_type() != i.ty()) {
+                fail(i, "must load a sized type");
             }
             break;
         case opcode::store:
             expect_type(i, i.operand(1), types.ptr(), "address");
-            if (!i.operand(0)->ty()->is_first_class() || i.aux_type() != i.operand(0)->ty()) {
-                fail(i, "can only store integers, floats, pointers or vectors");
+            if (!i.operand(0)->ty()->is_sized() || i.aux_type() != i.operand(0)->ty()) {
+                fail(i, "must store a sized type");
             }
             break;
         case opcode::ptradd: {

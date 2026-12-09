@@ -298,6 +298,32 @@ void interpreter::write_bytes(allocation& a, u64 offset, const apint& bits, u64 
 
 std::expected<rt_value, std::string> interpreter::load(const type* t, u64 address, u64 align) {
     const data_layout& layout = module_.layout();
+    if (t->is_aggregate()) {
+        u64 size = layout.alloc_size(t);
+        u64 required = align != 0 ? align : layout.alignment(t);
+        if (address % required != 0) {
+            return fail("misaligned load of " + t->to_string() + " at an address not aligned to " +
+                        std::to_string(required));
+        }
+        if (size * 8 > apint::max_width) {
+            return fail("the interpreter does not support aggregate values of " +
+                        std::to_string(size) + " bytes");
+        }
+        auto a = find(address, size, false);
+        if (!a) {
+            return std::unexpected(a.error());
+        }
+        u64 offset = address - (*a)->base;
+        std::vector<u64> words((size + 7) / 8, 0);
+        rt_value v;
+        v.byte_poison.resize(size);
+        for (u64 i = 0; i < size; ++i) {
+            words[i / 8] |= u64{(*a)->bytes[offset + i]} << (8 * (i % 8));
+            v.byte_poison[i] = (*a)->poison[offset + i];
+        }
+        v.bits = size == 0 ? apint::zero(1) : apint::from_words(static_cast<u32>(size * 8), words);
+        return v;
+    }
     if (t->is_vector() || (t->is_float() && !is_supported_float(t))) {
         return fail("the interpreter does not support loading " + t->to_string() + " yet");
     }
@@ -320,12 +346,32 @@ std::expected<rt_value, std::string> interpreter::load(const type* t, u64 addres
             bits.bit_or(apint(bits.width(), (*a)->bytes[offset + i]).shl(static_cast<u32>(i * 8)));
         poison = poison || (*a)->poison[offset + i] != 0;
     }
-    return rt_value{bits.trunc(width), poison};
+    return rt_value{bits.trunc(width), poison, {}};
 }
 
 std::expected<void, std::string> interpreter::store(const type* t, const rt_value& v, u64 address,
                                                     u64 align) {
     const data_layout& layout = module_.layout();
+    if (t->is_aggregate()) {
+        u64 size = layout.alloc_size(t);
+        u64 required = align != 0 ? align : layout.alignment(t);
+        if (address % required != 0) {
+            return fail("misaligned store of " + t->to_string() + " at an address not aligned to " +
+                        std::to_string(required));
+        }
+        auto a = find(address, size, true);
+        if (!a) {
+            return std::unexpected(a.error());
+        }
+        u64 offset = address - (*a)->base;
+        for (u64 i = 0; i < size; ++i) {
+            u32 shift = static_cast<u32>(i * 8);
+            (*a)->bytes[offset + i] =
+                shift < v.bits.width() ? static_cast<u8>(v.bits.lshr(shift).low_u64()) : 0;
+            (*a)->poison[offset + i] = v.poison || (i < v.byte_poison.size() && v.byte_poison[i]);
+        }
+        return {};
+    }
     if (t->is_vector() || (t->is_float() && !is_supported_float(t))) {
         return fail("the interpreter does not support storing " + t->to_string() + " yet");
     }
@@ -362,6 +408,11 @@ std::expected<rt_value, std::string> interpreter::evaluate(frame& fr, const valu
     case value_kind::constant_null:
         return rt_value::of(apint::zero(pointer_bits));
     case value_kind::constant_poison:
+        if (v->ty()->is_aggregate()) {
+            rt_value r = rt_value::poisoned(1);
+            r.byte_poison.assign(module_.layout().alloc_size(v->ty()), 1);
+            return r;
+        }
         return rt_value::poisoned(value_bits(v->ty(), pointer_bits));
     case value_kind::global_variable:
     case value_kind::function:

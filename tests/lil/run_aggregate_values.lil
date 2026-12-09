@@ -1,0 +1,117 @@
+; RUN: run @main
+; Aggregate values: loaded, stored, passed to and returned from calls, in registers and in
+; memory, with padding bytes that stay poison.
+
+extern func @print_i64(i64)
+
+; {i8, i64} has 7 bytes of padding; the backend passes it in two registers.
+func @swap({i8, i64} %s) -> {i64, i8} {
+entry:
+    %in = alloca {i8, i64}
+    store {i8, i64} %s, %in
+    %a = load i8, %in
+    %bp = ptradd %in, i64 8
+    %b = load i64, %bp
+    %out = alloca {i64, i8}
+    store i64 %b, %out
+    %ap = ptradd %out, i64 8
+    store i8 %a, %ap
+    %r = load {i64, i8}, %out
+    ret %r
+}
+
+; 32 bytes: in memory, both as an argument and as a result.
+func @reverse([4 x i64] %v, i64 %extra) -> [4 x i64] {
+entry:
+    %in = alloca [4 x i64]
+    store [4 x i64] %v, %in
+    %out = alloca [4 x i64]
+    jmp loop(0)
+loop(i64 %i):
+    %done = icmp.eq i64 %i, 4
+    br %done, exit, body
+body:
+    %from = mul i64 %i, 8
+    %p = ptradd %in, i64 %from
+    %x = load i64, %p
+    %y = add i64 %x, %extra
+    %j = sub i64 3, %i
+    %to = mul i64 %j, 8
+    %q = ptradd %out, i64 %to
+    store i64 %y, %q
+    %next = add i64 %i, 1
+    jmp loop(%next)
+exit:
+    %r = load [4 x i64], %out
+    ret %r
+}
+
+; Floats and integers mixed: {f64, i32, f32} is SSE then INTEGER.
+func @mix({f64, i32, f32} %s) -> f64 {
+entry:
+    %in = alloca {f64, i32, f32}
+    store {f64, i32, f32} %s, %in
+    %d = load f64, %in
+    %ip = ptradd %in, i64 8
+    %i = load i32, %ip
+    %fp = ptradd %in, i64 12
+    %f = load f32, %fp
+    %i64 = sitofp i32 %i to f64
+    %f64 = fpext f32 %f to f64
+    %s1 = fadd f64 %d, %i64
+    %s2 = fadd f64 %s1, %f64
+    ret %s2
+}
+
+func @main() {
+entry:
+    %s = alloca {i8, i64}
+    store i8 7, %s
+    %sp = ptradd %s, i64 8
+    store i64 1000, %sp
+    %sv = load {i8, i64}, %s
+    %r = call {i64, i8} @swap({i8, i64} %sv)
+    %rs = alloca {i64, i8}
+    store {i64, i8} %r, %rs
+    %r0 = load i64, %rs
+    call void @print_i64(i64 %r0)
+    %r1p = ptradd %rs, i64 8
+    %r1 = load i8, %r1p
+    %r1x = zext i8 %r1 to i64
+    call void @print_i64(i64 %r1x)
+
+    %v = alloca [4 x i64]
+    store i64 1, %v
+    %v1 = ptradd %v, i64 8
+    store i64 2, %v1
+    %v2 = ptradd %v, i64 16
+    store i64 3, %v2
+    %v3 = ptradd %v, i64 24
+    store i64 4, %v3
+    %vv = load [4 x i64], %v
+    %w = call [4 x i64] @reverse([4 x i64] %vv, i64 10)
+    store [4 x i64] %w, %v
+    %w0 = load i64, %v
+    call void @print_i64(i64 %w0)
+    %w3 = load i64, %v3
+    call void @print_i64(i64 %w3)
+
+    %m = alloca {f64, i32, f32}
+    store f64 0.5, %m
+    %mi = ptradd %m, i64 8
+    store i32 20, %mi
+    %mf = ptradd %m, i64 12
+    store f32 0.25, %mf
+    %mv = load {f64, i32, f32}, %m
+    %mr = call f64 @mix({f64, i32, f32} %mv)
+    %mr100 = fmul f64 %mr, 100.0
+    %mri = fptosi f64 %mr100 to i64
+    call void @print_i64(i64 %mri)
+    ret
+}
+
+; CHECK: print: 1000
+; CHECK-NEXT: print: 7
+; CHECK-NEXT: print: 14
+; CHECK-NEXT: print: 11
+; CHECK-NEXT: print: 2075

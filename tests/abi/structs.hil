@@ -1,0 +1,69 @@
+// The SysV x86-64 C ABI for structs passed by value, checked against the system C compiler:
+// structs_main.c calls the exported functions here, and these call back into C.
+
+struct I2 { i32 a; i32 b; }            // one INTEGER eightbyte
+struct D2 { f64 x; f64 y; }            // SSE, SSE
+struct Mixed { i64 n; f64 d; }         // INTEGER, SSE
+struct F3 { f32 a; f32 b; f32 c; }     // SSE (two floats), SSE
+struct FI { f32 f; i32 i; }            // a float and an integer share an INTEGER eightbyte
+struct B3 { u8 a; u8 b; u8 c; }        // 3 bytes
+struct Big { i64 a; i64 b; i64 c; }    // MEMORY
+struct DIF { f64 d; i32 i; f32 f; }    // SSE, INTEGER
+struct Arr { [3]i16 v; }               // an array inside a struct
+struct Wide { i128 v; }                // INTEGER, INTEGER, aligned to 16
+struct Flag { bool on; i32 n; }
+
+export I2 swap_i2(I2 s) { return I2{s.b, s.a}; }
+export D2 scale_d2(D2 s, f64 k) { return D2{s.x * k, s.y * k}; }
+export Mixed mixed(i32 pad, Mixed m) { return Mixed{m.n + pad as i64, m.d * 2.0}; }
+export F3 rotate(F3 s) { return F3{s.c, s.a, s.b}; }
+export FI bump(FI s) { return FI{s.f + 1.0, s.i + 1}; }
+export B3 reverse(B3 s) { return B3{s.c, s.b, s.a}; }
+export Big add_big(Big s, i64 k) { return Big{s.a + k, s.b + k, s.c + k}; }
+export DIF dif(DIF s) { return DIF{s.d + 0.5, s.i * 2, s.f * 2.0}; }
+export Arr shift(Arr s) { return Arr{[3]i16{s.v[1], s.v[2], s.v[0]}}; }
+export Wide negate(Wide s) { return Wide{0 - s.v}; }
+export Flag toggle(Flag s) { return Flag{!s.on, s.n}; }
+
+// Six I2 fill rdi..r9, so the seventh goes on the stack, and Mixed, which needs an integer
+// register, goes on the stack as a whole.
+export i64 many(I2 a, I2 b, I2 c, I2 d, I2 e, I2 f, I2 g, Mixed h) {
+    return (a.a + b.a + c.a + d.a + e.a + f.a + g.a) as i64 * 1000 + h.n + h.d as i64;
+}
+
+// Four D2 fill xmm0..xmm7; the fifth and the f64 after it go on the stack.
+export f64 many_d(D2 a, D2 b, D2 c, D2 d, D2 e, f64 x) {
+    return a.x + b.x + c.x + d.x + e.x + x + e.y;
+}
+
+extern I2 c_swap_i2(I2 s);
+extern D2 c_scale_d2(D2 s, f64 k);
+extern Mixed c_mixed(I2 a, I2 b, I2 c, I2 d, I2 e, Mixed m);
+extern F3 c_rotate(F3 s);
+extern Big c_add_big(Big s, i64 k);
+extern DIF c_dif(DIF s);
+extern Wide c_negate(Wide s);
+extern i64 c_many(I2 a, I2 b, I2 c, I2 d, I2 e, I2 f, I2 g, Mixed h);
+
+// Returns 0, or the number of the first check that failed.
+export i32 call_c() {
+    I2 i = c_swap_i2(I2{1, 2});
+    if (i.a != 2 || i.b != 1) { return 1; }
+    D2 d = c_scale_d2(D2{1.5, -2.0}, 2.0);
+    if (d.x != 3.0 || d.y != -4.0) { return 2; }
+    I2 z = I2{0, 0};
+    Mixed m = c_mixed(z, z, z, z, I2{5, 0}, Mixed{40, 1.25});
+    if (m.n != 45 || m.d != 2.5) { return 3; }
+    F3 f = c_rotate(F3{1.0, 2.0, 3.0});
+    if (f.a != 3.0 || f.b != 1.0 || f.c != 2.0) { return 4; }
+    Big b = c_add_big(Big{1, 2, 3}, 10);
+    if (b.a != 11 || b.b != 12 || b.c != 13) { return 5; }
+    DIF x = c_dif(DIF{1.0, 7, 0.25});
+    if (x.d != 1.5 || x.i != 14 || x.f != 0.5) { return 6; }
+    Wide w = c_negate(Wide{5});
+    if (w.v != -5) { return 7; }
+    i64 n = c_many(I2{1, 0}, I2{2, 0}, I2{3, 0}, I2{4, 0}, I2{5, 0}, I2{6, 0}, I2{7, 0},
+                   Mixed{100, 0.5});
+    if (n != 28100) { return 8; }
+    return 0;
+}

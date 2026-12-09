@@ -67,9 +67,10 @@ A dependency-free C++23 native code generation library. This file records decisi
 15. **LTO:** LIL bitcode in `.alpine.lil` section (optional fat objects). Full LTO: merge, optimize,
     parallel codegen partitions. ThinLTO: per-module summaries, import decisions, parallel per-module
     optimization, content-hash cache. Native objects participate in symbol resolution. Alpine IR only.
-16. **ABI lowering:** at HIL->LIL using target ABI info (SysV x86-64, Win64, AAPCS64 + Apple, RISC-V LP64D,
-    full struct classification). Internal `fastcc`, `tailcc`, `coldcc`. ABI cross-tests against the system
-    C compiler when present (test-only).
+16. **ABI lowering:** in each backend, from LIL types (SysV x86-64, Win64, AAPCS64 + Apple, RISC-V LP64D,
+    full struct classification). LIL passes and returns structs and arrays by value, and LIL struct
+    types carry the C layout the classification needs. *(Revised 2026-12-09, decision 36.)* Internal
+    `fastcc`, `tailcc`, `coldcc`. ABI cross-tests against the system C compiler when present (test-only).
 
 ## Round 4: Optimization (agreed 2026-12-09)
 
@@ -139,6 +140,15 @@ settled while implementing milestone 3 and then agreed.
 33. **Only safe implicit conversions:** `^T` to `?^T` or `^const T`, and `never` to anything.
 34. **Every operation is defined:** `+ - *` wrap; division by zero and `MIN / -1` trap; shifts by
     the width or more trap; float-to-integer casts saturate (NaN gives 0).
-35. **Aggregates are values.** Internal Alpine functions pass structs and arrays by address
-    (caller-made copies, a hidden result pointer). C-visible (`extern`/`export`) signatures
-    reject them until the C ABI lowering of decision 16 lands.
+35. **Aggregates are values.** Every function, internal or C-visible, passes structs and arrays
+    by value under the target's C ABI, so function pointers never depend on where a function
+    is defined. *(Revised 2026-12-09, decision 36.)*
+
+## Round 7: C ABI placement (agreed 2026-12-09)
+
+36. **The C ABI lives in the backend.** LIL gains aggregate values, which only move between
+    memory, calls and returns: `load`, `store`, function parameters and results, call arguments
+    and results, and `ret`. Each backend classifies them by its C ABI (on x86-64: registers by
+    eightbyte, or memory over 16 bytes, with a hidden result pointer returned in `rax`). HIL
+    lowers every function this way. This replaces lowering the ABI in HIL (decision 16) and
+    internal by-address passing (decision 35).

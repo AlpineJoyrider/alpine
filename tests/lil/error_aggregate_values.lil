@@ -1,0 +1,11 @@
+; RUN: verify-fail
+; Aggregate values only move between memory, calls and returns.
+
+func @f({i32, i32} %s) -> {i32, i32} {
+entry:
+    %t = freeze {i32, i32} %s
+    ret %t
+}
+
+; CHECK: only load and call produce aggregate values
+; CHECK: aggregate values can only be stored, passed to calls or returned

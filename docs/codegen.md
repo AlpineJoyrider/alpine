@@ -65,7 +65,15 @@ O0 aims for compile speed and simple, obviously correct code.
   comes back in `rax` and `rdx`.
 - Loads and stores of sizes that are not a power of two (`i24`, `i80`, ...) are split into
   pieces of 4, 2 and 1 bytes. Stores write the value zero-extended to whole bytes.
-- Supported today: integers up to 128 bits, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
+- Structs and arrays passed by value follow the SysV classification. An aggregate of at most
+  16 bytes is split into eightbytes: one with any integer or pointer is INTEGER and goes in the
+  next of `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`; one with only `f32` and `f64` is SSE and goes
+  in the next `xmm` register. If they do not all fit, or the aggregate is larger or has
+  unaligned fields, it is copied to the stack (MEMORY). Results come back in `rax`/`rdx` and
+  `xmm0`/`xmm1`, or, for MEMORY, through a hidden first argument that the callee returns in
+  `rax`. In the function, an aggregate value is the address of a read-only stack copy.
+  `tests/abi` checks all of this against the system C compiler.
+- Supported today: integers up to 128 bits, structs and arrays by value, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
   loads and stores, calls (direct and indirect), `select`, `switch`, all integer arithmetic and
   all float operations except `frem`. `f16`, `bf16`, `f128`, `frem`, vectors, integers wider
   than 128 bits, and conversions between floats and integers wider than 64 bits are rejected with

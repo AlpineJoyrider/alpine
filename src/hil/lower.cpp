@@ -96,18 +96,14 @@ private:
         ALPINE_UNREACHABLE("lowering an unchecked type");
     }
 
-    /// The LIL signature of a HIL function type: aggregates travel by address, and an aggregate
-    /// result is written through a hidden first parameter.
+    /// The LIL signature of a HIL function type. Aggregates travel by value, and each backend
+    /// passes them as its target's C ABI says.
     const lil::type* lil_signature(const type* f) {
         std::vector<const lil::type*> params;
-        const type* result = f->return_type();
-        if (result->is_aggregate()) {
-            params.push_back(t_.ptr());
-        }
         for (const type* p : f->params()) {
-            params.push_back(p->is_aggregate() ? t_.ptr() : lil_type(p));
+            params.push_back(lil_type(p));
         }
-        return t_.function(result->is_aggregate() ? t_.void_type() : lil_type(result), params);
+        return t_.function(lil_type(f->return_type()), params);
     }
 
     u64 size_of(const type* t) { return m_.layout().alloc_size(lil_type(t)); }
@@ -256,21 +252,12 @@ private:
         entry_b_.set_insert_point(entry);
         b_.set_insert_point(entry);
         u32 arg = 0;
-        sret_ = nullptr;
-        if (f->ty->return_type()->is_aggregate()) {
-            sret_ = fn_->arg(arg++);
-            sret_->set_name("result");
-        }
         for (const variable_decl* p : f->params) {
             lil::argument* a = fn_->arg(arg++);
             a->set_name(p->name);
-            if (p->ty->is_aggregate()) {
-                variables_[p] = a; // the caller's copy
-            } else {
-                lil::value* slot = entry_b_.alloca_(lil_type(p->ty), 0, p->name);
-                entry_b_.store(a, slot);
-                variables_[p] = slot;
-            }
+            lil::value* slot = entry_b_.alloca_(lil_type(p->ty), 0, p->name);
+            entry_b_.store(a, slot);
+            variables_[p] = slot;
         }
         lil::basic_block* body = fn_->create_block("body");
         start(body);
@@ -396,8 +383,12 @@ private:
             if (r.value == nullptr) {
                 b_.ret();
             } else if (result->is_aggregate()) {
-                store_value(sret_, result, r.value, false); // nothing else can see the result slot
-                b_.ret();
+                lil::value* slot = temporary(result, "result");
+                store_value(slot, result, r.value, false);
+                if (r.value->ty->is_never()) {
+                    return;
+                }
+                b_.ret(b_.load(lil_type(result), slot));
             } else {
                 lil::value* v = value_as(r.value, result);
                 if (r.value->ty->is_never()) {
@@ -918,18 +909,12 @@ private:
         }
         std::vector<lil::value*> args;
         const type* result = f->return_type();
-        if (result->is_aggregate()) {
-            if (result_slot == nullptr) {
-                result_slot = temporary(result, "call.result");
-            }
-            args.push_back(result_slot);
-        }
         for (usize i = 0; i < c.args.size(); ++i) {
             const type* p = f->params()[i];
             if (p->is_aggregate()) {
                 lil::value* copy_slot = temporary(p, "arg");
                 store_value(copy_slot, p, c.args[i], false);
-                args.push_back(copy_slot);
+                args.push_back(b_.load(lil_type(p), copy_slot));
             } else {
                 args.push_back(value_as(c.args[i], p));
             }
@@ -941,7 +926,14 @@ private:
             start_dead();
             return nullptr;
         }
-        return result->is_aggregate() ? result_slot : inst;
+        if (result->is_aggregate()) {
+            if (result_slot == nullptr) {
+                result_slot = temporary(result, "call.result");
+            }
+            b_.store(inst, result_slot);
+            return result_slot;
+        }
+        return inst;
     }
 
     lil::value* cast(const cast_expr& c) {
@@ -1022,7 +1014,6 @@ private:
     std::vector<loop_targets> loops_;
     lil::function* fn_ = nullptr;
     const function_decl* current_ = nullptr;
-    lil::value* sret_ = nullptr;
 };
 
 } // namespace

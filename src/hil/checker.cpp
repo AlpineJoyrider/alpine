@@ -293,19 +293,6 @@ private:
             f->ty = t_.error();
             return;
         }
-        if (f->is_extern || f->is_export) {
-            // Aggregates in C-visible signatures need the target's C ABI rules.
-            auto by_value = [](const type* t) { return t->is_aggregate(); };
-            bool aggregate = by_value(result);
-            for (const type* p : params) {
-                aggregate = aggregate || by_value(p);
-            }
-            if (aggregate) {
-                error(f->location,
-                      "extern and export functions cannot pass structs or arrays by value "
-                      "yet; pass a pointer instead");
-            }
-        }
         f->ty = t_.function(result, params);
     }
 

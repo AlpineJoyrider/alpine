@@ -724,8 +724,9 @@ private:
                 if (param == nullptr) {
                     return false;
                 }
-                if (!param->is_first_class()) {
-                    return error("parameters must be integers, floats, pointers or vectors");
+                if (!param->is_first_class() && !param->is_aggregate()) {
+                    return error(
+                        "parameters must be integers, floats, pointers, vectors or aggregates");
                 }
                 params.push_back(param);
                 if (at(token_kind::local)) {
@@ -746,8 +747,9 @@ private:
             if (result == nullptr) {
                 return false;
             }
-            if (!result->is_void() && !result->is_first_class()) {
-                return error("return types must be void, integers, floats, pointers or vectors");
+            if (!result->is_void() && !result->is_first_class() && !result->is_aggregate()) {
+                return error(
+                    "return types must be void, integers, floats, pointers, vectors or aggregates");
             }
         }
         const type* signature = module_->types().function(result, params, variadic);

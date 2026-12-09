@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <span>
 #include <unordered_map>
 
 namespace alpine::x86 {
@@ -59,6 +60,76 @@ u8 float_size(const lil::type* t) {
     return t->float_kind() == float_format::f32 ? 4 : 8;
 }
 
+/// SysV x86-64 classes of one eightbyte of an aggregate.
+enum class eightbyte : u8 { none, integer, sse };
+
+/// How the SysV x86-64 C ABI passes an aggregate: in memory, or one register per eightbyte.
+struct aggregate_class {
+    bool memory = false;
+    std::array<eightbyte, 2> parts{};
+    u32 count = 0; ///< Eightbytes in registers.
+};
+
+/// Merges the class of a scalar at offset into the eightbytes it covers.
+void classify(const lil::type* t, u64 offset, const lil::data_layout& layout, aggregate_class& c) {
+    if (offset % std::max<u64>(layout.alignment(t), 1) != 0) {
+        c.memory = true; // unaligned fields (packed structs) go in memory
+        return;
+    }
+    if (t->is_struct()) {
+        std::vector<u64> offsets = layout.field_offsets(t);
+        for (usize n = 0; n < t->fields().size(); ++n) {
+            classify(t->fields()[n], offset + offsets[n], layout, c);
+        }
+        return;
+    }
+    if (t->is_array()) {
+        u64 stride = layout.alloc_size(t->element());
+        for (u64 n = 0; n < t->count() && !c.memory; ++n) {
+            classify(t->element(), offset + n * stride, layout, c);
+        }
+        return;
+    }
+    eightbyte kind = is_sse_float(t) ? eightbyte::sse : eightbyte::integer;
+    u64 end = offset + layout.store_size(t);
+    for (u64 part = offset / 8; part * 8 < end && part < 2; ++part) {
+        eightbyte& e = c.parts[part];
+        e = e == eightbyte::integer || kind == eightbyte::integer ? eightbyte::integer : kind;
+    }
+}
+
+aggregate_class classify(const lil::type* t, const lil::data_layout& layout) {
+    aggregate_class c;
+    u64 size = layout.alloc_size(t);
+    if (size > 16) {
+        c.memory = true;
+        return c;
+    }
+    classify(t, 0, layout, c);
+    c.count = static_cast<u32>((size + 7) / 8);
+    for (u32 n = 0; n < c.count; ++n) {
+        if (c.parts[n] == eightbyte::none) {
+            c.parts[n] = eightbyte::sse; // padding only: either works, GCC uses SSE
+        }
+    }
+    return c;
+}
+
+/// Leaves the backend can pass in registers: integers up to 128 bits, pointers, f32 and f64.
+bool supported_leaves(const lil::type* t) {
+    if (t->is_struct()) {
+        return std::ranges::all_of(t->fields(), supported_leaves);
+    }
+    if (t->is_array()) {
+        return supported_leaves(t->element());
+    }
+    return t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_sse_float(t);
+}
+
+u64 round_up(u64 value, u64 align) {
+    return (value + align - 1) / align * align;
+}
+
 class selector {
 public:
     selector(const lil::module& m, mir::module& out) : module_(m), out_(out) {}
@@ -87,7 +158,8 @@ private:
     reg fresh() { return fn_->new_vreg(8); }
 
     std::expected<void, std::string> check_type(const lil::type* t) {
-        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_sse_float(t)) {
+        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_sse_float(t) ||
+            (t->is_aggregate() && supported_leaves(t))) {
             return {};
         }
         return fail("the O0 x86-64 backend does not support " + t->to_string() + " values yet");
@@ -109,6 +181,9 @@ private:
         case lil::value_kind::constant_poison: {
             if (auto r = check_type(v->ty()); !r) {
                 return std::unexpected(r.error());
+            }
+            if (v->ty()->is_aggregate()) {
+                return aggregate_slot(v->ty()); // poison: any bytes will do
             }
             reg r = fresh();
             emit(make(op::mov, {def(r), imm(0)}));
@@ -148,6 +223,31 @@ private:
         return r;
     }
 
+    // Aggregate values are the address of a stack copy that nothing writes to after it is made,
+    // rounded up to whole eightbytes so that the ABI code can move eightbytes freely.
+
+    reg aggregate_slot(const lil::type* t) {
+        const lil::data_layout& layout = module_.layout();
+        i32 frame = fn_->add_frame_object(std::max<u64>(round_up(layout.alloc_size(t), 8), 8),
+                                          std::max<u64>(layout.alignment(t), 8));
+        mir::memory m;
+        m.frame = frame;
+        reg r = fresh();
+        emit(make(op::lea, {def(r), operand::mem_ref(m, 8)}));
+        return r;
+    }
+
+    /// Copies size bytes from src + source_offset to dst + destination_offset.
+    void copy_bytes(reg dst, i32 destination_offset, reg src, i32 source_offset, u64 size) {
+        for (u64 done = 0; done < size;) {
+            u64 chunk = std::min<u64>(size - done, 8);
+            auto at = static_cast<i32>(done);
+            reg v = load_bytes(src, source_offset + at, chunk);
+            store_bytes(dst, destination_offset + at, chunk, v);
+            done += chunk;
+        }
+    }
+
     /// The low width bits of src, zero- or sign-extended to 64 bits.
     reg extend(reg src, u32 width, bool sign) {
         if (width >= 64) {
@@ -170,6 +270,75 @@ private:
         emit(make(op::shl, {use_def(r), imm(64 - width, 1)}));
         emit(make(sign ? op::sar : op::shr, {use_def(r), imm(64 - width, 1)}));
         return r;
+    }
+
+    /// Whether an aggregate of class c fits in the argument registers that remain.
+    static bool fits(const aggregate_class& c, usize next_int, usize next_float) {
+        if (c.memory) {
+            return false;
+        }
+        usize ints = 0;
+        usize floats = 0;
+        for (u32 n = 0; n < c.count; ++n) {
+            (c.parts[n] == eightbyte::integer ? ints : floats) += 1;
+        }
+        return next_int + ints <= std::size(argument_registers) &&
+               next_float + floats <= std::size(float_argument_registers);
+    }
+
+    /// The stack slot index of an aggregate argument passed in memory.
+    usize stack_slot(const lil::type* t, usize& next_stack) {
+        const lil::data_layout& layout = module_.layout();
+        if (layout.alignment(t) > 8) {
+            next_stack += next_stack % 2;
+        }
+        usize slot = next_stack;
+        next_stack += round_up(layout.alloc_size(t), 8) / 8;
+        return slot;
+    }
+
+    /// An aggregate parameter, from registers or from the caller's stack area.
+    reg receive_aggregate(const lil::type* t, usize& next_int, usize& next_float,
+                          usize& next_stack) {
+        aggregate_class c = classify(t, module_.layout());
+        if (!fits(c, next_int, next_float)) {
+            usize slot = stack_slot(t, next_stack);
+            reg r = fresh();
+            emit(make(op::lea, {def(r), mem(rbp, static_cast<i32>(16 + 8 * slot), 8)}));
+            return r;
+        }
+        reg r = aggregate_slot(t);
+        for (u32 n = 0; n < c.count; ++n) {
+            reg part = fresh();
+            if (c.parts[n] == eightbyte::integer) {
+                emit(make(op::mov, {def(part), use(argument_registers[next_int++])}));
+            } else {
+                emit(make(op::movq, {def(part),
+                                     operand::use_reg(float_argument_registers[next_float++], 8)}));
+            }
+            emit(make(op::mov, {mem(r, static_cast<i32>(8 * n), 8), use(part)}));
+        }
+        return r;
+    }
+
+    /// Loads the eightbytes of the aggregate at address into the given registers in turn.
+    void load_parts(const aggregate_class& c, reg address, std::span<const reg> ints,
+                    std::span<const reg> floats, std::vector<reg>& used) {
+        usize next_int = 0;
+        usize next_float = 0;
+        for (u32 n = 0; n < c.count; ++n) {
+            reg part = fresh();
+            emit(make(op::mov, {def(part), mem(address, static_cast<i32>(8 * n), 8)}));
+            if (c.parts[n] == eightbyte::integer) {
+                reg target = ints[next_int++];
+                emit(make(op::mov, {def(target), use(part)}));
+                used.push_back(target);
+            } else {
+                reg target = floats[next_float++];
+                emit(make(op::movq, {operand::def_reg(target, 8), use(part)}));
+                used.push_back(target);
+            }
+        }
     }
 
     // ---- Functions -------------------------------------------------------------------------
@@ -202,10 +371,25 @@ private:
         usize next_int = 0;
         usize next_float = 0;
         usize next_stack = 0;
+        result_address_ = mir::no_reg;
+        const lil::type* result = f.return_type();
+        if (result->is_aggregate()) {
+            if (auto r = check_type(result); !r) {
+                return r;
+            }
+            if (classify(result, module_.layout()).memory) {
+                // The caller passes the result's address first and gets it back in rax.
+                result_address_ = copy(argument_registers[next_int++]);
+            }
+        }
         for (usize i = 0; i < f.args().size(); ++i) {
             const lil::argument* a = f.arg(i);
             if (auto r = check_type(a->ty()); !r) {
                 return r;
+            }
+            if (a->ty()->is_aggregate()) {
+                values_[a] = receive_aggregate(a->ty(), next_int, next_float, next_stack);
+                continue;
             }
             reg v = fresh();
             if (is_wide(a->ty())) {
@@ -719,16 +903,34 @@ private:
             return {};
         }
         case lil::opcode::load: {
-            auto size = access_size(i.ty());
             auto p = value_reg(i.operand(0));
-            if (!size || !p) {
-                return fail(!size ? size.error() : p.error());
+            if (!p) {
+                return std::unexpected(p.error());
+            }
+            if (i.ty()->is_aggregate()) {
+                reg r = aggregate_slot(i.ty());
+                copy_bytes(r, 0, *p, 0, module_.layout().alloc_size(i.ty()));
+                values_[&i] = r;
+                return {};
+            }
+            auto size = access_size(i.ty());
+            if (!size) {
+                return std::unexpected(size.error());
             }
             values_[&i] = load_bytes(*p, 0, *size);
             return {};
         }
         case lil::opcode::store: {
             const lil::type* t = i.operand(0)->ty();
+            if (t->is_aggregate()) {
+                auto v = value_reg(i.operand(0));
+                auto p = value_reg(i.operand(1));
+                if (!v || !p) {
+                    return fail(!v ? v.error() : p.error());
+                }
+                copy_bytes(*p, 0, *v, 0, module_.layout().alloc_size(t));
+                return {};
+            }
             auto size = access_size(t);
             auto v = value_reg(i.operand(0));
             auto p = value_reg(i.operand(1));
@@ -798,9 +1000,38 @@ private:
         usize next_int = 0;
         usize next_float = 0;
         usize next_stack = 0;
+        reg result_address = mir::no_reg;
+        aggregate_class result_class;
+        if (i.ty()->is_aggregate()) {
+            if (auto r = check_type(i.ty()); !r) {
+                return r;
+            }
+            result_class = classify(i.ty(), module_.layout());
+            result_address = aggregate_slot(i.ty());
+            if (result_class.memory) {
+                reg r = argument_registers[next_int++];
+                emit(make(op::mov, {def(r), use(result_address)}));
+                call.implicit_uses.push_back(r);
+            }
+        }
         for (usize a = 0; a < args.size(); ++a) {
             const lil::type* t = i.call_arg(a)->ty();
-            if (highs[a] != mir::no_reg) {
+            if (t->is_aggregate()) {
+                aggregate_class c = classify(t, module_.layout());
+                if (fits(c, next_int, next_float)) {
+                    std::vector<reg> used;
+                    load_parts(c, args[a], std::span(argument_registers).subspan(next_int),
+                               std::span(float_argument_registers).subspan(next_float), used);
+                    for (reg r : used) {
+                        (is_xmm(r) ? next_float : next_int) += 1;
+                        call.implicit_uses.push_back(r);
+                    }
+                } else {
+                    usize slot = stack_slot(t, next_stack);
+                    copy_bytes(rsp, static_cast<i32>(8 * slot), args[a], 0,
+                               round_up(module_.layout().alloc_size(t), 8));
+                }
+            } else if (highs[a] != mir::no_reg) {
                 // A wide integer takes two registers, or two 16-byte aligned stack slots.
                 if (next_int + 2 <= std::size(argument_registers)) {
                     for (reg part : {args[a], highs[a]}) {
@@ -839,7 +1070,26 @@ private:
         }
         emit(std::move(call));
         if (!i.ty()->is_void()) {
-            if (is_sse_float(i.ty())) {
+            if (result_address != mir::no_reg) {
+                // Results in registers go to the slot: integers from rax then rdx, floats from
+                // xmm0 then xmm1.
+                std::array<reg, 2> ints{rax, rdx};
+                std::array<reg, 2> floats{xmm(0), xmm(1)};
+                usize next_int_result = 0;
+                usize next_float_result = 0;
+                for (u32 n = 0; n < result_class.count && !result_class.memory; ++n) {
+                    reg part = fresh();
+                    if (result_class.parts[n] == eightbyte::integer) {
+                        emit(make(op::mov, {def(part), use(ints[next_int_result++])}));
+                    } else {
+                        emit(make(op::movq,
+                                  {def(part), operand::use_reg(floats[next_float_result++], 8)}));
+                    }
+                    emit(make(op::mov,
+                              {mem(result_address, static_cast<i32>(8 * n), 8), use(part)}));
+                }
+                values_[&i] = result_address;
+            } else if (is_sse_float(i.ty())) {
                 values_[&i] = from_xmm(0, float_size(i.ty()));
             } else if (is_wide(i.ty())) {
                 values_[&i] = copy(rax);
@@ -903,7 +1153,23 @@ private:
         switch (i.op()) {
         case lil::opcode::ret: {
             mir::instr ret = make(op::ret, {});
-            if (i.operand_count() == 1 && is_wide(i.operand(0)->ty())) {
+            if (i.operand_count() == 1 && i.operand(0)->ty()->is_aggregate()) {
+                const lil::type* t = i.operand(0)->ty();
+                auto v = value_reg(i.operand(0));
+                if (!v) {
+                    return std::unexpected(v.error());
+                }
+                aggregate_class c = classify(t, module_.layout());
+                if (c.memory) {
+                    copy_bytes(result_address_, 0, *v, 0, module_.layout().alloc_size(t));
+                    emit(make(op::mov, {def(rax), use(result_address_)}));
+                    ret.implicit_uses = {rax};
+                } else {
+                    std::array<reg, 2> ints{rax, rdx};
+                    std::array<reg, 2> floats{xmm(0), xmm(1)};
+                    load_parts(c, *v, ints, floats, ret.implicit_uses);
+                }
+            } else if (i.operand_count() == 1 && is_wide(i.operand(0)->ty())) {
                 auto w = wide(i.operand(0));
                 if (!w) {
                     return std::unexpected(w.error());
@@ -1512,6 +1778,7 @@ private:
     std::unordered_map<const lil::value*, reg>
         values_;                                      ///< The value, or the low half of a wide one.
     std::unordered_map<const lil::value*, reg> high_; ///< The high half of wide values.
+    reg result_address_ = mir::no_reg;                ///< Where an aggregate result in memory goes.
     std::unordered_map<const lil::basic_block*, u32> blocks_;
 };
 

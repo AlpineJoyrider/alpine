@@ -24,6 +24,11 @@ usually produce HIL, which lowers to LIL, but LIL can also be built directly wit
 | `{T, U}` / `<{T, U}>` | A struct, laid out with padding / packed. |
 | `void` | No value, only as a return type. |
 
+Structs and arrays can also be values, but only to move between memory, calls and returns:
+`load`, `store`, function parameters and results, call arguments and results, and `ret` accept
+them, and nothing else does. Each backend passes them as its target's C ABI says, so
+`func @f({i32, f32} %s) -> {f64, f64}` is the C function `struct B f(struct A s)`.
+
 Integers take their width rounded up to whole bytes in memory, aligned to the next power of two
 of that byte count (at most 16): `i5` is 1 byte, `i24` is 4 bytes, `i80` is 16 bytes.
 
