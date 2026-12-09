@@ -54,10 +54,14 @@ add_library(alpine
   src/obj/archive.cpp
   src/obj/elf.cpp
   src/link/linker.cpp
+  src/opt/cse.cpp
   src/opt/dce.cpp
   src/opt/edges.cpp
+  src/opt/fold.cpp
+  src/opt/instcombine.cpp
   src/opt/mem2reg.cpp
   src/opt/pass_manager.cpp
+  src/opt/sccp.cpp
   src/opt/simplify_cfg.cpp
   src/codegen/codegen.cpp
   src/hil/checker.cpp

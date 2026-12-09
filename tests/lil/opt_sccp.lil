@@ -1,0 +1,78 @@
+; RUN: opt sccp,simplify-cfg,dce
+; SCCP proves values constant through branches and block parameters, including loops whose
+; parameters never change, and the paths it proves dead disappear.
+
+extern func @print_i64(i64)
+
+; The condition is constant, so only one side runs, and the join sees one value.
+func @branches() -> i64 {
+entry:
+    %a = add i64 2, 3
+    %c = icmp.eq i64 %a, 5
+    br %c, yes, no
+yes:
+    jmp join(%a)
+no:
+    %z = call i64 @opaque()
+    jmp join(%z)
+join(i64 %v):
+    %w = mul i64 %v, 2
+    ret %w
+}
+
+; CHECK: func @branches() -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 10
+; CHECK-NEXT: }
+
+; A loop parameter that always receives the same value is that value.
+func @loop_invariant(i64 %n) -> i64 {
+entry:
+    jmp head(0, 7)
+head(i64 %i, i64 %k):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, exit
+body:
+    %k2 = mul i64 %k, 1
+    %i2 = add i64 %i, 1
+    jmp head(%i2, %k2)
+exit:
+    ret %k
+}
+
+; CHECK: func @loop_invariant(i64 %n) -> i64 {
+; CHECK: head(i64 %i):
+; CHECK: exit:
+; CHECK-NEXT:     ret 7
+
+; A switch on a value SCCP knows.
+func @switch_known() -> i64 {
+entry:
+    %x = and i8 255, 3
+    switch i8 %x, other [1: one, 3: three]
+one:
+    ret 1
+three:
+    ret 3
+other:
+    ret 0
+}
+
+; CHECK: func @switch_known() -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 3
+; CHECK-NEXT: }
+
+; Values from unknown inputs stay.
+func @unknown(i64 %x) -> i64 {
+entry:
+    %y = add i64 %x, 1
+    ret %y
+}
+
+; CHECK: func @unknown(i64 %x) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %y = add i64 %x, 1
+; CHECK-NEXT:     ret %y
+
+extern func @opaque() -> i64

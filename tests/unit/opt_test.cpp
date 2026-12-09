@@ -84,8 +84,9 @@ public:
 ALPINE_TEST(opt, parse_pipeline) {
     auto o1 = opt::parse_pipeline("O1");
     REQUIRE(o1.has_value());
-    CHECK((o1->pass_names() ==
-           std::vector<std::string_view>{"simplify-cfg", "mem2reg", "dce", "simplify-cfg"}));
+    CHECK((o1->pass_names() == std::vector<std::string_view>{"simplify-cfg", "mem2reg", "sccp",
+                                                             "simplify-cfg", "instcombine", "cse",
+                                                             "dce", "simplify-cfg"}));
 
     auto o0 = opt::parse_pipeline("O0");
     REQUIRE(o0.has_value());
@@ -99,8 +100,9 @@ ALPINE_TEST(opt, parse_pipeline) {
     REQUIRE(!bad.has_value());
     CHECK(bad.error() == "unknown pass 'mystery'");
 
-    CHECK((opt::registered_passes() ==
-           std::vector<std::string_view>{"dce", "mem2reg", "simplify-cfg"}));
+    CHECK((opt::registered_passes() == std::vector<std::string_view>{"cse", "dce", "instcombine",
+                                                                     "mem2reg", "sccp",
+                                                                     "simplify-cfg"}));
     CHECK(opt::default_pipeline(opt::level::o2).pass_names() == o1->pass_names());
 }
 

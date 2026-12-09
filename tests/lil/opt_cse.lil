@@ -1,0 +1,60 @@
+; RUN: opt cse,dce
+; CSE reuses a dominating computation of the same pure operation, including with commuted
+; operands, but not across sibling branches, and never for loads or calls.
+
+extern func @f(i64) -> i64
+
+func @reuse(i64 %x, i64 %y, i1 %c, ptr %p) -> i64 {
+entry:
+    %a = add i64 %x, %y
+    %b = add i64 %y, %x
+    %l1 = load i64, %p
+    %l2 = load i64, %p
+    %s1 = add i64 %l1, %l2
+    br %c, left, right
+left:
+    %d = add i64 %x, %y
+    %e = mul i64 %d, 3
+    jmp join(%e)
+right:
+    %g = mul i64 %a, 3
+    jmp join(%g)
+join(i64 %v):
+    %h = mul i64 %a, 3
+    %r1 = add i64 %v, %h
+    %r2 = add i64 %r1, %b
+    %r3 = add i64 %r2, %s1
+    ret %r3
+}
+
+; CHECK: func @reuse(i64 %x, i64 %y, i1 %c, ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %a = add i64 %x, %y
+; CHECK-NEXT:     %l1 = load i64, %p
+; CHECK-NEXT:     %l2 = load i64, %p
+; CHECK-NEXT:     %s1 = add i64 %l1, %l2
+; CHECK-NEXT:     br %c, left, right
+; CHECK-NEXT: left:
+; CHECK-NEXT:     %e = mul i64 %a, 3
+; CHECK-NEXT:     jmp join(%e)
+; CHECK-NEXT: right:
+; CHECK-NEXT:     %g = mul i64 %a, 3
+; CHECK-NEXT:     jmp join(%g)
+; CHECK-NEXT: join(i64 %v):
+; CHECK-NEXT:     %h = mul i64 %a, 3
+; CHECK-NEXT:     %r1 = add i64 %v, %h
+; CHECK-NEXT:     %r2 = add i64 %r1, %a
+
+; Different flags are different operations.
+func @flags(i32 %x) -> i32 {
+entry:
+    %a = add.nsw i32 %x, 1
+    %b = add i32 %x, 1
+    %c = xor i32 %a, %b
+    ret %c
+}
+
+; CHECK: func @flags(i32 %x) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %a = add.nsw i32 %x, 1
+; CHECK-NEXT:     %b = add i32 %x, 1

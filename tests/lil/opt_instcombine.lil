@@ -1,0 +1,98 @@
+; RUN: opt instcombine
+; Instruction combining: identities, canonical forms, reassociated constants, powers of two
+; and cast pairs.
+
+func @identities(i32 %x, i32 %y) -> i32 {
+entry:
+    %a = add i32 %x, 0
+    %b = mul i32 %a, 1
+    %c = or i32 %b, 0
+    %d = xor i32 %c, %c
+    %e = and i32 %y, -1
+    %f = add i32 %e, %d
+    ret %f
+}
+
+; CHECK: func @identities(i32 %x, i32 %y) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret %y
+; CHECK-NEXT: }
+
+; Constants move right, sub of a constant becomes add, and chains of constants combine.
+func @canonical(i32 %x) -> i32 {
+entry:
+    %a = add i32 5, %x
+    %b = sub i32 %a, 2
+    %c = add i32 %b, 10
+    ret %c
+}
+
+; CHECK: func @canonical(i32 %x) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %c = add i32 %x, 13
+; CHECK-NEXT:     ret %c
+; CHECK-NEXT: }
+
+; Multiplying and dividing by powers of two become shifts; a remainder becomes a mask.
+func @powers(i32 %x) -> i32 {
+entry:
+    %a = mul.nsw i32 %x, 8
+    %b = udiv.exact i32 %a, 4
+    %c = urem i32 %b, 16
+    ret %c
+}
+
+; CHECK: func @powers(i32 %x) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %a = shl.nsw i32 %x, 3
+; CHECK-NEXT:     %b = lshr.exact i32 %a, 2
+; CHECK-NEXT:     %c = and i32 %b, 15
+; CHECK-NEXT:     ret %c
+; CHECK-NEXT: }
+
+; Compares with the constant first are swapped; a compare of a value with itself is known.
+func @compares(i32 %x, i1 %b) -> i1 {
+entry:
+    %a = icmp.slt i32 3, %x
+    %s = icmp.ule i32 %x, %x
+    %t = and i1 %a, %s
+    %u = icmp.ne i1 %b, false
+    %v = and i1 %t, %u
+    ret %v
+}
+
+; CHECK: func @compares(i32 %x, i1 %b) -> i1 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %a = icmp.sgt i32 %x, 3
+; CHECK-NEXT:     %v = and i1 %a, %b
+; CHECK-NEXT:     ret %v
+; CHECK-NEXT: }
+
+; Extending and truncating back is the original value; two extensions are one.
+func @casts(i8 %x) -> i64 {
+entry:
+    %a = zext i8 %x to i32
+    %b = trunc i32 %a to i8
+    %c = sext i8 %b to i16
+    %d = sext i16 %c to i64
+    ret %d
+}
+
+; CHECK: func @casts(i8 %x) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %d = sext i8 %x to i64
+; CHECK-NEXT:     ret %d
+; CHECK-NEXT: }
+
+; Selects with a known condition or equal arms.
+func @selects(i1 %c, i32 %x) -> i32 {
+entry:
+    %a = select i1 %c, i32 %x, %x
+    %b = select i1 true, i32 %a, 7
+    ret %b
+}
+
+; CHECK: func @selects(i1 %c, i32 %x) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret %x
+; CHECK-NEXT: }

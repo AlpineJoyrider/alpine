@@ -13,6 +13,7 @@ add_executable(alpine_unit_tests
   unit/interpreter_test.cpp
   unit/lil_builder_test.cpp
   unit/link_test.cpp
+  unit/opt_exhaustive_test.cpp
   unit/opt_test.cpp
   unit/triple_test.cpp
   unit/x86_encoder_test.cpp)
