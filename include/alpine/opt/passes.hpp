@@ -1,6 +1,8 @@
 #pragma once
 
 #include "alpine/lil/dominators.hpp"
+#include "alpine/opt/alias.hpp"
+#include "alpine/opt/loops.hpp"
 #include "alpine/opt/pass.hpp"
 
 namespace alpine::opt {
@@ -12,6 +14,22 @@ struct dominators {
     using result = lil::dominator_tree;
     static constexpr bool cfg_only = true;
     static result run(lil::function& f, analysis_manager&) { return lil::dominator_tree(f); }
+};
+
+/// The loop nest of a function.
+struct loops {
+    using result = loop_info;
+    static constexpr bool cfg_only = true;
+    static result run(lil::function& f, analysis_manager& am) {
+        return loop_info(f, am.get<dominators>(f));
+    }
+};
+
+/// Basic alias analysis.
+struct aliases {
+    using result = alias_analysis;
+    static constexpr bool cfg_only = false;
+    static result run(lil::function& f, analysis_manager&) { return alias_analysis(f); }
 };
 
 // Transformations. Each is also registered under its name for textual pipelines.
@@ -37,6 +55,10 @@ inline constexpr usize inline_threshold_small = 10;
 [[nodiscard]] std::unique_ptr<function_pass> create_instcombine();
 /// "sccp": sparse conditional constant propagation.
 [[nodiscard]] std::unique_ptr<function_pass> create_sccp();
+
+/// "sroa": splits entry-block allocas that are only accessed at constant offsets into one
+/// alloca per field, so that mem2reg can promote them.
+[[nodiscard]] std::unique_ptr<function_pass> create_sroa();
 
 /// "simplify-cfg": folds branches on constants, deletes unreachable blocks, merges a block
 /// into its only predecessor, and bypasses blocks that only jump elsewhere.

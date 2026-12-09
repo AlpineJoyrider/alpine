@@ -1,0 +1,32 @@
+// Floating point in nested loops: a 200x200 matrix product, repeated.
+
+extern void print_i64(i64 v);
+
+[40000]f64 a = [40000]f64{};
+[40000]f64 b = [40000]f64{};
+[40000]f64 c = [40000]f64{};
+
+export i32 main() {
+    usize n = 200;
+    for (usize i = 0; i < n; i += 1) {
+        for (usize j = 0; j < n; j += 1) {
+            a[i * n + j] = ((i * 7 + j * 3) % 17) as f64 * 0.25;
+            b[i * n + j] = ((i * 5 + j * 11) % 13) as f64 * 0.5;
+        }
+    }
+    f64 checksum = 0.0;
+    for (usize round = 0; round < 40; round += 1) {
+        for (usize i = 0; i < n; i += 1) {
+            for (usize j = 0; j < n; j += 1) {
+                f64 sum = 0.0;
+                for (usize k = 0; k < n; k += 1) {
+                    sum += a[i * n + k] * b[k * n + j];
+                }
+                c[i * n + j] = sum;
+            }
+        }
+        checksum += c[(round * 37) % 40000];
+    }
+    print_i64((checksum * 1000.0) as i64);
+    return 0;
+}

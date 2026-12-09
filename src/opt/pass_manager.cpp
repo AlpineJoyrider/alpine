@@ -77,13 +77,17 @@ const std::map<std::string_view, factory>& registry() {
         {"mem2reg", function_pass_factory<create_mem2reg>()},
         {"sccp", function_pass_factory<create_sccp>()},
         {"simplify-cfg", function_pass_factory<create_simplify_cfg>()},
+        {"sroa", function_pass_factory<create_sroa>()},
     };
     return passes;
 }
 
 /// The function simplification pipeline that runs before and after inlining.
-void add_simplification(pass_manager& pm) {
+void add_simplification(pass_manager& pm, level l) {
     pm.add(create_simplify_cfg());
+    if (l != level::o1) {
+        pm.add(create_sroa());
+    }
     pm.add(create_mem2reg());
     pm.add(create_sccp());
     pm.add(create_simplify_cfg());
@@ -112,10 +116,10 @@ void add_level(pass_manager& pm, level l) {
     }
     // Callees are simplified before they are measured for inlining, and the inlined code is
     // simplified in its new context.
-    add_simplification(pm);
+    add_simplification(pm, l);
     bool small = l == level::os || l == level::oz;
     pm.add(create_inliner(small ? inline_threshold_small : inline_threshold));
-    add_simplification(pm);
+    add_simplification(pm, l);
 }
 
 } // namespace

@@ -103,10 +103,19 @@ ALPINE_TEST(opt, parse_pipeline) {
     REQUIRE(!bad.has_value());
     CHECK(bad.error() == "unknown pass 'mystery'");
 
-    CHECK((opt::registered_passes() == std::vector<std::string_view>{"cse", "dce", "inline",
-                                                                     "instcombine", "mem2reg",
-                                                                     "sccp", "simplify-cfg"}));
-    CHECK(opt::default_pipeline(opt::level::o2).pass_names() == o1->pass_names());
+    CHECK((opt::registered_passes() ==
+           std::vector<std::string_view>{"cse", "dce", "inline", "instcombine", "mem2reg", "sccp",
+                                         "simplify-cfg", "sroa"}));
+    // O2 adds SROA in front of each mem2reg.
+    std::vector<std::string_view> o2 = opt::default_pipeline(opt::level::o2).pass_names();
+    std::vector<std::string_view> o1_with_sroa;
+    for (std::string_view name : o1->pass_names()) {
+        if (name == "mem2reg") {
+            o1_with_sroa.push_back("sroa");
+        }
+        o1_with_sroa.push_back(name);
+    }
+    CHECK(o2 == o1_with_sroa);
 }
 
 ALPINE_TEST(opt, analyses_are_cached_until_invalidated) {
@@ -189,4 +198,188 @@ entry:
         effects.push_back(opt::has_side_effects(i));
     }
     CHECK((effects == std::vector<bool>{false, true, false, true, true, false, true, true}));
+}
+
+namespace {
+
+lil::basic_block* block_named(lil::function& f, std::string_view name) {
+    for (lil::basic_block& b : f.blocks()) {
+        if (b.name() == name) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+lil::instruction* instruction_named(lil::function& f, std::string_view name) {
+    for (lil::basic_block& b : f.blocks()) {
+        for (lil::instruction& i : b.instructions()) {
+            if (i.name() == name) {
+                return &i;
+            }
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+ALPINE_TEST(opt, loop_nest) {
+    loaded l(R"(
+func @f(i64 %n) {
+entry:
+    jmp outer(0)
+outer(i64 %i):
+    %more = icmp.slt i64 %i, %n
+    br %more, inner_pre, done
+inner_pre:
+    jmp inner(0)
+inner(i64 %j):
+    %j1 = add i64 %j, 1
+    %again = icmp.slt i64 %j1, %i
+    br %again, inner(%j1), latch
+latch:
+    %i1 = add i64 %i, 1
+    br %more, outer(%i1), done
+done:
+    ret
+dead:
+    jmp dead
+}
+)");
+    REQUIRE(l.m != nullptr);
+    lil::function& f = *l.m->find_function("f");
+    lil::dominator_tree dom(f);
+    opt::loop_info loops(f, dom);
+    REQUIRE(loops.top_level().size() == usize{1});
+    opt::loop* outer = loops.top_level()[0];
+    CHECK(outer->header() == block_named(f, "outer"));
+    CHECK_EQ(outer->depth(), u32{1});
+    CHECK_EQ(outer->blocks().size(), usize{4});
+    CHECK(outer->preheader() == block_named(f, "entry"));
+    CHECK((outer->latches() == std::vector<lil::basic_block*>{block_named(f, "latch")}));
+    CHECK((outer->exits() == std::vector<lil::basic_block*>{block_named(f, "done")}));
+    REQUIRE(outer->children().size() == usize{1});
+    opt::loop* inner = outer->children()[0];
+    CHECK(inner->header() == block_named(f, "inner"));
+    CHECK(inner->parent() == outer);
+    CHECK_EQ(inner->depth(), u32{2});
+    CHECK(inner->preheader() == block_named(f, "inner_pre"));
+    CHECK((inner->latches() == std::vector<lil::basic_block*>{block_named(f, "inner")}));
+    CHECK((inner->exits() == std::vector<lil::basic_block*>{block_named(f, "latch")}));
+    CHECK(outer->contains(inner));
+    CHECK(!inner->contains(outer));
+    CHECK(loops.loop_for(block_named(f, "inner")) == inner);
+    CHECK(loops.loop_for(block_named(f, "latch")) == outer);
+    CHECK(loops.loop_for(block_named(f, "done")) == nullptr);
+    // An unreachable cycle is not a loop.
+    CHECK(loops.loop_for(block_named(f, "dead")) == nullptr);
+    CHECK_EQ(loops.depth(block_named(f, "inner")), u32{2});
+    CHECK((loops.all() == std::vector<opt::loop*>{outer, inner}));
+    CHECK((loops.innermost_first() == std::vector<opt::loop*>{inner, outer}));
+}
+
+ALPINE_TEST(opt, loop_without_preheader) {
+    // The header has two outside predecessors, and a branch that leaves the loop.
+    loaded l(R"(
+func @f(i1 %c) {
+entry:
+    br %c, a, b
+a:
+    jmp head
+b:
+    jmp head
+head:
+    br %c, head, out
+out:
+    ret
+}
+)");
+    REQUIRE(l.m != nullptr);
+    lil::function& f = *l.m->find_function("f");
+    lil::dominator_tree dom(f);
+    opt::loop_info loops(f, dom);
+    REQUIRE(loops.top_level().size() == usize{1});
+    CHECK(loops.top_level()[0]->preheader() == nullptr);
+    CHECK_EQ(loops.top_level()[0]->blocks().size(), usize{1});
+}
+
+ALPINE_TEST(opt, basic_alias_analysis) {
+    loaded l(R"(
+global @g : i64 = 0
+global @h : i64 = 0
+
+extern func @sink(ptr)
+
+func @f(ptr %p, ptr %q, i64 %n) {
+entry:
+    %a = alloca {i64, i64}
+    %b = alloca i64
+    %c = alloca i64
+    %a8 = ptradd %a, i64 8
+    %a4 = ptradd %a, i64 4
+    %an = ptradd %a, i64 %n
+    %p8 = ptradd %p, i64 8
+    call void @sink(ptr %c)
+    store i64 1, %a
+    store i64 2, %a8
+    ret
+}
+)");
+    REQUIRE(l.m != nullptr);
+    lil::function& f = *l.m->find_function("f");
+    opt::alias_analysis aa(f);
+    auto v = [&](std::string_view name) -> const lil::value* {
+        if (name == "p") {
+            return f.arg(0);
+        }
+        if (name == "q") {
+            return f.arg(1);
+        }
+        if (name == "g" || name == "h") {
+            return l.m->find_global(name);
+        }
+        return instruction_named(f, name);
+    };
+    auto alias = [&](std::string_view x, u64 xs, std::string_view y, u64 ys) {
+        return aa.alias({v(x), xs}, {v(y), ys});
+    };
+    using opt::alias_result;
+    // Offsets into one object.
+    CHECK(alias("a", 8, "a8", 8) == alias_result::no);
+    CHECK(alias("a", 8, "a4", 8) == alias_result::may);
+    CHECK(alias("a4", 4, "a8", 8) == alias_result::no);
+    CHECK(alias("a8", 8, "a8", 8) == alias_result::must);
+    CHECK(alias("a", 8, "an", 8) == alias_result::may);
+    CHECK(alias("p", 8, "p8", 8) == alias_result::no);
+    CHECK(alias("p", 16, "p8", 8) == alias_result::may);
+    // Distinct objects.
+    CHECK(alias("a", 8, "b", 8) == alias_result::no);
+    CHECK(alias("b", 8, "g", 8) == alias_result::no);
+    CHECK(alias("g", 8, "h", 8) == alias_result::no);
+    // Arguments may point anywhere except to allocas.
+    CHECK(alias("p", 8, "q", 8) == alias_result::may);
+    CHECK(alias("p", 8, "g", 8) == alias_result::may);
+    CHECK(alias("p", 8, "c", 8) == alias_result::no);
+    CHECK(alias("an", 8, "p8", 8) == alias_result::no);
+    // Escapes: %c is passed to a call, %a and %b are not.
+    CHECK(!aa.escapes(v("a")));
+    CHECK(!aa.escapes(v("b")));
+    CHECK(aa.escapes(v("c")));
+    lil::instruction* call = nullptr;
+    for (lil::instruction& i : f.entry()->instructions()) {
+        if (i.op() == lil::opcode::call) {
+            call = &i;
+        }
+    }
+    REQUIRE(call != nullptr);
+    CHECK(!aa.call_may_access(*call, {v("a8"), 8}));
+    CHECK(aa.call_may_access(*call, {v("c"), 8}));
+    CHECK(aa.call_may_access(*call, {v("p"), 8}));
+    CHECK(aa.call_may_access(*call, {v("g"), 8}));
+    // The locations of accesses.
+    const lil::instruction& store = *call->next_node()->next_node();
+    opt::memory_location loc = opt::alias_analysis::location_of(store);
+    CHECK(loc.pointer == v("a8"));
+    CHECK_EQ(loc.size, u64{8});
 }

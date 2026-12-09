@@ -1,0 +1,29 @@
+// Memory: byte stores and loads with computed indexes into a global array.
+
+extern void print_i64(i64 v);
+
+[8000000]bool composite = [8000000]bool{};
+
+i64 count_primes(usize limit) {
+    i64 count = 0;
+    for (usize round = 0; round < 5; round += 1) {
+        for (usize i = 0; i < limit; i += 1) {
+            composite[i] = false;
+        }
+        count = 0;
+        for (usize i = 2; i < limit; i += 1) {
+            if (!composite[i]) {
+                count += 1;
+                for (usize j = i * i; j < limit; j += i) {
+                    composite[j] = true;
+                }
+            }
+        }
+    }
+    return count;
+}
+
+export i32 main() {
+    print_i64(count_primes(8000000));
+    return 0;
+}

@@ -1,0 +1,15 @@
+// Recursive calls: call overhead, argument and return registers.
+
+extern void print_i64(i64 v);
+
+i64 fib(i64 n) {
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+export i32 main() {
+    print_i64(fib(40));
+    return 0;
+}

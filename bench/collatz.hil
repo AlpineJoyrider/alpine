@@ -1,0 +1,24 @@
+// Tight integer loops with division by constants and data-dependent branches.
+
+extern void print_i64(i64 v);
+
+u64 collatz_total(u64 limit) {
+    u64 total = 0;
+    for (u64 start = 1; start < limit; start += 1) {
+        u64 n = start;
+        while (n != 1) {
+            if (n % 2 == 0) {
+                n /= 2;
+            } else {
+                n = 3 * n + 1;
+            }
+            total += 1;
+        }
+    }
+    return total;
+}
+
+export i32 main() {
+    print_i64(collatz_total(3000000) as i64);
+    return 0;
+}
