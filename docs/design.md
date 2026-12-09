@@ -120,10 +120,10 @@ A dependency-free C++23 native code generation library. This file records decisi
     - Milestone 2: x86-64 MIR, encoder, ELF writer, minimal linker; "hello world" executable at O0.
     - Then HIL. Each milestone is its own PR.
 
-## Round 6: HIL details (settled while implementing milestone 3)
+## Round 6: HIL details (agreed 2026-12-09)
 
-These fill in syntax that rounds 2 and 5 left open. They follow "type-first, C-like" and are
-open to review.
+These fill in syntax that rounds 2 and 5 left open, following "type-first, C-like". They were
+settled while implementing milestone 3 and then agreed.
 
 29. **Declarations are C-style:** `i32 add(i32 a, i32 b) { ... }`, `i32 x = 0;`,
     `struct Point { i32 x; i32 y; }`. `export` makes a symbol visible to other objects; `extern`

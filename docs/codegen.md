@@ -43,16 +43,22 @@ O0 aims for compile speed and simple, obviously correct code.
 - Values narrower than 64 bits keep undefined upper bits in registers and slots. Instructions that
   care (division, right shifts, comparisons, extensions, calls) extend them first with `movzx`,
   `movsx`, a 32-bit `mov`, or a shift pair for odd widths such as `i7`.
-- Calls follow the System V ABI: the first six integer arguments go in `rdi`, `rsi`, `rdx`, `rcx`,
-  `r8` and `r9`, the rest on the stack in a reserved outgoing area, and `eax` is cleared before
-  every call so variadic callees work.
 - Block arguments are copied on each edge. A conditional edge that carries arguments gets its
   own small block so copies never run on the wrong path.
 - Traps the interpreter reports also trap natively: division by zero faults, and signed division
   overflow (`MIN / -1`) on narrow types is checked explicitly and executes `ud2`.
-- Supported today: integers up to 64 bits, `i1`, pointers, globals, `alloca`, loads and stores,
-  calls (direct and indirect), `select`, `switch` and all integer arithmetic. Floats, vectors and
-  integers wider than 64 bits are rejected with a clear "does not support" error.
+- Floats (`f32` and `f64`) are kept as bit patterns in the same stack slots. Arithmetic,
+  comparisons and conversions move them into `xmm0` and `xmm1` (SSE2), compute, and move the
+  result back. `fneg` flips the sign bit in a general-purpose register. `fcmp` uses `ucomiss`
+  or `ucomisd` and combines flags for the predicates that need two conditions (`oeq`, `une`).
+  Conversions between `u64` and floats handle values at or above 2^63 with a short branch.
+- Calls pass integers in `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` and floats in `xmm0` to `xmm7`,
+  counted separately, with the rest on the stack in argument order. `al` holds the number of
+  vector registers used. Float results come back in `xmm0`.
+- Supported today: integers up to 64 bits, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
+  loads and stores, calls (direct and indirect), `select`, `switch`, all integer arithmetic and
+  all float operations except `frem`. `f16`, `bf16`, `f128`, `frem`, vectors and integers wider
+  than 64 bits are rejected with a clear "does not support" error.
 
 ## Alpine assembly (provisional)
 

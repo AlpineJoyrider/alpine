@@ -191,6 +191,46 @@ private:
         }
     }
 
+    /// An SSE instruction: mandatory prefix (0 for none), REX, 0F opcode, ModRM.
+    std::expected<void, std::string> sse(u8 prefix, u8 opcode, u8 reg_field, const operand& rm_op,
+                                         bool w) {
+        if (prefix != 0) {
+            byte(prefix);
+        }
+        return rm({0x0f, opcode}, reg_field, true, rm_op, w ? 8 : 4);
+    }
+
+    std::expected<void, std::string> expect_xmm_dst(const mir::instr& i) {
+        if (auto r = expect_ops(i, 2); !r) {
+            return r;
+        }
+        if (i.ops[0].kind != operand_kind::reg_ref || !is_xmm(i.ops[0].r)) {
+            return fail("this SSE instruction needs an xmm destination register");
+        }
+        return {};
+    }
+
+    /// movd/movq between xmm and general-purpose registers or memory, or xmm to xmm.
+    std::expected<void, std::string> sse_move(const mir::instr& i) {
+        if (auto r = expect_ops(i, 2); !r) {
+            return r;
+        }
+        const operand& dst = i.ops[0];
+        const operand& src = i.ops[1];
+        bool dst_xmm = dst.kind == operand_kind::reg_ref && is_xmm(dst.r);
+        bool src_xmm = src.kind == operand_kind::reg_ref && is_xmm(src.r);
+        if (dst_xmm && src_xmm) {
+            return sse(0xf3, 0x7e, hw(dst.r), src, false);
+        }
+        if (dst_xmm) {
+            return sse(0x66, 0x6e, hw(dst.r), src, src.size == 8);
+        }
+        if (src_xmm) {
+            return sse(0x66, 0x7e, hw(src.r), dst, dst.size == 8);
+        }
+        return fail("movq needs an xmm operand");
+    }
+
     std::expected<void, std::string> expect_ops(const mir::instr& i, usize n) {
         if (i.ops.size() != n) {
             return fail(std::string(op_name(static_cast<op>(i.op))) + " takes " +
@@ -367,6 +407,44 @@ private:
         case op::nop:
             byte(0x90);
             return {};
+        case op::movq:
+            return sse_move(i);
+        case op::addf:
+        case op::subf:
+        case op::mulf:
+        case op::divf: {
+            if (auto r = expect_xmm_dst(i); !r) {
+                return r;
+            }
+            u8 opcode = o == op::addf ? 0x58 : o == op::subf ? 0x5c : o == op::mulf ? 0x59 : 0x5e;
+            return sse(i.ops[0].size == 4 ? 0xf3 : 0xf2, opcode, hw(i.ops[0].r), i.ops[1], false);
+        }
+        case op::ucomif:
+            if (auto r = expect_xmm_dst(i); !r) {
+                return r;
+            }
+            return sse(i.ops[0].size == 4 ? 0 : 0x66, 0x2e, hw(i.ops[0].r), i.ops[1], false);
+        case op::cvtsi2f:
+            if (auto r = expect_xmm_dst(i); !r) {
+                return r;
+            }
+            return sse(i.ops[0].size == 4 ? 0xf3 : 0xf2, 0x2a, hw(i.ops[0].r), i.ops[1],
+                       i.ops[1].size == 8);
+        case op::cvttf2si: {
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
+            }
+            const operand& dst = i.ops[0];
+            if (dst.kind != operand_kind::reg_ref || is_xmm(dst.r)) {
+                return fail("cvttf2si needs a general-purpose destination register");
+            }
+            return sse(i.ops[1].size == 4 ? 0xf3 : 0xf2, 0x2c, hw(dst.r), i.ops[1], dst.size == 8);
+        }
+        case op::cvtf2f:
+            if (auto r = expect_xmm_dst(i); !r) {
+                return r;
+            }
+            return sse(i.ops[1].size == 4 ? 0xf3 : 0xf2, 0x5a, hw(i.ops[0].r), i.ops[1], false);
         default:
             return fail("cannot encode " + std::string(op_name(o)));
         }
