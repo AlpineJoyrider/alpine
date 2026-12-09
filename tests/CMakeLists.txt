@@ -13,6 +13,7 @@ add_executable(alpine_unit_tests
   unit/interpreter_test.cpp
   unit/lil_builder_test.cpp
   unit/link_test.cpp
+  unit/opt_test.cpp
   unit/triple_test.cpp
   unit/x86_encoder_test.cpp)
 target_link_libraries(alpine_unit_tests PRIVATE alpine_test_framework alpine_options)
@@ -36,13 +37,16 @@ endforeach()
 
 # End-to-end: the CLI builds real executables, which run on Linux x86-64 hosts.
 if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  foreach(variant IN ITEMS plain stripped hil)
+  foreach(variant IN ITEMS plain stripped hil optimized)
     set(extra_args "")
     set(input hello.lil)
     if(variant STREQUAL "stripped")
       set(extra_args "--strip")
     elseif(variant STREQUAL "hil")
       set(input hello.hil)
+    elseif(variant STREQUAL "optimized")
+      set(input hello.hil)
+      set(extra_args "-O1")
     endif()
     add_test(NAME cli/hello_${variant}
              COMMAND ${CMAKE_COMMAND}

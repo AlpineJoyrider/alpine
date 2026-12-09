@@ -1,0 +1,93 @@
+; RUN: run @main
+; Control-flow shapes that CFG simplification rewrites. Like every run test, this also runs
+; after -O1 and must print the same.
+
+extern func @print_i64(i64)
+
+; Forwarding chains with arguments on the last jump, reached from a switch.
+func @pick(i32 %k, i64 %x) -> i64 {
+entry:
+    switch i32 %k, d [0: z, 1: o, 2: o, 3: t]
+z:
+    jmp z2
+z2:
+    jmp out(%x)
+o:
+    jmp out(1)
+t:
+    jmp t2
+t2:
+    jmp t3
+t3:
+    %y = mul i64 %x, 3
+    jmp out(%y)
+d:
+    jmp out(-1)
+out(i64 %r):
+    ret %r
+}
+
+; A loop whose body is a chain of blocks, and a constant branch inside it.
+func @sum_odd(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %acc):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, exit
+body:
+    %bit = and i64 %i, 1
+    %odd = icmp.ne i64 %bit, 0
+    br %odd, add, skip
+add:
+    %acc2 = add i64 %acc, %i
+    br true, next(%acc2), never
+never:
+    jmp next(%acc)
+skip:
+    jmp next(%acc)
+next(i64 %a):
+    jmp latch
+latch:
+    %i2 = add i64 %i, 1
+    jmp head(%i2, %a)
+exit:
+    ret %acc
+}
+
+; Both edges the same, and a switch on a constant.
+func @same(i1 %c, i64 %x) -> i64 {
+entry:
+    br %c, j(%x), j(%x)
+j(i64 %v):
+    switch i8 3, a [3: b]
+a:
+    ret 0
+b:
+    %w = add i64 %v, 100
+    ret %w
+}
+
+func @main() {
+entry:
+    %a = call i64 @pick(i32 0, i64 5)
+    call void @print_i64(i64 %a)
+    %b = call i64 @pick(i32 2, i64 5)
+    call void @print_i64(i64 %b)
+    %c = call i64 @pick(i32 3, i64 5)
+    call void @print_i64(i64 %c)
+    %d = call i64 @pick(i32 9, i64 5)
+    call void @print_i64(i64 %d)
+    %e = call i64 @sum_odd(i64 10)
+    call void @print_i64(i64 %e)
+    %f = call i64 @same(i1 false, i64 7)
+    call void @print_i64(i64 %f)
+    ret
+}
+
+; CHECK: print: 5
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 15
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: 25
+; CHECK-NEXT: print: 107
+; CHECK-NEXT: result: void

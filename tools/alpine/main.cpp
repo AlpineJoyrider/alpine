@@ -4,12 +4,15 @@
 //   alpine lil fmt <file>                  parse, verify and print a LIL file
 //   alpine lil verify <file>               parse and verify a LIL file
 //   alpine lil run <file> [@func] [ints]   interpret a function (default @main)
+//   alpine lil opt <file> [-O<n>|--passes=<pipeline>]
+//                                          optimize a LIL file and print it (default -O1)
 //   alpine hil fmt <file>                  parse a HIL file and print it in canonical form
 //   alpine hil check <file>                parse and type-check a HIL file
 //   alpine hil lower <file>                print the LIL a HIL file lowers to
 //   alpine hil run <file> [func] [ints]    interpret a HIL function (default main)
 //   alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] [-l<name>]
 //                [-L<dir>] -o <out> [--emit=exe|obj|asm|lib|shared] [--soname=<name>] [--strip]
+//                [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>]
 //                                          compile, and link an x86-64 Linux executable (static,
 //                                          or dynamic when shared libraries are used), a static
 //                                          library or a shared library
@@ -27,6 +30,7 @@
 #include "alpine/lil/verifier.hpp"
 #include "alpine/obj/archive.hpp"
 #include "alpine/obj/elf.hpp"
+#include "alpine/opt/pass.hpp"
 #include "alpine/x86/codegen.hpp"
 #include "alpine/x86/x86.hpp"
 
@@ -50,6 +54,7 @@ int usage() {
                  "  alpine lil fmt <file>\n"
                  "  alpine lil verify <file>\n"
                  "  alpine lil run <file> [@function] [integer arguments...]\n"
+                 "  alpine lil opt <file> [-O<level>|--passes=<pipeline>]\n"
                  "  alpine hil fmt <file>\n"
                  "  alpine hil check <file>\n"
                  "  alpine hil lower <file>\n"
@@ -58,6 +63,7 @@ int usage() {
                  "[-l<name>] [-L<dir>]\n"
                  "               -o <output> [--emit=exe|obj|asm|lib|shared] "
                  "[--soname=<name>] [--strip]\n"
+                 "               [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>]\n"
                  "  alpine archive <output.a> <objects.o...>\n");
     return 2;
 }
@@ -166,6 +172,35 @@ std::optional<std::vector<u8>> read_bytes(const std::string& path) {
         return std::nullopt;
     }
     return std::vector<u8>(text->begin(), text->end());
+}
+
+/// Turns -O<level> or --passes=<pipeline> into a pipeline description, or returns false.
+bool pipeline_option(const std::string& a, std::string& pipeline) {
+    if (a.starts_with("-O") && a.size() == 3) {
+        pipeline = a.substr(1);
+        return true;
+    }
+    if (a.starts_with("--passes=")) {
+        pipeline = a.substr(9);
+        return true;
+    }
+    return false;
+}
+
+/// Runs a pipeline over m, verifying after each pass; prints the error and returns false on
+/// failure.
+bool optimize(lil::module& m, const std::string& pipeline) {
+    auto passes = opt::parse_pipeline(pipeline);
+    if (!passes) {
+        std::fprintf(stderr, "alpine: %s\n", passes.error().c_str());
+        return false;
+    }
+    passes->set_verify_each(true);
+    if (auto r = passes->run(m); !r) {
+        std::fprintf(stderr, "alpine: %s\n", r.error().c_str());
+        return false;
+    }
+    return true;
 }
 
 int archive_command(const std::vector<std::string>& args) {
@@ -299,8 +334,12 @@ int build_command(const std::vector<std::string>& args) {
     std::vector<std::string> libraries; // paths, or -l names
     library_loader loader;
     link::options link_options;
+    std::string pipeline = "O0";
     for (usize i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
+        if (pipeline_option(a, pipeline)) {
+            continue;
+        }
         if (a == "-o" && i + 1 < args.size()) {
             output = args[++i];
         } else if (a.starts_with("--emit=")) {
@@ -341,6 +380,9 @@ int build_command(const std::vector<std::string>& args) {
     std::unique_ptr<lil::module> m = load(ctx, sources, file, diags);
     if (m == nullptr) {
         std::fputs(diags.render().c_str(), stderr);
+        return 1;
+    }
+    if (!optimize(*m, pipeline)) {
         return 1;
     }
     if (emit == "asm") {
@@ -449,6 +491,19 @@ int lil_command(const std::vector<std::string>& args) {
     }
     if (command == "run") {
         return run_function(*m, args, 2);
+    }
+    if (command == "opt") {
+        std::string pipeline = "O1";
+        for (usize i = 2; i < args.size(); ++i) {
+            if (!pipeline_option(args[i], pipeline)) {
+                return usage();
+            }
+        }
+        if (!optimize(*m, pipeline)) {
+            return 1;
+        }
+        std::fputs(lil::print(*m).c_str(), stdout);
+        return 0;
     }
     return usage();
 }

@@ -5,10 +5,14 @@
 //   RUN: verify-fail           parsing, checking or verification must fail; output is the
 //                              diagnostics ("fail" is the same)
 //   RUN: run @name [ints...]   compile, verify, interpret @name with integer arguments
+//   RUN: opt <pipeline>        run a pass pipeline (like "O1" or "dce,simplify-cfg"),
+//                              verifying after each pass, and print the result
 // The output is then matched against the file's CHECK lines.
 //
 // On x86-64 Linux, "run" tests are also compiled to a native executable and run, and the
-// native output must equal the interpreter's output exactly (differential testing).
+// native output must equal the interpreter's output exactly (differential testing). Every
+// "run" test is then repeated after the -O1 pipeline, interpreted and native, and must print
+// the same output, unless the unoptimized run hit undefined behavior or another error.
 
 #include "../framework/filecheck.hpp"
 
@@ -22,6 +26,7 @@
 #include "alpine/lil/parser.hpp"
 #include "alpine/lil/printer.hpp"
 #include "alpine/lil/verifier.hpp"
+#include "alpine/opt/pass.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -52,6 +57,7 @@ std::vector<std::string> split_words(std::string_view text) {
 struct run_result {
     bool ok = true;
     std::string output;
+    bool program_error = false; ///< run: the program itself failed (a trap, or UB)
 };
 
 bool is_hil(std::string_view path) {
@@ -131,6 +137,36 @@ run_result run_hil_lower(const std::string& path, const std::string& text) {
     context ctx2;
     if (load(ctx2, sources, sources.add_buffer(path + ".lil", printed), diags) == nullptr) {
         return {false, "the lowered LIL does not parse:\n" + diags.render() + printed};
+    }
+    return {true, printed};
+}
+
+/// Runs a pass pipeline, verifying after each pass, and prints the module.
+run_result run_opt(const std::string& path, const std::string& text,
+                   const std::vector<std::string>& words) {
+    context ctx;
+    source_manager sources;
+    diagnostic_engine diags(&sources);
+    auto m = load(ctx, sources, sources.add_buffer(path, text), diags);
+    if (m == nullptr) {
+        return {false, diags.render()};
+    }
+    std::string pipeline;
+    for (usize i = 1; i < words.size(); ++i) {
+        pipeline += words[i];
+    }
+    auto passes = opt::parse_pipeline(pipeline);
+    if (!passes) {
+        return {false, passes.error()};
+    }
+    passes->set_verify_each(true);
+    if (auto r = passes->run(*m); !r) {
+        return {false, r.error()};
+    }
+    std::string printed = lil::print(*m);
+    context ctx2;
+    if (load(ctx2, sources, sources.add_buffer(path + " (optimized)", printed), diags) == nullptr) {
+        return {false, "the optimized LIL does not parse:\n" + diags.render() + printed};
     }
     return {true, printed};
 }
@@ -245,8 +281,10 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
 }
 #endif
 
-run_result run_interpreter(const std::string& path, const std::string& text,
-                           const std::vector<std::string>& words) {
+/// Interprets (and on x86-64 Linux also runs natively) the function a "run" line names, after
+/// running pipeline over the module.
+run_result run_once(const std::string& path, const std::string& text,
+                    const std::vector<std::string>& words, std::string_view pipeline) {
     context ctx;
     source_manager sources;
     diagnostic_engine diags(&sources);
@@ -254,6 +292,14 @@ run_result run_interpreter(const std::string& path, const std::string& text,
     auto m = load(ctx, sources, file, diags);
     if (m == nullptr) {
         return {false, diags.render()};
+    }
+    auto passes = opt::parse_pipeline(pipeline);
+    if (!passes) {
+        return {false, passes.error()};
+    }
+    passes->set_verify_each(true);
+    if (auto r = passes->run(*m); !r) {
+        return {false, r.error()};
     }
     if (words.size() < 2) {
         return {false, "RUN: run needs a function, like '@main'"};
@@ -334,7 +380,25 @@ run_result run_interpreter(const std::string& path, const std::string& text,
         }
     }
 #endif
-    return {true, output};
+    return {true, output, !result.has_value()};
+}
+
+/// Runs the program unoptimized, then after -O1; both runs must print the same.
+run_result run_interpreter(const std::string& path, const std::string& text,
+                           const std::vector<std::string>& words) {
+    run_result plain = run_once(path, text, words, "O0");
+    if (!plain.ok || plain.program_error) {
+        return plain; // after an error (perhaps undefined behavior) any output is allowed
+    }
+    run_result optimized = run_once(path, text, words, "O1");
+    if (!optimized.ok) {
+        return {false, "after -O1: " + optimized.output};
+    }
+    if (optimized.output != plain.output) {
+        return {false, "output after -O1 differs:\n--- unoptimized\n" + plain.output + "--- -O1\n" +
+                           optimized.output};
+    }
+    return plain;
 }
 
 } // namespace
@@ -380,6 +444,8 @@ int main(int argc, char** argv) {
         result = run_verify_fail(path, text);
     } else if (words[0] == "run") {
         result = run_interpreter(path, text, words);
+    } else if (words[0] == "opt") {
+        result = run_opt(path, text, words);
     } else {
         std::fprintf(stderr, "%s: unknown RUN mode '%s'\n", path.c_str(), words[0].c_str());
         return 2;

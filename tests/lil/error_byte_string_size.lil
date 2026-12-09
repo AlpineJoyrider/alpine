@@ -1,0 +1,5 @@
+; RUN: verify-fail
+
+global @pair : {i32, i64} = c"\01\00\00\00\02\00\00\00"
+
+; CHECK: error: a byte string of length 8 cannot initialize {i32, i64} (16 bytes)
