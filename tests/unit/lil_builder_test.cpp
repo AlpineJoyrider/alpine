@@ -47,7 +47,7 @@ function* build_factorial(module& m) {
 
 ALPINE_TEST(lil_builder, factorial_verifies_prints_and_runs) {
     context ctx;
-    module m(ctx, "demo", *triple::parse("x86_64-linux-gnu"));
+    lil::module m(ctx, "demo", *triple::parse("x86_64-linux-gnu"));
     function* f = build_factorial(m);
 
     diagnostic_engine diags;
@@ -68,7 +68,7 @@ ALPINE_TEST(lil_builder, factorial_verifies_prints_and_runs) {
 
 ALPINE_TEST(lil_builder, printed_text_parses_back) {
     context ctx;
-    module m(ctx, "demo", *triple::parse("x86_64-linux-gnu"));
+    lil::module m(ctx, "demo", *triple::parse("x86_64-linux-gnu"));
     build_factorial(m);
     std::string text = print(m);
 
@@ -83,7 +83,7 @@ ALPINE_TEST(lil_builder, printed_text_parses_back) {
 
 ALPINE_TEST(lil_verifier, reports_type_errors_with_function_name) {
     context ctx;
-    module m(ctx, "bad");
+    lil::module m(ctx, "bad");
     type_table& t = m.types();
     function* f = m.create_function("f", t.function(t.i32(), {}), linkage::external);
     builder b(m);
@@ -100,7 +100,7 @@ ALPINE_TEST(lil_verifier, reports_type_errors_with_function_name) {
 
 ALPINE_TEST(lil_verifier, rejects_missing_terminator_and_bad_dominance) {
     context ctx;
-    module m(ctx, "bad");
+    lil::module m(ctx, "bad");
     type_table& t = m.types();
     const type* params[] = {t.i1()};
     function* f = m.create_function("f", t.function(t.i32(), params), linkage::external);
@@ -126,7 +126,7 @@ ALPINE_TEST(lil_verifier, rejects_missing_terminator_and_bad_dominance) {
 
 ALPINE_TEST(lil_ir, replace_all_uses) {
     context ctx;
-    module m(ctx, "rauw");
+    lil::module m(ctx, "rauw");
     type_table& t = m.types();
     const type* params[] = {t.i32(), t.i32()};
     function* f = m.create_function("f", t.function(t.i32(), params), linkage::external);

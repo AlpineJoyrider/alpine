@@ -346,6 +346,9 @@ private:
 };
 
 /// A unit of LIL: functions, global variables and the uniqued constants they use.
+///
+/// Declare variables as `lil::module m(...)`, not `module m(...)`: since C++20, a line that
+/// starts with `module name` is a module declaration, and MSVC rejects it.
 class module {
 public:
     module(alpine::context& ctx, std::string_view name, triple target = triple::host());
