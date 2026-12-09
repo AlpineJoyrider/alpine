@@ -34,6 +34,10 @@ std::optional<alu_info> alu(op o) {
         return alu_info{0x00, 0};
     case op::or_:
         return alu_info{0x08, 1};
+    case op::adc:
+        return alu_info{0x10, 2};
+    case op::sbb:
+        return alu_info{0x18, 3};
     case op::and_:
         return alu_info{0x20, 4};
     case op::sub:
@@ -291,14 +295,32 @@ private:
             }
             return rm({0x0f, 0xaf}, hw(dst.r), true, i.ops[1], dst.size);
         }
+        case op::shld:
+        case op::shrd: {
+            if (auto r = expect_ops(i, 3); !r) {
+                return r;
+            }
+            const operand& src = i.ops[1];
+            if (src.kind != operand_kind::reg_ref || i.ops[2].kind != operand_kind::reg_ref ||
+                i.ops[2].r != rcx) {
+                return fail("shld and shrd need a register source and cl");
+            }
+            return rm({0x0f, static_cast<u8>(o == op::shld ? 0xa5 : 0xad)}, hw(src.r), true,
+                      i.ops[0], i.ops[0].size);
+        }
         case op::neg:
         case op::not_:
+        case op::mul:
         case op::div:
         case op::idiv: {
             if (auto r = expect_ops(i, 1); !r) {
                 return r;
             }
-            u8 digit = o == op::neg ? 3 : o == op::not_ ? 2 : o == op::div ? 6 : 7;
+            u8 digit = o == op::neg    ? 3
+                       : o == op::not_ ? 2
+                       : o == op::mul  ? 4
+                       : o == op::div  ? 6
+                                       : 7;
             const operand& a = i.ops[0];
             return rm({static_cast<u8>(a.size == 1 ? 0xf6 : 0xf7)}, digit, false, a, a.size);
         }

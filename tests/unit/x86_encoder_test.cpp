@@ -193,3 +193,19 @@ ALPINE_TEST(x86_encoder, sse) {
     CHECK_EQ(bytes_of(make(op::cvtf2f, {dx(0), x(1, 4)})), expect({0xf3, 0x0f, 0x5a, 0xc1}));
     CHECK_EQ(bytes_of(make(op::cvtf2f, {dx(1, 4), x(0)})), expect({0xf2, 0x0f, 0x5a, 0xc8}));
 }
+
+ALPINE_TEST(x86_encoder, wide_integer_helpers) {
+    CHECK_EQ(bytes_of(make(op::adc, {operand::use_def_reg(r10, 8), reg64(r11)})),
+             expect({0x4d, 0x11, 0xda}));
+    CHECK_EQ(bytes_of(make(op::sbb, {operand::use_def_reg(rax, 8), operand::immediate(0, 8)})),
+             expect({0x48, 0x83, 0xd8, 0x00}));
+    CHECK_EQ(bytes_of(make(op::adc, {mem(rbp, -8, 8), operand::immediate(1, 8)})),
+             expect({0x48, 0x83, 0x55, 0xf8, 0x01}));
+    CHECK_EQ(bytes_of(make(op::mul, {reg64(r11)})), expect({0x49, 0xf7, 0xe3}));
+    CHECK_EQ(bytes_of(make(op::shld,
+                           {operand::use_def_reg(r10, 8), reg64(r11), operand::use_reg(rcx, 1)})),
+             expect({0x4d, 0x0f, 0xa5, 0xda}));
+    CHECK_EQ(bytes_of(make(op::shrd,
+                           {operand::use_def_reg(rax, 8), reg64(rdx), operand::use_reg(rcx, 1)})),
+             expect({0x48, 0x0f, 0xad, 0xd0}));
+}

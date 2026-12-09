@@ -7,7 +7,7 @@ namespace alpine::x86 {
 
 namespace {
 
-constexpr std::array<std::string_view, 40> op_names{
+constexpr std::array<std::string_view, 45> op_names{
 #define ALPINE_X(name) #name,
     ALPINE_X86_OPS(ALPINE_X)
 #undef ALPINE_X

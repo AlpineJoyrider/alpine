@@ -55,10 +55,21 @@ O0 aims for compile speed and simple, obviously correct code.
 - Calls pass integers in `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9` and floats in `xmm0` to `xmm7`,
   counted separately, with the rest on the stack in argument order. `al` holds the number of
   vector registers used. Float results come back in `xmm0`.
-- Supported today: integers up to 64 bits, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
+- Integers of 65 to 128 bits (`i128`, `i80`, ...) live in two slots, the low and the high 64
+  bits. Addition and subtraction use `adc` and `sbb`; multiplication uses `mul` for the low
+  halves plus two `imul` cross products; shifts use `shld` or `shrd` and then move one half into
+  the other with `cmov` when the amount is 64 or more. Division and remainder run a 128-step
+  shift-and-subtract loop, with signed operands made positive first. Comparisons subtract with
+  `cmp` and `sbb` and read the flags. As SysV requires, an `i128` argument takes two integer
+  registers, or two 16-byte aligned stack slots when fewer than two remain, and an `i128` result
+  comes back in `rax` and `rdx`.
+- Loads and stores of sizes that are not a power of two (`i24`, `i80`, ...) are split into
+  pieces of 4, 2 and 1 bytes. Stores write the value zero-extended to whole bytes.
+- Supported today: integers up to 128 bits, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
   loads and stores, calls (direct and indirect), `select`, `switch`, all integer arithmetic and
-  all float operations except `frem`. `f16`, `bf16`, `f128`, `frem`, vectors and integers wider
-  than 64 bits are rejected with a clear "does not support" error.
+  all float operations except `frem`. `f16`, `bf16`, `f128`, `frem`, vectors, integers wider
+  than 128 bits, and conversions between floats and integers wider than 64 bits are rejected with
+  a clear "does not support" error.
 
 ## Alpine assembly (provisional)
 

@@ -1,0 +1,295 @@
+; RUN: run @main
+; Integers of 65 to 128 bits in the native backend: arithmetic, division, shifts, compares,
+; casts, memory, and the SysV convention for i128 arguments and results.
+
+extern func @print_i64(i64)
+
+; Prints the low and the high 64 bits.
+func @p(i128 %x) {
+entry:
+    %lo = trunc i128 %x to i64
+    %s = lshr i128 %x, 64
+    %hi = trunc i128 %s to i64
+    call void @print_i64(i64 %lo)
+    call void @print_i64(i64 %hi)
+    ret
+}
+
+func @b(i1 %x) {
+entry:
+    %v = zext i1 %x to i64
+    call void @print_i64(i64 %v)
+    ret
+}
+
+; Five i128 arguments: two in registers (rdi:rsi, rdx:rcx, r8:r9), the rest on the stack,
+; with an i64 after them that still fits nowhere but the stack.
+func @spill(i128 %a, i128 %b, i128 %c, i64 %d, i128 %e, i128 %f) -> i128 {
+entry:
+    %s1 = add i128 %a, %b
+    %s2 = add i128 %s1, %c
+    %d128 = zext i64 %d to i128
+    %s3 = add i128 %s2, %d128
+    %s4 = add i128 %s3, %e
+    %s5 = sub i128 %s4, %f
+    ret %s5
+}
+
+; An i128 argument that does not fit in the last register goes to the stack.
+func @split(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i128 %x, i64 %f) -> i128 {
+entry:
+    %f128 = zext i64 %f to i128
+    %r = add i128 %x, %f128
+    %e128 = zext i64 %e to i128
+    %r2 = add i128 %r, %e128
+    ret %r2
+}
+
+func @loop(i128 %n) -> i128 {
+entry:
+    jmp head(0, %n)
+head(i128 %acc, i128 %k):
+    %done = icmp.eq i128 %k, 0
+    br %done, exit, body
+body:
+    %acc2 = add i128 %acc, %k
+    %k2 = sub i128 %k, 1
+    jmp head(%acc2, %k2)
+exit:
+    ret %acc
+}
+
+func @classify(i128 %x) -> i64 {
+entry:
+    switch i128 %x, other [0: zero, 18446744073709551616: big]
+zero:
+    ret 0
+big:
+    ret 1
+other:
+    ret 2
+}
+
+func @main() {
+entry:
+    ; 2^64 - 1 + 1 carries into the high half; 0 - 1 borrows from it.
+    %a = add i128 18446744073709551615, 1
+    call void @p(i128 %a)
+    %b = sub i128 0, 1
+    call void @p(i128 %b)
+    %c = mul i128 18446744073709551615, 18446744073709551615
+    call void @p(i128 %c)
+    %d = mul i128 -3, 12345678901234567890123
+    call void @p(i128 %d)
+    %e = and i128 %b, 340282366920938463463374607431768211200
+    call void @p(i128 %e)
+    %f = xor i128 %e, 12345
+    call void @p(i128 %f)
+    %g = or i128 %a, 7
+    call void @p(i128 %g)
+
+    ; Shifts below, at and above 64.
+    %s1 = shl i128 3, 1
+    call void @p(i128 %s1)
+    %s2 = shl i128 3, 63
+    call void @p(i128 %s2)
+    %s3 = shl i128 3, 64
+    call void @p(i128 %s3)
+    %s4 = shl i128 3, 127
+    call void @p(i128 %s4)
+    %s5 = lshr i128 %b, 1
+    call void @p(i128 %s5)
+    %s6 = lshr i128 %b, 100
+    call void @p(i128 %s6)
+    %s7 = ashr i128 -1000000000000000000000000, 70
+    call void @p(i128 %s7)
+    %s8 = ashr i128 -1000000000000000000000000, 3
+    call void @p(i128 %s8)
+
+    ; Division and remainder, unsigned and signed.
+    %q1 = udiv i128 340282366920938463463374607431768211455, 1000000007
+    call void @p(i128 %q1)
+    %r1 = urem i128 340282366920938463463374607431768211455, 1000000007
+    call void @p(i128 %r1)
+    %q2 = udiv i128 340282366920938463463374607431768211455, 170141183460469231731687303715884105729
+    call void @p(i128 %q2)
+    %q3 = sdiv i128 -100000000000000000000000000, 7
+    call void @p(i128 %q3)
+    %r3 = srem i128 -100000000000000000000000000, 7
+    call void @p(i128 %r3)
+    %q4 = sdiv i128 100000000000000000000000000, -30000000000000000000
+    call void @p(i128 %q4)
+    %r4 = srem i128 100000000000000000000000000, -30000000000000000000
+    call void @p(i128 %r4)
+
+    ; Compares, signed and unsigned, deciding on the high or the low half.
+    %c1 = icmp.ult i128 %b, 1
+    call void @b(i1 %c1)
+    %c2 = icmp.slt i128 %b, 1
+    call void @b(i1 %c2)
+    %c3 = icmp.ugt i128 %a, 18446744073709551615
+    call void @b(i1 %c3)
+    %c4 = icmp.sle i128 %a, 18446744073709551615
+    call void @b(i1 %c4)
+    %c5 = icmp.sge i128 -5, -5
+    call void @b(i1 %c5)
+    %c6 = icmp.ule i128 18446744073709551617, 18446744073709551616
+    call void @b(i1 %c6)
+    %c7 = icmp.ne i128 %a, 18446744073709551616
+    call void @b(i1 %c7)
+    %c8 = icmp.sgt i128 0, -1
+    call void @b(i1 %c8)
+
+    ; Casts.
+    %x1 = sext i64 -2 to i128
+    call void @p(i128 %x1)
+    %x2 = zext i64 -2 to i128
+    call void @p(i128 %x2)
+    %x3 = sext i32 -7 to i128
+    call void @p(i128 %x3)
+    %x4 = trunc i128 %c to i32
+    %x5 = sext i32 %x4 to i64
+    call void @print_i64(i64 %x5)
+    %x6 = trunc i128 -2 to i80
+    %x7 = sext i80 %x6 to i128
+    call void @p(i128 %x7)
+    %x8 = zext i80 %x6 to i128
+    call void @p(i128 %x8)
+
+    ; Select and freeze.
+    %sel = select i1 %c2, i128 %a, %b
+    call void @p(i128 %sel)
+    %fr = freeze i128 %sel
+    call void @p(i128 %fr)
+
+    ; Memory: i128, i80 and odd narrow sizes.
+    %m = alloca [4 x i128]
+    store i128 %c, %m
+    %l1 = load i128, %m
+    call void @p(i128 %l1)
+    %m2 = ptradd %m, i64 16
+    store i80 %x6, %m2
+    %l2 = load i80, %m2
+    %l3 = sext i80 %l2 to i128
+    call void @p(i128 %l3)
+    %l4 = load i64, %m2
+    call void @print_i64(i64 %l4)
+    %l5 = load i16, %m2 ; not the stored value's type: check the bytes
+    %l6 = zext i16 %l5 to i64
+    call void @print_i64(i64 %l6)
+    %m3 = ptradd %m, i64 32
+    store i24 -2, %m3
+    %n1 = load i24, %m3
+    %n2 = sext i24 %n1 to i64
+    call void @print_i64(i64 %n2)
+    %m4 = ptradd %m, i64 48
+    store i64 0, %m4
+    store i56 72057594037927935, %m4
+    store i40 0, %m4
+    %n3 = load i64, %m4
+    call void @print_i64(i64 %n3)
+    %n4 = load i56, %m4
+    %n5 = zext i56 %n4 to i64
+    call void @print_i64(i64 %n5)
+
+    ; Calls.
+    %k1 = call i128 @spill(i128 1, i128 18446744073709551616, i128 3, i64 4, i128 5, i128 36893488147419103232)
+    call void @p(i128 %k1)
+    %k2 = call i128 @split(i64 1, i64 2, i64 3, i64 4, i64 5, i128 18446744073709551616, i64 6)
+    call void @p(i128 %k2)
+    %k3 = call i128 @loop(i128 100000)
+    call void @p(i128 %k3)
+    %k4 = call i64 @classify(i128 0)
+    call void @print_i64(i64 %k4)
+    %k5 = call i64 @classify(i128 18446744073709551616)
+    call void @print_i64(i64 %k5)
+    %k6 = call i64 @classify(i128 1)
+    call void @print_i64(i64 %k6)
+    ret
+}
+
+; CHECK: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: 4025396305075974559
+; CHECK-NEXT: print: -2008
+; CHECK-NEXT: print: -256
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -12487
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: 7
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 6
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -9223372036854775808
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 3
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -9223372036854775808
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: 9223372036854775807
+; CHECK-NEXT: print: 268435455
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -848
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -4862156544078249984
+; CHECK-NEXT: print: -6777
+; CHECK-NEXT: print: -7704393270471739523
+; CHECK-NEXT: print: 18446743944
+; CHECK-NEXT: print: 279632276
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -2272711397656306834
+; CHECK-NEXT: print: -774431
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -3333333
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -8446744073709551616
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -7
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: 65535
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: 65534
+; CHECK-NEXT: print: -2
+; CHECK-NEXT: print: 72056494526300160
+; CHECK-NEXT: print: 72056494526300160
+; CHECK-NEXT: print: 13
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: 11
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 5000050000
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 2

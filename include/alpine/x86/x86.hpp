@@ -72,7 +72,7 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
     X(lea) X(add) X(sub) X(and_) X(or_) X(xor_) X(cmp) X(test) X(imul) X(neg) X(not_) X(shl)       \
         X(shr) X(sar) X(cqo) X(div) X(idiv) X(setcc) X(cmovcc) X(jmp) X(jcc) X(call) X(ret)        \
             X(push) X(pop) X(syscall) X(ud2) X(nop) X(movq) X(addf) X(subf) X(mulf) X(divf)        \
-                X(ucomif) X(cvtsi2f) X(cvttf2si) X(cvtf2f)
+                X(ucomif) X(cvtsi2f) X(cvttf2si) X(cvtf2f) X(adc) X(sbb) X(mul) X(shld) X(shrd)
 
 /// x86-64 instructions. The operand kinds and sizes select the encoding, the way an
 /// assembler picks between forms such as "add r/m, r" and "add r/m, imm8".
@@ -85,6 +85,9 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
 ///   cvtsi2f   xmm, r/m            integer (4 or 8 bytes) to float
 ///   cvttf2si  r, xmm/m            float to integer, truncating
 ///   cvtf2f    xmm, xmm/m          to the other precision; the source size says which
+///
+/// For wide integers: adc and sbb (add and subtract with carry), mul (unsigned rdx:rax = rax *
+/// r/m), and shld/shrd r/m, r, cl (double-precision shifts by cl).
 enum class op : u16 {
 #define ALPINE_X(name) name,
     ALPINE_X86_OPS(ALPINE_X)
