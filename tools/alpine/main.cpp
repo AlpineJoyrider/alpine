@@ -385,6 +385,10 @@ int build_command(const std::vector<std::string>& args) {
     if (!optimize(*m, pipeline)) {
         return 1;
     }
+    // -O1 and up also select the optimizing backend; --passes leaves it at O0.
+    bool optimize_backend = pipeline.size() == 2 && pipeline[0] == 'O' && pipeline != "O0";
+    codegen::options codegen_options;
+    codegen_options.opt = optimize_backend ? codegen::opt_level::o1 : codegen::opt_level::o0;
     if (emit == "asm") {
         auto machine = x86::select_instructions(*m);
         if (!machine) {
@@ -393,7 +397,9 @@ int build_command(const std::vector<std::string>& args) {
         }
         std::string listing;
         for (auto& f : machine->functions) {
-            if (auto r = x86::allocate_registers_fast(*f); !r) {
+            auto r = optimize_backend ? x86::allocate_registers_linear(*f)
+                                      : x86::allocate_registers_fast(*f);
+            if (!r) {
                 std::fprintf(stderr, "alpine: %s\n", r.error().c_str());
                 return 1;
             }
@@ -403,7 +409,7 @@ int build_command(const std::vector<std::string>& args) {
         std::vector<u8> bytes(listing.begin(), listing.end());
         return write_file(output, bytes, false) ? 0 : 1;
     }
-    auto object = codegen::compile(*m);
+    auto object = codegen::compile(*m, codegen_options);
     if (!object) {
         std::fprintf(stderr, "alpine: %s\n", object.error().c_str());
         return 1;

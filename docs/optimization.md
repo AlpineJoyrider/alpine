@@ -41,8 +41,8 @@ Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombin
 `simplify-cfg`. It runs before inlining, so callees are measured after they are simplified, and
 again after, so inlined code is simplified in its new context.
 
-The backend's O1 strategy (linear-scan register allocation and better instruction selection)
-comes next.
+From `-O1` up, the backend also uses its O1 strategy: linear-scan register allocation (see
+[code generation](codegen.md)).
 
 ## The pass manager
 

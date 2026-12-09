@@ -187,7 +187,8 @@ run_result run_verify_fail(const std::string& path, const std::string& text) {
 /// Compiles m with a wrapper that calls f with args and prints the result like the
 /// interpreter runner does, links it with the support library, runs it and returns its output.
 std::optional<std::string> run_native(lil::module& m, lil::function& f,
-                                      const std::vector<apint>& args, std::string& error) {
+                                      const std::vector<apint>& args, bool optimize,
+                                      std::string& error) {
     const lil::type* result = f.return_type();
     if (!result->is_void() && !(result->is_integer() && result->integer_width() <= 64)) {
         return std::nullopt; // not comparable yet
@@ -217,7 +218,9 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     }
     b.ret(b.int_const(t.i32(), 0));
 
-    auto object = codegen::compile(m);
+    codegen::options options;
+    options.opt = optimize ? codegen::opt_level::o1 : codegen::opt_level::o0;
+    auto object = codegen::compile(m, options);
     if (!object) {
         if (object.error().find("does not support") != std::string::npos) {
             return std::nullopt; // a feature the backend does not have yet
@@ -363,7 +366,7 @@ run_result run_once(const std::string& path, const std::string& text,
     bool comparable = result.has_value() || result.error().find("poison") == std::string::npos;
     if (comparable) {
         std::string error;
-        std::optional<std::string> native = run_native(*m, *f, raw_args, error);
+        std::optional<std::string> native = run_native(*m, *f, raw_args, pipeline != "O0", error);
         if (!error.empty()) {
             return {false, error};
         }

@@ -69,10 +69,11 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
     X(mov)                                                                                         \
     X(movzx)                                                                                       \
     X(movsx)                                                                                       \
-    X(lea) X(add) X(sub) X(and_) X(or_) X(xor_) X(cmp) X(test) X(imul) X(neg) X(not_) X(shl)       \
-        X(shr) X(sar) X(cqo) X(div) X(idiv) X(setcc) X(cmovcc) X(jmp) X(jcc) X(call) X(ret)        \
-            X(push) X(pop) X(syscall) X(ud2) X(nop) X(movq) X(addf) X(subf) X(mulf) X(divf)        \
-                X(ucomif) X(cvtsi2f) X(cvttf2si) X(cvtf2f) X(adc) X(sbb) X(mul) X(shld) X(shrd)
+    X(lea)                                                                                         \
+    X(add) X(sub) X(and_) X(or_) X(xor_) X(cmp) X(test) X(imul) X(neg) X(not_) X(shl) X(shr)       \
+        X(sar) X(cqo) X(div) X(idiv) X(setcc) X(cmovcc) X(jmp) X(jcc) X(call) X(ret) X(push)       \
+            X(pop) X(syscall) X(ud2) X(nop) X(movq) X(addf) X(subf) X(mulf) X(divf) X(ucomif)      \
+                X(cvtsi2f) X(cvttf2si) X(cvtf2f) X(adc) X(sbb) X(mul) X(shld) X(shrd)
 
 /// x86-64 instructions. The operand kinds and sizes select the encoding, the way an
 /// assembler picks between forms such as "add r/m, r" and "add r/m, imm8".

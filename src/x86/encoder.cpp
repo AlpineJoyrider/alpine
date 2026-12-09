@@ -146,9 +146,8 @@ private:
                 return fail("a symbol reference cannot have a base or index register");
             }
             byte(static_cast<u8>((r << 3) | 5)); // [rip + disp32]
-            relocs.push_back(
-                {code.size(), static_cast<u32>(m.symbol),
-                 m.got ? obj::reloc_kind::gotpc32 : obj::reloc_kind::pc32, m.disp});
+            relocs.push_back({code.size(), static_cast<u32>(m.symbol),
+                              m.got ? obj::reloc_kind::gotpc32 : obj::reloc_kind::pc32, m.disp});
             pending_pc_ = relocs.size() - 1;
             imm(0, 4);
             return {};

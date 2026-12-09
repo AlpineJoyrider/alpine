@@ -14,7 +14,7 @@ namespace alpine::codegen {
 enum class opt_level : u8 { o0, o1, o2, o3, os, oz };
 
 struct options {
-    /// Only the O0 pipeline exists so far; every level currently uses it.
+    /// O0 uses the fast register allocator; every other level uses linear scan.
     opt_level opt = opt_level::o0;
 };
 

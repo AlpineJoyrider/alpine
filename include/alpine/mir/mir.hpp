@@ -30,8 +30,8 @@ struct memory {
     reg index = no_reg;
     u8 scale = 1;
     i32 disp = 0;
-    i32 symbol = -1; ///< Module symbol index for a pc-relative reference, or -1.
-    i32 frame = -1;  ///< Frame object index, resolved during frame lowering, or -1.
+    i32 symbol = -1;  ///< Module symbol index for a pc-relative reference, or -1.
+    i32 frame = -1;   ///< Frame object index, resolved during frame lowering, or -1.
     bool got = false; ///< Refers to the symbol's GOT entry instead of the symbol.
 };
 
@@ -123,6 +123,10 @@ public:
     [[nodiscard]] u64 outgoing_args_size() const { return outgoing_args_; }
     void reserve_outgoing_args(u64 bytes) { outgoing_args_ = std::max(outgoing_args_, bytes); }
 
+    /// Callee-saved registers the function uses, which frame lowering saves and restores.
+    [[nodiscard]] const std::vector<reg>& saved_registers() const { return saved_; }
+    void set_saved_registers(std::vector<reg> r) { saved_ = std::move(r); }
+
     [[nodiscard]] bool is_global() const { return global_; }
     void set_global(bool g) { global_ = g; }
 
@@ -132,6 +136,7 @@ private:
     std::vector<u8> vreg_sizes_;
     std::vector<frame_object> frames_;
     u64 outgoing_args_ = 0;
+    std::vector<reg> saved_;
     bool global_ = true;
 };
 

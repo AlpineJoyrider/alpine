@@ -1,16 +1,19 @@
 # Code generation
 
-This page describes the native code path as of milestone 2: LIL to x86-64 machine code, ELF
-objects and statically linked Linux executables. Only the O0 strategy exists so far; every
-optimization level uses it until the optimizing pipeline lands.
+This page describes the native code path: LIL to x86-64 machine code, ELF objects, and
+executables and libraries. There are two backend strategies: O0, built for compile speed, and
+O1, which every level from `-O1` up uses (see [optimization](optimization.md) for the LIL passes
+that run before it).
 
 ## Pipeline
 
 ```
 lil::module
-  └─ x86::select_instructions     LIL → MIR with virtual registers
-       └─ allocate_registers_fast  every virtual register gets a stack slot
-            └─ lower_frame         frame objects get offsets; prologue and epilogues
+  └─ x86::select_instructions       LIL → MIR with virtual registers
+       └─ allocate_registers_fast    O0: every virtual register gets a stack slot
+          allocate_registers_linear  O1: linear scan over live intervals
+            └─ lower_frame           fall-through layout; frame offsets; prologue, epilogues
+                                     and callee-saved registers
                  └─ encode         MIR → bytes and relocations
                       └─ emit_object     obj::object_file (ELF writer: obj::write_elf_relocatable)
                            └─ link::link_executable   static ELF executable
@@ -78,6 +81,33 @@ O0 aims for compile speed and simple, obviously correct code.
   all float operations except `frem`. `f16`, `bf16`, `f128`, `frem`, vectors, integers wider
   than 128 bits, and conversions between floats and integers wider than 64 bits are rejected with
   a clear "does not support" error.
+
+## The O1 x86-64 strategy
+
+O1 uses the same instruction selection and replaces the O0 register allocator.
+
+- **Liveness and intervals:** block-level liveness of virtual registers, then one interval per
+  virtual register made of the ranges where it is live, with holes between them. Positions count
+  two per instruction (reads, then writes), so a value whose last use is an instruction can share
+  a register with the value that instruction defines.
+- **Fixed ranges:** physical registers that instructions name (arguments and results, `rax` and
+  `rdx` around division, `rcx` for shifts, and every register a call clobbers) occupy their
+  registers from definition to last use. A value live across a call therefore lands in a
+  callee-saved register (`rbx`, `r12` to `r15`), which frame lowering saves and restores.
+- **Allocation:** intervals in order of their start take a free register: a hinted one first (the
+  other side of a copy, so most copies of block arguments and call results disappear), then the
+  caller-saved registers, then the callee-saved ones. When none is free, the interval evicts the
+  intervals in its way if they are cheaper to spill, by spill cost: uses and definitions, ten
+  times more inside loops. Spilled values live in stack slots for their whole life and go
+  through `r10` and `r11`, as at O0. Copies between equal registers are deleted.
+- **Instruction selection improvements (all levels):** constant right operands of `add`, `sub`,
+  `and`, `or`, `xor` and `cmp` are immediates; a compare right before the `br` that uses it sets
+  the flags for the branch directly (`cmp; jcc` instead of `cmp; setcc; test; jcc`); a constant
+  divisor other than -1 skips the signed-overflow check; and blocks fall through to the next one
+  instead of jumping, inverting a conditional jump when that lets it fall through.
+
+On a small benchmark (recursive `fib(32)` plus the Collatz steps of every number below a
+million), `-O1` runs about 4.5 times faster than `-O0` and close to GCC's `-O1`.
 
 ## Alpine assembly (provisional)
 
@@ -200,5 +230,10 @@ deterministic. `alpine build --emit=lib` and `alpine archive` produce them.
 - Unit tests check the encoder byte for byte against encodings from the GNU assembler, round-trip
   ELF objects, and link and run small hand-made objects.
 - Every LIL file test that runs code is also compiled natively on Linux x86-64; the program's
-  output must match the interpreter's exactly, including where an error stops it.
+  output must match the interpreter's exactly, including where an error stops it. Each such test
+  runs again after the `-O1` pipeline, compiled with the O1 backend.
+  `run_register_pressure.lil` keeps 20 values live across calls, divisions and a loop, so the
+  allocator spills and uses callee-saved registers.
+- `abi/structs_O1` repeats the C ABI checks with Alpine at `-O1` and the C driver at GCC `-O2`,
+  which keeps values in callee-saved registers across calls into Alpine code.
 - CLI tests build and run `examples/hello.lil`, stripped and unstripped.

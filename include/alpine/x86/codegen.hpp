@@ -20,16 +20,22 @@ namespace alpine::x86 {
 /// stores it around each instruction through the scratch registers r10 and r11.
 [[nodiscard]] std::expected<void, std::string> allocate_registers_fast(mir::function& f);
 
-/// Assigns frame offsets, rewrites frame references to rbp-relative memory, and inserts the
-/// prologue and epilogues.
+/// The O1 register allocator: linear scan over live intervals. Values that do not fit in
+/// registers are spilled to stack slots and accessed through r10 and r11.
+[[nodiscard]] std::expected<void, std::string> allocate_registers_linear(mir::function& f);
+
+/// Assigns frame offsets, saves and restores the callee-saved registers the function uses, rewrites
+/// frame references to rbp-relative memory, and inserts the prologue and epilogues.
 void lower_frame(mir::function& f);
 
 /// Encodes machine functions and data into a relocatable object.
 [[nodiscard]] std::expected<obj::object_file, std::string> emit_object(const mir::module& m,
                                                                        std::string name);
 
-/// The whole O0 pipeline: instruction selection, register allocation, frame lowering, encoding.
-[[nodiscard]] std::expected<obj::object_file, std::string> compile(const lil::module& m);
+/// The whole pipeline: instruction selection, register allocation (the fast O0 allocator, or
+/// linear scan when optimize is set), frame lowering, encoding.
+[[nodiscard]] std::expected<obj::object_file, std::string> compile(const lil::module& m,
+                                                                   bool optimize = false);
 
 /// The startup code and system call wrappers that Linux executables need: _start, which calls
 /// main_symbol and exits with its result, alpine_rt_write and alpine_rt_exit. With with_libc,
