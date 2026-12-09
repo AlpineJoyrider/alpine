@@ -2,6 +2,8 @@
 
 #include "alpine/context.hpp"
 
+#include <algorithm>
+
 namespace alpine::lil {
 
 void use::set(value* v) {
@@ -133,6 +135,22 @@ basic_block* function::create_block(std::string_view name) {
     return block;
 }
 
+void function::change_signature(const type* signature, std::span<const usize> keep) {
+    ALPINE_ASSERT(signature->is_function() && signature->params().size() == keep.size());
+    std::vector<argument*> args;
+    for (usize i : keep) {
+        argument* a = args_[i];
+        ALPINE_ASSERT(a->ty() == signature->params()[args.size()]);
+        a->index_ = static_cast<u32>(args.size());
+        args.push_back(a);
+    }
+    for (argument* a : args_) {
+        ALPINE_ASSERT(std::ranges::find(args, a) != args.end() || !a->has_uses());
+    }
+    args_ = std::move(args);
+    signature_ = signature;
+}
+
 module::module(alpine::context& ctx, std::string_view name, triple target) :ctx_(ctx),
     target_(target), layout_(target) {
     name_ = intern(name);
@@ -203,6 +221,12 @@ function* module::create_function(std::string_view name, const type* signature, 
     symbols_.emplace(f->name(), f);
     functions_.push_back(f);
     return f;
+}
+
+void module::erase_global(global_variable* g) {
+    ALPINE_ASSERT(!g->has_uses());
+    symbols_.erase(g->name());
+    std::erase(globals_, g);
 }
 
 void module::erase_function(function* f) {

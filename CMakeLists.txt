@@ -58,9 +58,11 @@ add_library(alpine
   src/opt/alias.cpp
   src/opt/cse.cpp
   src/opt/dce.cpp
+  src/opt/deadargelim.cpp
   src/opt/dse.cpp
   src/opt/edges.cpp
   src/opt/fold.cpp
+  src/opt/globalopt.cpp
   src/opt/gvn.cpp
   src/opt/indvars.cpp
   src/opt/inline.cpp
@@ -79,6 +81,7 @@ add_library(alpine
   src/opt/scev.cpp
   src/opt/simplify_cfg.cpp
   src/opt/sroa.cpp
+  src/opt/tailcallelim.cpp
   src/codegen/codegen.cpp
   src/hil/checker.cpp
   src/hil/lower.cpp

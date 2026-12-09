@@ -1,0 +1,238 @@
+; RUN: run @main 10 3
+; Calls across functions, checked by running them before and after optimization: structs
+; returned through inlining, constants propagated into and out of functions, read-only and
+; write-only globals, unused parameters and results, and tail recursion.
+
+extern func @print_i64(i64)
+
+; Read-only: loads at constant offsets fold. Mixed widths, at unaligned offsets too.
+global @table : [8 x i8] = c"\01\02\03\04\05\06\07\f8"
+; Written but never read.
+global @scratch : [2 x i64] = zeroinit
+; Read and written.
+global @calls : i64 = 0
+
+; Returns a struct from one of two returns.
+func @divmod(i64 %a, i64 %b) -> {i64, i64} {
+entry:
+    %slot = alloca {i64, i64}
+    %q = sdiv i64 %a, %b
+    %r = srem i64 %a, %b
+    %neg = icmp.slt i64 %r, 0
+    br %neg, fix, done
+fix:
+    %q1 = sub i64 %q, 1
+    %r1 = add i64 %r, %b
+    store i64 %q1, %slot
+    %s1 = ptradd %slot, i64 8
+    store i64 %r1, %s1
+    %v1 = load {i64, i64}, %slot
+    ret %v1
+done:
+    store i64 %q, %slot
+    %s2 = ptradd %slot, i64 8
+    store i64 %r, %s2
+    %v2 = load {i64, i64}, %slot
+    ret %v2
+}
+
+; Every call that runs passes 2 for %mode, so it returns 1; the call that never runs passes 9.
+func @mode(i64 %x, i64 %mode) -> i64 {
+entry:
+    %n = load i64, @calls
+    %n1 = add i64 %n, 1
+    store i64 %n1, @calls
+    %two = icmp.eq i64 %mode, 2
+    br %two, fixed, other
+fixed:
+    ret 1
+other:
+    %y = mul i64 %x, %mode
+    ret %y
+}
+
+; Reads @table: an i16 at offset 1, an i32 at offset 3, a signed byte at 7, and one byte at a
+; variable index.
+func @read_table(i64 %i) -> i64 {
+entry:
+    %p1 = ptradd @table, i64 1
+    %h = load i16, %p1, align 1
+    %p3 = ptradd @table, i64 3
+    %w = load i32, %p3, align 1
+    %p7 = ptradd @table, i64 7
+    %b = load i8, %p7
+    %pi = ptradd @table, i64 %i
+    %v = load i8, %pi
+    %h64 = zext i16 %h to i64
+    %w64 = zext i32 %w to i64
+    %b64 = sext i8 %b to i64
+    %v64 = zext i8 %v to i64
+    %x = add i64 %h64, %w64
+    %y = add i64 %x, %b64
+    %z = mul i64 %y, 100
+    %r = add i64 %z, %v64
+    ret %r
+}
+
+; Writes @scratch; its result and its second parameter are unused.
+func @note(i64 %v, i64 %ignored) -> i64 {
+entry:
+    store i64 %v, @scratch
+    %p = ptradd @scratch, i64 8
+    store i64 %v, %p
+    ret %v
+}
+
+; Tail recursive with an accumulator.
+func @sum_to(i64 %n, i64 %acc) -> i64 {
+entry:
+    %stop = icmp.eq i64 %n, 0
+    br %stop, done, more
+done:
+    ret %acc
+more:
+    %acc1 = add i64 %acc, %n
+    %m = sub i64 %n, 1
+    %r = call i64 @sum_to(i64 %m, i64 %acc1)
+    ret %r
+}
+
+; Tail recursive and void.
+func @count_down(i64 %n) {
+entry:
+    %stop = icmp.slt i64 %n, 0
+    br %stop, done, more
+done:
+    ret
+more:
+    call void @print_i64(i64 %n)
+    %m = sub i64 %n, 3
+    call void @count_down(i64 %m)
+    ret
+}
+
+; Not tail recursive.
+func @fact(i64 %n) -> i64 {
+entry:
+    %stop = icmp.sle i64 %n, 1
+    br %stop, done, more
+done:
+    ret 1
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @fact(i64 %m)
+    %p = mul i64 %n, %r
+    ret %p
+}
+
+; Mutually recursive: %k is always 5.
+func @is_even(i64 %n, i64 %k) -> i64 {
+entry:
+    %zero = icmp.eq i64 %n, 0
+    br %zero, yes, no
+yes:
+    ret %k
+no:
+    %m = sub i64 %n, 1
+    %r = call i64 @is_odd(i64 %m, i64 %k)
+    ret %r
+}
+
+func @is_odd(i64 %n, i64 %k) -> i64 {
+entry:
+    %zero = icmp.eq i64 %n, 0
+    br %zero, yes, no
+yes:
+    ret 0
+no:
+    %m = sub i64 %n, 1
+    %r = call i64 @is_even(i64 %m, i64 %k)
+    ret %r
+}
+
+; Receives its own address and calls itself through it: the indirect call's 9 must not be
+; lost to the direct call's 3.
+func @trampoline(ptr %self, i64 %x, i1 %again) -> i64 {
+entry:
+    br %again, call_self, done
+call_self:
+    %r = call i64 %self(ptr %self, i64 9, i1 false)
+    ret %r
+done:
+    ret %x
+}
+
+; Calls itself, then returns something else: not a tail call.
+func @returns_other(i64 %n) -> i64 {
+entry:
+    %stop = icmp.eq i64 %n, 0
+    br %stop, done, more
+done:
+    ret 0
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @returns_other(i64 %m)
+    call void @print_i64(i64 %r)
+    ret %n
+}
+
+func @main(i64 %ten, i64 %three) {
+entry:
+    %neg = sub i64 0, %ten
+    %d = call {i64, i64} @divmod(i64 %neg, i64 %three)
+    %out = alloca {i64, i64}
+    store {i64, i64} %d, %out
+    %q = load i64, %out
+    %rp = ptradd %out, i64 8
+    %r = load i64, %rp
+    call void @print_i64(i64 %q)
+    call void @print_i64(i64 %r)
+    %never = icmp.sgt i64 %ten, 1000
+    br %never, odd_mode, normal
+odd_mode:
+    %bad = call i64 @mode(i64 %ten, i64 9)
+    call void @print_i64(i64 %bad)
+    jmp normal
+normal:
+    %m1 = call i64 @mode(i64 %ten, i64 2)
+    %m2 = call i64 @mode(i64 %three, i64 2)
+    %m = add i64 %m1, %m2
+    call void @print_i64(i64 %m)
+    %n = load i64, @calls
+    call void @print_i64(i64 %n)
+    %t = call i64 @read_table(i64 %three)
+    call void @print_i64(i64 %t)
+    %unused = call i64 @note(i64 %ten, i64 %three)
+    %s = call i64 @sum_to(i64 %ten, i64 0)
+    call void @print_i64(i64 %s)
+    call void @count_down(i64 %ten)
+    %f = call i64 @fact(i64 %ten)
+    call void @print_i64(i64 %f)
+    %e = call i64 @is_even(i64 %ten, i64 5)
+    %o = call i64 @is_even(i64 %three, i64 5)
+    call void @print_i64(i64 %e)
+    call void @print_i64(i64 %o)
+    %b = call i64 @trampoline(ptr @trampoline, i64 %three, i1 true)
+    call void @print_i64(i64 %b)
+    %ro = call i64 @returns_other(i64 %three)
+    call void @print_i64(i64 %ro)
+    ret
+}
+; CHECK: print: -4
+; CHECK-NEXT: print: 2
+; CHECK-NEXT: print: 2
+; CHECK-NEXT: print: 2
+; CHECK-NEXT: print: 11783577404
+; CHECK-NEXT: print: 55
+; CHECK-NEXT: print: 10
+; CHECK-NEXT: print: 7
+; CHECK-NEXT: print: 4
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 3628800
+; CHECK-NEXT: print: 5
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 9
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 2
+; CHECK-NEXT: print: 3

@@ -34,13 +34,20 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | --- | --- |
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
-| `O2` | the O1 pipeline with `sroa` in front of each `mem2reg` and `gvn`, `dse` in place of `cse`, then the loop passes; more come in later parts of milestone 6 |
-| `O3` | the O2 pipeline with a larger unrolling budget, and partial unrolling |
-| `Os`, `Oz` | the O2 pipeline without `loop-unswitch` and `loop-unroll`, inlining only callees of up to 10 instructions |
+| `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes; more come in later parts of milestone 6 |
+| `O3` | the O2 pipeline with a larger inlining threshold and unrolling budget, and partial unrolling |
+| `Os`, `Oz` | the O2 pipeline without `loop-unswitch` and `loop-unroll`, and with a lower inlining threshold |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
-`simplify-cfg`. It runs before inlining, so callees are measured after they are simplified, and
-again after, so inlined code is simplified in its new context.
+`simplify-cfg`. From `O2` it also has `sroa` in front of `mem2reg`, `tailcallelim` after
+`instcombine`, and `gvn`, `dse` in place of `cse`. It runs before inlining, so callees are
+measured after they are simplified, and again after, so inlined code is simplified in its new
+context.
+
+From `O2` the interprocedural passes run between the two: `ipsccp` propagates constants into
+and out of functions, `globalopt` folds loads of globals that are never written and deletes
+globals that are never read, and `deadargelim` removes the parameters and results that this
+leaves unused. The inliner then measures callees that are already smaller.
 
 The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, `indvars`, `loop-unroll`, then a
 cleanup: `sccp`, `simplify-cfg`, `instcombine`, `jump-threading`, `simplify-cfg`, `gvn`, `dse`,
@@ -235,22 +242,78 @@ DSE together do the work of a memcpy optimizer. A load from a temporary that a s
 copied into is forwarded from the copy's load, and the stores to the temporary, now unread,
 are deleted.
 
-### `inline`: a small inliner
+### `inline` and `inline-cost`: the inliner
 
-A module pass. A call is inlined when the callee is a definition in the module, the call
-site's signature matches it exactly, it returns `void` or a first-class value, it is not the
-calling function itself, and it has at most 30 instructions (10 at `Os` and `Oz`).
+A module pass. A call can be inlined when the callee is a definition in the module, the call
+site's signature matches it exactly, and it is not the calling function itself. Whether it is
+inlined depends on its cost:
 
-- Functions are visited callees first (a post-order of the call graph), so a callee's own small
+- **Without the cost model** (`O1`, and the `inline` pass): the callee must return `void` or a
+  first-class value and have at most 30 instructions.
+- **With the cost model** (`O2` and up, and the `inline-cost` pass): the cost of a call is the
+  callee's size, with allocas and jumps free and calls counting three, minus what inlining
+  saves at that call. That is 3 for the call, 1 for each argument, and, for each argument that
+  is a constant, the number of its uses in the callee, plus 4 when it decides a compare or
+  branch (which then folds). The call is inlined when the cost is at most the threshold. An
+  internal callee whose only use is this call is deleted afterwards, so it also passes when
+  its cost is at most the larger single-call threshold. A caller does not grow past 4,000
+  instructions.
+
+  | Level | Threshold | Single call |
+  | --- | ---: | ---: |
+  | `O2` | 60 | 600 |
+  | `O3` | 120 | 1000 |
+  | `Os`, `Oz` | 10 | 600 |
+
+How it works:
+
+- Functions are visited callees first (a post-order of the call graph), so a callee's own
   calls are already inlined when it is measured. Call sites that inlining creates are not
   inlined again in the same run, so recursion is inlined at most one level and the pass ends.
 - The calling block is split at the call. The callee's blocks are copied in (named
   `callee.block`), each `ret v` becomes `jmp callee.ret(v)`, and the continuation block's
   parameter replaces the call's result.
+- A callee that returns an aggregate (which a block parameter cannot hold) returns through a
+  new `callee.result` alloca in the caller's entry block: each `ret v` stores `v` there, and
+  the continuation loads it. SROA then splits the slot, so a struct returned by value ends up
+  in registers.
 - Allocas in the callee's entry block move to the caller's entry block, so they are allocated
   once, even when the call is in a loop, and `mem2reg` can promote them.
 - Internal functions left with no uses (calls, address uses, or global initializers) are
   deleted. Exported functions are kept for other modules.
+
+### Interprocedural passes
+
+These work on functions **whose calls are all known**: internal definitions whose every use
+is the callee of a direct call with the exact signature. Their address is never taken, so no
+call can come from elsewhere.
+
+- **`ipsccp`** runs the SCCP solver over the whole module. For a function whose calls are all
+  known, a parameter is the meet of the arguments of the calls that run, and a call's result
+  is the meet of the values its callee's returns that run return. It starts optimistic
+  (nothing reached) and solves every function in rounds until no parameter or result changes.
+  Cells only move down the lattice, so this ends. Arguments of calls in blocks that never run
+  do not count, so a constant can flow in past a call that some branch rules out.
+- **`globalopt`** looks at each global's uses, through `ptradd` chains:
+  - a `const` global, or an internal one whose address never escapes and that nothing stores
+    to (which then becomes `const`): loads at constant offsets are replaced by the
+    initializer's bytes (integers and floats of any width, null pointers from zeroed memory,
+    and a scalar initializer when read whole);
+  - an internal global whose address never escapes and that nothing loads from: its stores
+    are deleted;
+  - an internal global left without uses is deleted.
+
+  A volatile access, or any other use of the address (passing it to a call, storing it,
+  comparing it), counts as escaping.
+- **`deadargelim`** removes parameters that the body never uses, from the function and from
+  every call. When no call uses the result, the function returns `void` instead. A parameter
+  that is only passed on to a recursive call still counts as used.
+- **`tailcallelim`** (a function pass): a call of the function to itself that is followed
+  directly by a return of its result (or, for a `void` function, by `ret`) becomes a jump back
+  to the start. The body moves to a `tailrecurse` block whose parameters replace the
+  arguments, and the entry block jumps to it. Functions with allocas are left alone, because a
+  recursive call might receive the address of its caller's slot. Calls whose result is used
+  for more work, such as `n * fact(n - 1)`, are not changed.
 
 ### `sroa`: scalar replacement of aggregates
 
@@ -398,7 +461,8 @@ Repeats these until nothing changes:
   optimizer may assume undefined behavior does not happen. The function a test calls is made
   external first, as an entry point, so the inliner keeps it.
 - Unit tests in `tests/unit/opt_test.cpp` cover pipeline parsing, analysis caching and
-  invalidation, verify-each, loop nests, alias queries and scalar evolution.
+  invalidation, verify-each, loop nests, alias queries, scalar evolution, and the inliner's
+  cost model (with small thresholds, so each saving decides a call).
 - `tests/lil/run_loops.lil` runs loops whose loads must not run when the loop does not (with a
   null pointer), loops with several exits, values used after loops, invariant conditions read
   from memory, aliasing stores, and short-circuit flags, before and after optimization.
@@ -407,6 +471,11 @@ Repeats these until nothing changes:
   loops, nested loops, loops long enough to be unrolled partially at `-O3`, and addresses that
   share a strength-reduced pointer. Its counts are arguments of `@main`, so that inlining
   cannot turn them into constants.
+- `tests/lil/run_interprocedural.lil` runs a struct returned from two returns, constants
+  across calls (including a call that never runs), loads from a read-only table at unaligned
+  offsets, a write-only global, unused parameters and results, tail and non-tail recursion,
+  mutual recursion, a function that calls itself through its own address, and a call
+  followed by a return of something else.
 - `tests/unit/opt_exhaustive_test.cpp` uses the interpreter as the reference:
   - `opt::fold` must agree with the interpreter for every integer binary operation and flag
     combination and every compare predicate, on every pair of `i4` inputs, poison included.

@@ -1,0 +1,82 @@
+; RUN: opt inline-cost
+; The O2 inliner also inlines callees that return aggregates: the result goes through a stack
+; slot in the caller, which SROA then splits.
+
+func @make(i64 %x, i64 %y) -> {i64, i64} {
+entry:
+    %slot = alloca {i64, i64}
+    store i64 %x, %slot
+    %second = ptradd %slot, i64 8
+    store i64 %y, %second
+    %v = load {i64, i64}, %slot
+    ret %v
+}
+
+; Two returns, each storing its own value.
+func @pick(i1 %c, {i64, i64} %a, {i64, i64} %b) -> {i64, i64} {
+entry:
+    br %c, first, second
+first:
+    ret %a
+second:
+    ret %b
+}
+
+export func @main(i1 %c) -> i64 {
+entry:
+    %out = alloca {i64, i64}
+    %p = call {i64, i64} @make(i64 1, i64 2)
+    %q = call {i64, i64} @make(i64 3, i64 4)
+    %r = call {i64, i64} @pick(i1 %c, {i64, i64} %p, {i64, i64} %q)
+    store {i64, i64} %r, %out
+    %hi = ptradd %out, i64 8
+    %v = load i64, %hi
+    ret %v
+}
+
+; CHECK-NOT: func @make
+; CHECK-NOT: func @pick
+; CHECK: export func @main(i1 %c) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %pick.result = alloca {i64, i64}
+; CHECK-NEXT:     %slot = alloca {i64, i64}
+; CHECK-NEXT:     %make.result = alloca {i64, i64}
+; CHECK-NEXT:     %slot.1 = alloca {i64, i64}
+; CHECK-NEXT:     %make.result.1 = alloca {i64, i64}
+; CHECK-NEXT:     %out = alloca {i64, i64}
+; CHECK-NEXT:     jmp make.entry
+; CHECK-NEXT: make.ret:
+; CHECK-NEXT:     %0 = load {i64, i64}, %make.result.1
+; CHECK-NEXT:     jmp make.entry.1
+; CHECK-NEXT: make.entry:
+; CHECK-NEXT:     store i64 1, %slot.1
+; CHECK-NEXT:     %second = ptradd %slot.1, i64 8
+; CHECK-NEXT:     store i64 2, %second
+; CHECK-NEXT:     %v = load {i64, i64}, %slot.1
+; CHECK-NEXT:     store {i64, i64} %v, %make.result.1
+; CHECK-NEXT:     jmp make.ret
+; CHECK-NEXT: make.ret.1:
+; CHECK-NEXT:     %1 = load {i64, i64}, %make.result
+; CHECK-NEXT:     jmp pick.entry
+; CHECK-NEXT: make.entry.1:
+; CHECK-NEXT:     store i64 3, %slot
+; CHECK-NEXT:     %second.1 = ptradd %slot, i64 8
+; CHECK-NEXT:     store i64 4, %second.1
+; CHECK-NEXT:     %v.1 = load {i64, i64}, %slot
+; CHECK-NEXT:     store {i64, i64} %v.1, %make.result
+; CHECK-NEXT:     jmp make.ret.1
+; CHECK-NEXT: pick.ret:
+; CHECK-NEXT:     %2 = load {i64, i64}, %pick.result
+; CHECK-NEXT:     store {i64, i64} %2, %out
+; CHECK-NEXT:     %hi = ptradd %out, i64 8
+; CHECK-NEXT:     %v.2 = load i64, %hi
+; CHECK-NEXT:     ret %v.2
+; CHECK-NEXT: pick.entry:
+; CHECK-NEXT:     br %c, pick.first, pick.second
+; CHECK-NEXT: pick.first:
+; CHECK-NEXT:     store {i64, i64} %0, %pick.result
+; CHECK-NEXT:     jmp pick.ret
+; CHECK-NEXT: pick.second:
+; CHECK-NEXT:     store {i64, i64} %1, %pick.result
+; CHECK-NEXT:     jmp pick.ret
+; CHECK-NEXT: }

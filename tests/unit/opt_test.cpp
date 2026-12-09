@@ -108,11 +108,15 @@ ALPINE_TEST(opt, parse_pipeline) {
 
     CHECK((opt::registered_passes() ==
            std::vector<std::string_view>{
-               "cse", "dce", "dse", "gvn", "indvars", "inline", "instcombine", "jump-threading",
-               "licm", "loop-rotate", "loop-simplify", "loop-strength-reduce", "loop-unroll",
-               "loop-unswitch", "mem2reg", "sccp", "simplify-cfg", "sroa"}));
-    // O2 adds SROA in front of each mem2reg, replaces CSE with GVN and DSE, and ends with the
-    // loop passes.
+               "cse",          "dce",           "deadargelim",   "dse",
+               "globalopt",    "gvn",           "indvars",       "inline",
+               "inline-cost",  "instcombine",   "ipsccp",        "jump-threading",
+               "licm",         "loop-rotate",   "loop-simplify", "loop-strength-reduce",
+               "loop-unroll",  "loop-unswitch", "mem2reg",       "sccp",
+               "simplify-cfg", "sroa",          "tailcallelim"}));
+    // O2 adds SROA in front of each mem2reg, tail recursion elimination after instcombine,
+    // replaces CSE with GVN and DSE, runs the interprocedural passes before the inliner (with
+    // its cost model), and ends with the loop passes.
     std::vector<std::string_view> o2 = opt::default_pipeline(opt::level::o2).pass_names();
     std::vector<std::string_view> o2_expected;
     for (std::string_view name : o1->pass_names()) {
@@ -124,7 +128,16 @@ ALPINE_TEST(opt, parse_pipeline) {
             o2_expected.push_back("dse");
             continue;
         }
+        if (name == "inline") {
+            for (std::string_view ip : {"ipsccp", "globalopt", "deadargelim", "inline-cost"}) {
+                o2_expected.push_back(ip);
+            }
+            continue;
+        }
         o2_expected.push_back(name);
+        if (name == "instcombine") {
+            o2_expected.push_back("tailcallelim");
+        }
     }
     for (std::string_view name :
          {"loop-rotate", "licm", "loop-unswitch", "indvars", "loop-unroll", "sccp", "simplify-cfg",
@@ -485,4 +498,122 @@ done:
     REQUIRE(gse.canonical());
     CHECK(gse.inductions().size() == usize{1});
     CHECK(!gse.trip_count(1000).has_value());
+}
+
+ALPINE_TEST(opt, inliner_cost_model) {
+    // Sizes for the cost model: allocas and jumps are free, calls count three, the rest one.
+    // What a call saves: 3, plus 1 per argument, plus for a constant argument its uses in the
+    // callee and 4 more when it decides a branch.
+    constexpr std::string_view text = R"(
+extern func @print_i64(i64)
+
+; Size 12; %x has three uses, and decides the branch.
+func @medium(i64 %x) -> i64 {
+entry:
+    %big = icmp.sgt i64 %x, 100
+    br %big, large, small
+large:
+    %a = mul i64 %x, 3
+    %b = add i64 %a, 1
+    %b2 = xor i64 %b, 5
+    %b3 = or i64 %b2, 2
+    ret %b3
+small:
+    %c = sub i64 %x, 1
+    %d = shl i64 %c, 1
+    %d2 = and i64 %d, 255
+    %d3 = add i64 %d2, 7
+    ret %d3
+}
+
+; Size 9, internal, one call.
+func @once(i64 %x) -> i64 {
+entry:
+    call void @print_i64(i64 %x)
+    %a = add i64 %x, 1
+    %b = mul i64 %a, %a
+    %c = sub i64 %b, %x
+    %d = xor i64 %c, 5
+    %e = or i64 %d, 1
+    ret %e
+}
+
+; The same, exported.
+export func @once_exported(i64 %x) -> i64 {
+entry:
+    call void @print_i64(i64 %x)
+    %a = add i64 %x, 1
+    %b = mul i64 %a, %a
+    %c = sub i64 %b, %x
+    %d = xor i64 %c, 5
+    %e = or i64 %d, 1
+    ret %e
+}
+
+export func @main(i64 %v) -> i64 {
+entry:
+    %m1 = call i64 @medium(i64 %v)
+    %m2 = call i64 @medium(i64 7)
+    %o1 = call i64 @once(i64 %v)
+    %o2 = call i64 @once_exported(i64 %v)
+    %s1 = add i64 %m1, %m2
+    %s2 = add i64 %s1, %o1
+    %s3 = add i64 %s2, %o2
+    ret %s3
+}
+)";
+    auto calls_to = [](lil::function& f, std::string_view callee) {
+        usize n = 0;
+        for (lil::basic_block& b : f.blocks()) {
+            for (lil::instruction& i : b.instructions()) {
+                if (i.op() == lil::opcode::call && i.callee()->name() == callee) {
+                    ++n;
+                }
+            }
+        }
+        return n;
+    };
+    auto inline_with = [&](opt::inline_params params, auto check) {
+        loaded l(text);
+        REQUIRE(l.m != nullptr);
+        opt::pass_manager pm;
+        pm.add(opt::create_inliner(params));
+        REQUIRE(pm.run(*l.m).has_value());
+        check(*l.m, *l.m->find_function("main"));
+    };
+    // @medium with a variable costs 12 - 4 = 8; with 7, 12 - 4 - 3 - 4 = 1. @once costs
+    // 9 - 4 = 5, and the single-call threshold applies only while it is internal.
+    inline_with({.threshold = 3, .single_call_threshold = 5, .cost_model = true},
+                [&](lil::module& m, lil::function& main) {
+                    CHECK_EQ(calls_to(main, "medium"), usize{1});
+                    CHECK_EQ(calls_to(main, "once"), usize{0});
+                    CHECK(m.find_function("once") == nullptr);
+                    CHECK_EQ(calls_to(main, "once_exported"), usize{1});
+                });
+    inline_with({.threshold = 0, .single_call_threshold = 4, .cost_model = true},
+                [&](lil::module&, lil::function& main) {
+                    CHECK_EQ(calls_to(main, "medium"), usize{2});
+                    CHECK_EQ(calls_to(main, "once"), usize{1});
+                });
+    inline_with({.threshold = 8, .single_call_threshold = 0, .cost_model = true},
+                [&](lil::module&, lil::function& main) {
+                    CHECK_EQ(calls_to(main, "medium"), usize{0});
+                    CHECK_EQ(calls_to(main, "once"), usize{0});
+                    CHECK_EQ(calls_to(main, "once_exported"), usize{0});
+                });
+    {
+        // A caller is not grown past max_caller_size: main has 9 instructions and @medium 12,
+        // so only the first call fits in 24.
+        loaded l(text);
+        REQUIRE(l.m != nullptr);
+        opt::pass_manager pm;
+        pm.add(opt::create_inliner({.threshold = 100,
+                                    .single_call_threshold = 100,
+                                    .max_caller_size = 24,
+                                    .cost_model = true}));
+        REQUIRE(pm.run(*l.m).has_value());
+        lil::function& main = *l.m->find_function("main");
+        CHECK_EQ(calls_to(main, "medium"), usize{1});
+        CHECK_EQ(calls_to(main, "once") + calls_to(main, "once_exported"), usize{2});
+    }
 }

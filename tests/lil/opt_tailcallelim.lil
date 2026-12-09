@@ -1,0 +1,140 @@
+; RUN: opt tailcallelim
+; A call to the function itself, followed by a return of its result, becomes a jump back to
+; the start: the arguments become parameters of a loop header.
+
+; Euclid's algorithm.
+func @gcd(i64 %a, i64 %b) -> i64 {
+entry:
+    %zero = icmp.eq i64 %b, 0
+    br %zero, done, step
+done:
+    ret %a
+step:
+    %r = urem i64 %a, %b
+    %g = call i64 @gcd(i64 %b, i64 %r)
+    ret %g
+}
+
+; CHECK: func @gcd(i64 %a, i64 %b) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp tailrecurse(%a, %b)
+; CHECK-NEXT: tailrecurse(i64 %a.1, i64 %b.1):
+; CHECK-NEXT:     %zero = icmp.eq i64 %b.1, 0
+; CHECK-NEXT:     br %zero, done, step
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret %a.1
+; CHECK-NEXT: step:
+; CHECK-NEXT:     %r = urem i64 %a.1, %b.1
+; CHECK-NEXT:     jmp tailrecurse(%b.1, %r)
+; CHECK-NEXT: }
+
+; A void function: the call before `ret` is a tail call.
+func @countdown(i64 %n) {
+entry:
+    call void @print_i64(i64 %n)
+    %stop = icmp.eq i64 %n, 0
+    br %stop, done, more
+done:
+    ret
+more:
+    %m = sub i64 %n, 1
+    call void @countdown(i64 %m)
+    ret
+}
+
+; CHECK: func @countdown(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp tailrecurse(%n)
+; CHECK-NEXT: tailrecurse(i64 %n.1):
+; CHECK-NEXT:     call void @print_i64(i64 %n.1)
+; CHECK-NEXT:     %stop = icmp.eq i64 %n.1, 0
+; CHECK-NEXT:     br %stop, done, more
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: more:
+; CHECK-NEXT:     %m = sub i64 %n.1, 1
+; CHECK-NEXT:     jmp tailrecurse(%m)
+; CHECK-NEXT: }
+
+; Not a tail call: the result is used before returning.
+func @factorial(i64 %n) -> i64 {
+entry:
+    %stop = icmp.ule i64 %n, 1
+    br %stop, done, more
+done:
+    ret 1
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @factorial(i64 %m)
+    %p = mul i64 %n, %r
+    ret %p
+}
+
+; CHECK: func @factorial(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %stop = icmp.ule i64 %n, 1
+; CHECK-NEXT:     br %stop, done, more
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret 1
+; CHECK-NEXT: more:
+; CHECK-NEXT:     %m = sub i64 %n, 1
+; CHECK-NEXT:     %r = call i64 @factorial(i64 %m)
+; CHECK-NEXT:     %p = mul i64 %n, %r
+; CHECK-NEXT:     ret %p
+; CHECK-NEXT: }
+
+; Has an alloca, whose address a recursive call could receive: left alone.
+func @with_slot(i64 %n) -> i64 {
+entry:
+    %slot = alloca i64
+    store i64 %n, %slot
+    %stop = icmp.eq i64 %n, 0
+    br %stop, done, more
+done:
+    ret 0
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @with_slot(i64 %m)
+    ret %r
+}
+
+; CHECK: func @with_slot(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %slot = alloca i64
+; CHECK-NEXT:     store i64 %n, %slot
+; CHECK-NEXT:     %stop = icmp.eq i64 %n, 0
+; CHECK-NEXT:     br %stop, done, more
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret 0
+; CHECK-NEXT: more:
+; CHECK-NEXT:     %m = sub i64 %n, 1
+; CHECK-NEXT:     %r = call i64 @with_slot(i64 %m)
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+
+; The call is followed by a return, but of another value: not a tail call.
+func @returns_other(i64 %n) -> i64 {
+entry:
+    %stop = icmp.eq i64 %n, 0
+    br %stop, done, more
+done:
+    ret 0
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @returns_other(i64 %m)
+    ret %n
+}
+
+extern func @print_i64(i64)
+
+; CHECK: func @returns_other(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %stop = icmp.eq i64 %n, 0
+; CHECK-NEXT:     br %stop, done, more
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret 0
+; CHECK-NEXT: more:
+; CHECK-NEXT:     %m = sub i64 %n, 1
+; CHECK-NEXT:     %r = call i64 @returns_other(i64 %m)
+; CHECK-NEXT:     ret %n
+; CHECK-NEXT: }

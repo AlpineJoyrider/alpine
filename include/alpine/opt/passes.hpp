@@ -76,13 +76,51 @@ inline constexpr usize unroll_budget_large = 400;
 /// "mem2reg": promotes entry-block allocas that are only loaded and stored to SSA values.
 [[nodiscard]] std::unique_ptr<function_pass> create_mem2reg();
 
-/// Instruction counts up to which a callee is inlined: at O1 to O3, and at Os and Oz.
-inline constexpr usize inline_threshold = 30;
-inline constexpr usize inline_threshold_small = 10;
+/// How the inliner decides.
+struct inline_params {
+    /// Cost up to which a call is inlined (without the cost model: the callee's instruction
+    /// count).
+    usize threshold = 30;
+    /// Cost up to which a call to an internal function with no other use is inlined.
+    usize single_call_threshold = 30;
+    /// Callers are not grown past this many instructions.
+    usize max_caller_size = 4000;
+    /// Weigh what inlining saves at each call (constant arguments, the call itself), and inline
+    /// callees that return aggregates.
+    bool cost_model = false;
+};
 
-/// "inline": replaces calls to small function definitions (at most `threshold` instructions)
-/// with a copy of the body, callees first, and deletes internal functions left unused.
-[[nodiscard]] std::unique_ptr<module_pass> create_inliner(usize threshold = inline_threshold);
+/// The inliner's parameters at O1 (and for "inline"), at O2 (and for "inline-cost"), at O3,
+/// and at Os and Oz.
+inline constexpr inline_params inline_o1{};
+inline constexpr inline_params inline_o2{
+    .threshold = 60, .single_call_threshold = 600, .cost_model = true};
+inline constexpr inline_params inline_o3{
+    .threshold = 120, .single_call_threshold = 1000, .cost_model = true};
+inline constexpr inline_params inline_small{
+    .threshold = 10, .single_call_threshold = 600, .cost_model = true};
+
+/// "inline", "inline-cost": replaces calls with a copy of the callee's body when it is cheap
+/// enough, callees first, and deletes internal functions left unused.
+[[nodiscard]] std::unique_ptr<module_pass> create_inliner(inline_params params = inline_o1);
+
+/// "ipsccp": interprocedural sparse conditional constant propagation. Also propagates
+/// constants into the parameters and out of the results of functions whose calls are all
+/// visible.
+[[nodiscard]] std::unique_ptr<module_pass> create_ipsccp();
+
+/// "globalopt": for internal globals whose address does not escape, makes those never stored
+/// to constant and folds their loads, deletes the stores to those never loaded, and deletes
+/// unused ones. Also folds loads from any `const` global.
+[[nodiscard]] std::unique_ptr<module_pass> create_globalopt();
+
+/// "deadargelim": removes the unused parameters, and the result no call uses, of functions
+/// whose calls are all visible.
+[[nodiscard]] std::unique_ptr<module_pass> create_deadargelim();
+
+/// "tailcallelim": turns a function's calls to itself that are followed by a return of their
+/// result into jumps back to its start.
+[[nodiscard]] std::unique_ptr<function_pass> create_tailcallelim();
 
 /// "instcombine": folds constants, applies algebraic identities, and canonicalizes
 /// instructions (constants on the right, sub of a constant as add, powers of two as shifts).
