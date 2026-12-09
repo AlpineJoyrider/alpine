@@ -267,6 +267,9 @@ public:
     /// Detaches from all operands and removes this instruction from its block.
     /// The instruction must have no remaining uses.
     void erase_from_parent();
+    /// Moves this instruction, keeping its operands and uses, to just before position, which
+    /// may be in another block.
+    void move_before(instruction* position);
 
 private:
     friend class module;

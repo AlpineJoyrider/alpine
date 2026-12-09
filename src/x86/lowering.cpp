@@ -3,6 +3,7 @@
 #include "alpine/x86/x86.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <unordered_map>
 
 namespace alpine::x86 {
@@ -120,6 +121,39 @@ void layout_branches(mir::function& f) {
         return i.ops.size() == 1 && i.ops[0].kind == operand_kind::block &&
                i.ops[0].imm == static_cast<i64>(block);
     };
+    // Branches to a block that only jumps on (or is empty and falls through) go straight to
+    // where it leads: edge blocks whose moves the register allocator removed become nothing.
+    auto forward = [&](usize b) -> std::optional<usize> {
+        const auto& code = blocks[b].instrs;
+        if (code.empty()) {
+            return b + 1 < blocks.size() ? std::optional<usize>(b + 1) : std::nullopt;
+        }
+        if (code.size() == 1 && static_cast<op>(code[0].op) == op::jmp && code[0].ops.size() == 1 &&
+            code[0].ops[0].kind == operand_kind::block) {
+            return static_cast<usize>(code[0].ops[0].imm);
+        }
+        return std::nullopt;
+    };
+    auto destination = [&](usize b) {
+        // Follow at most as many hops as there are blocks, so a cycle of jumps stops.
+        for (usize hops = 0; hops < blocks.size(); ++hops) {
+            std::optional<usize> next = forward(b);
+            if (!next || *next == b) {
+                break;
+            }
+            b = *next;
+        }
+        return b;
+    };
+    for (mir::block& block : blocks) {
+        for (mir::instr& i : block.instrs) {
+            auto o = static_cast<op>(i.op);
+            if ((o == op::jmp || o == op::jcc) && i.ops.size() == 1 &&
+                i.ops[0].kind == operand_kind::block) {
+                i.ops[0].imm = static_cast<i64>(destination(static_cast<usize>(i.ops[0].imm)));
+            }
+        }
+    }
     for (usize b = 0; b + 1 < blocks.size(); ++b) {
         auto& code = blocks[b].instrs;
         auto next = static_cast<u32>(b + 1);

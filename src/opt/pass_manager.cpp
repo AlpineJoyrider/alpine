@@ -76,6 +76,11 @@ const std::map<std::string_view, factory>& registry() {
         {"gvn", function_pass_factory<create_gvn>()},
         {"inline", [](pass_manager& pm) { pm.add(create_inliner()); }},
         {"instcombine", function_pass_factory<create_instcombine>()},
+        {"jump-threading", function_pass_factory<create_jump_threading>()},
+        {"licm", function_pass_factory<create_licm>()},
+        {"loop-rotate", function_pass_factory<create_loop_rotate>()},
+        {"loop-simplify", function_pass_factory<create_loop_simplify>()},
+        {"loop-unswitch", function_pass_factory<create_loop_unswitch>()},
         {"mem2reg", function_pass_factory<create_mem2reg>()},
         {"sccp", function_pass_factory<create_sccp>()},
         {"simplify-cfg", function_pass_factory<create_simplify_cfg>()},
@@ -104,6 +109,25 @@ void add_simplification(pass_manager& pm, level l) {
     pm.add(create_simplify_cfg());
 }
 
+/// The loop pipeline of O2 and above, after inlining: rotate loops so their first block always
+/// runs, move invariant code out, unswitch (not when optimizing for size), then clean up.
+void add_loop_passes(pass_manager& pm, level l) {
+    pm.add(create_loop_rotate());
+    pm.add(create_licm());
+    if (l == level::o2 || l == level::o3) {
+        pm.add(create_loop_unswitch());
+    }
+    pm.add(create_sccp());
+    pm.add(create_simplify_cfg());
+    pm.add(create_instcombine());
+    pm.add(create_jump_threading());
+    pm.add(create_simplify_cfg());
+    pm.add(create_gvn());
+    pm.add(create_dse());
+    pm.add(create_dce());
+    pm.add(create_simplify_cfg());
+}
+
 std::optional<level> parse_level(std::string_view name) {
     static const std::pair<std::string_view, level> levels[] = {
         {"O0", level::o0}, {"O1", level::o1}, {"O2", level::o2},
@@ -127,6 +151,9 @@ void add_level(pass_manager& pm, level l) {
     bool small = l == level::os || l == level::oz;
     pm.add(create_inliner(small ? inline_threshold_small : inline_threshold));
     add_simplification(pm, l);
+    if (l != level::o1) {
+        add_loop_passes(pm, l);
+    }
 }
 
 } // namespace

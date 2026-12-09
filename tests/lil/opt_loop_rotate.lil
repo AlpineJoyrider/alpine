@@ -1,0 +1,100 @@
+; RUN: opt loop-rotate
+; Loop rotation moves the exit test from the top of a loop to its bottom, behind a copy of the
+; test in front of the loop.
+
+; A loop that tests at the top: the test is copied in front of the loop and to its end.
+func @count(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %sum1 = add i64 %sum, %i
+    %i1 = add i64 %i, 1
+    jmp head(%i1, %sum1)
+done:
+    ret %sum
+}
+
+; CHECK: func @count(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %more = icmp.slt i64 0, %n
+; CHECK-NEXT:     br %more, body.preheader(0, 0), done(0)
+; CHECK-NEXT: body.preheader(i64 %i, i64 %sum):
+; CHECK-NEXT:     jmp body(%i, %sum)
+; CHECK-NEXT: body(i64 %i.1, i64 %sum.1):
+; CHECK-NEXT:     %sum1 = add i64 %sum.1, %i.1
+; CHECK-NEXT:     %i1 = add i64 %i.1, 1
+; CHECK-NEXT:     %more.1 = icmp.slt i64 %i1, %n
+; CHECK-NEXT:     br %more.1, body(%i1, %sum1), done.exit(%sum1)
+; CHECK-NEXT: done.exit(i64 %sum.2):
+; CHECK-NEXT:     jmp done(%sum.2)
+; CHECK-NEXT: done(i64 %sum.3):
+; CHECK-NEXT:     ret %sum.3
+; CHECK-NEXT: }
+
+; A value the header computes is used in the body and after the loop: both receive it as a
+; parameter.
+func @header_value(i64 %n) -> i64 {
+entry:
+    jmp head(1)
+head(i64 %i):
+    %sq = mul i64 %i, %i
+    %more = icmp.slt i64 %sq, %n
+    br %more, body, done
+body:
+    %i1 = add i64 %i, %sq
+    jmp head(%i1)
+done:
+    ret %sq
+}
+
+; A header with side effects is not copied.
+extern func @tick()
+
+; CHECK: func @header_value(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %sq = mul i64 1, 1
+; CHECK-NEXT:     %more = icmp.slt i64 %sq, %n
+; CHECK-NEXT:     br %more, body.preheader(1, %sq), done(%sq)
+; CHECK-NEXT: body.preheader(i64 %i, i64 %sq.1):
+; CHECK-NEXT:     jmp body(%i, %sq.1)
+; CHECK-NEXT: body(i64 %i.1, i64 %sq.2):
+; CHECK-NEXT:     %i1 = add i64 %i.1, %sq.2
+; CHECK-NEXT:     %sq.3 = mul i64 %i1, %i1
+; CHECK-NEXT:     %more.1 = icmp.slt i64 %sq.3, %n
+; CHECK-NEXT:     br %more.1, body(%i1, %sq.3), done.exit(%sq.3)
+; CHECK-NEXT: done.exit(i64 %sq.4):
+; CHECK-NEXT:     jmp done(%sq.4)
+; CHECK-NEXT: done(i64 %sq.5):
+; CHECK-NEXT:     ret %sq.5
+; CHECK-NEXT: }
+
+func @effects(i64 %n) {
+entry:
+    jmp head(0)
+head(i64 %i):
+    call void @tick()
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %i1 = add i64 %i, 1
+    jmp head(%i1)
+done:
+    ret
+}
+
+; CHECK: func @effects(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp head(0)
+; CHECK-NEXT: head(i64 %i):
+; CHECK-NEXT:     call void @tick()
+; CHECK-NEXT:     %more = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %more, body, done
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp head(%i1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }

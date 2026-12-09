@@ -105,8 +105,11 @@ ALPINE_TEST(opt, parse_pipeline) {
 
     CHECK((opt::registered_passes() ==
            std::vector<std::string_view>{"cse", "dce", "dse", "gvn", "inline", "instcombine",
-                                         "mem2reg", "sccp", "simplify-cfg", "sroa"}));
-    // O2 adds SROA in front of each mem2reg, and replaces CSE with GVN and DSE.
+                                         "jump-threading", "licm", "loop-rotate", "loop-simplify",
+                                         "loop-unswitch", "mem2reg", "sccp", "simplify-cfg",
+                                         "sroa"}));
+    // O2 adds SROA in front of each mem2reg, replaces CSE with GVN and DSE, and ends with the
+    // loop passes.
     std::vector<std::string_view> o2 = opt::default_pipeline(opt::level::o2).pass_names();
     std::vector<std::string_view> o2_expected;
     for (std::string_view name : o1->pass_names()) {
@@ -120,7 +123,16 @@ ALPINE_TEST(opt, parse_pipeline) {
         }
         o2_expected.push_back(name);
     }
+    for (std::string_view name :
+         {"loop-rotate", "licm", "loop-unswitch", "sccp", "simplify-cfg", "instcombine",
+          "jump-threading", "simplify-cfg", "gvn", "dse", "dce", "simplify-cfg"}) {
+        o2_expected.push_back(name);
+    }
     CHECK(o2 == o2_expected);
+    // Os leaves out unswitching, which grows the code.
+    std::vector<std::string_view> os = opt::default_pipeline(opt::level::os).pass_names();
+    CHECK(std::ranges::find(os, "loop-unswitch") == os.end());
+    CHECK(std::ranges::find(os, "licm") != os.end());
 }
 
 ALPINE_TEST(opt, analyses_are_cached_until_invalidated) {

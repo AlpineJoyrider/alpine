@@ -58,6 +58,13 @@ void instruction::erase_from_parent() {
     }
 }
 
+void instruction::move_before(instruction* position) {
+    ALPINE_ASSERT(parent_ != nullptr && position != this);
+    parent_->instructions().remove(this);
+    parent_ = nullptr;
+    position->parent()->insert_before(position, this);
+}
+
 block_param* basic_block::add_param(const type* t, std::string_view name) {
     module* m = parent_->parent();
     auto* p = m->memory().make<block_param>(t, this, static_cast<u32>(params_.size()));

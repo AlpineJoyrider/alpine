@@ -1,0 +1,82 @@
+; RUN: opt jump-threading,dce,simplify-cfg
+; Jump threading sends an edge whose arguments decide a join block's branch straight to the
+; successor it picks.
+
+; a && b lowered to a join on a flag: the edge that passes false goes straight to the else.
+func @and(i1 %a, i1 %b) -> i64 {
+entry:
+    br %a, check_b, join(0)
+check_b:
+    jmp join(%b)
+join(i1 %both):
+    br %both, yes, no
+yes:
+    ret 1
+no:
+    ret 2
+}
+
+; CHECK: func @and(i1 %a, i1 %b) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %a, join(%b), no
+; CHECK-NEXT: join(i1 %both):
+; CHECK-NEXT:     br %both, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     ret 1
+; CHECK-NEXT: no:
+; CHECK-NEXT:     ret 2
+; CHECK-NEXT: }
+
+; The join compares its parameter with a constant; one edge passes a constant that decides.
+func @compare(i1 %c, i64 %x) -> i64 {
+entry:
+    br %c, left, join(7)
+left:
+    jmp join(%x)
+join(i64 %v):
+    %big = icmp.sgt i64 %v, 5
+    br %big, yes, no
+yes:
+    ret 1
+no:
+    ret 2
+}
+
+; CHECK: func @compare(i1 %c, i64 %x) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, join(%x), yes
+; CHECK-NEXT: join(i64 %v):
+; CHECK-NEXT:     %big = icmp.sgt i64 %v, 5
+; CHECK-NEXT:     br %big, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     ret 1
+; CHECK-NEXT: no:
+; CHECK-NEXT:     ret 2
+; CHECK-NEXT: }
+
+; The join's value is used after it: its copies would not dominate that use.
+func @used_later(i1 %c, i64 %x) -> i64 {
+entry:
+    br %c, left, join(7)
+left:
+    jmp join(%x)
+join(i64 %v):
+    %big = icmp.sgt i64 %v, 5
+    br %big, yes, no
+yes:
+    ret %v
+no:
+    ret 2
+}
+
+; CHECK: func @used_later(i1 %c, i64 %x) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, join(%x), join(7)
+; CHECK-NEXT: join(i64 %v):
+; CHECK-NEXT:     %big = icmp.sgt i64 %v, 5
+; CHECK-NEXT:     br %big, yes, no
+; CHECK-NEXT: yes:
+; CHECK-NEXT:     ret %v
+; CHECK-NEXT: no:
+; CHECK-NEXT:     ret 2
+; CHECK-NEXT: }

@@ -13,7 +13,7 @@ machine code for the chosen target, and links executables and libraries itself.
 > Milestone 5 adds the optimizer: a pass manager with textual pipelines and `-O1`, mem2reg,
 > SCCP, instruction combining, CSE, dead-code elimination, CFG simplification, a small inliner,
 > and an O1 backend with linear-scan register allocation. Milestone 6, in progress, adds `-O2`,
-> `-O3`, `-Os` and `-Oz`; so far SROA, GVN with partial redundancy elimination, dead store elimination, loop and alias analyses, and a benchmark harness. See [the design](docs/design.md)
+> `-O3`, `-Os` and `-Oz`; so far SROA, GVN with partial redundancy elimination, dead store elimination, LICM, loop rotation and unswitching, jump threading, loop and alias analyses, and a benchmark harness. See [the design](docs/design.md)
 > for the full plan, [the HIL reference](docs/hil.md), [code generation](docs/codegen.md) and
 > [optimization](docs/optimization.md).
 

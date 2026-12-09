@@ -1,0 +1,190 @@
+; RUN: run @main
+; Loop shapes the loop passes must get right, checked by running them before and after
+; optimization: loads that must not run when the loop does not, breaks out of loops, values
+; of a loop used after it, invariant conditions, stores through aliasing pointers, and
+; short-circuit flags inside loops.
+
+extern func @print_i64(i64)
+
+global @cells : [4 x i64] = zeroinit
+; Flags read at run time, so the optimizer cannot treat them as constants after inlining.
+global @flags : [2 x i8] = c"\01\00"
+
+; Reads %p in the loop body; called with a null %p and %n = 0, so the load must not run.
+func @sum_loads(ptr %p, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %v = load i64, %p
+    %sum1 = add i64 %sum, %v
+    %i1 = add i64 %i, 1
+    jmp head(%i1, %sum1)
+done:
+    ret %sum
+}
+
+; Reads %p only on iterations past 100; called with a null %p and %n = 10, so the load must
+; not run.
+func @guarded_load(ptr %p, i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %late = icmp.sgt i64 %i, 100
+    br %late, read, latch(%sum)
+read:
+    %v = load i64, %p
+    %s = add i64 %sum, %v
+    jmp latch(%s)
+latch(i64 %sum1):
+    %i1 = add i64 %i, 1
+    jmp head(%i1, %sum1)
+done:
+    ret %sum
+}
+
+; Breaks out when the square passes a limit; the square and the counter are used after the
+; loop, and the loop has two exits that join.
+func @first_square_above(i64 %limit, i64 %max) -> i64 {
+entry:
+    jmp head(1)
+head(i64 %i):
+    %sq = mul i64 %i, %i
+    %stop = icmp.sgt i64 %i, %max
+    br %stop, gave_up, body
+body:
+    %found = icmp.sgt i64 %sq, %limit
+    br %found, out(%sq), latch
+latch:
+    %i1 = add i64 %i, 1
+    jmp head(%i1)
+gave_up:
+    jmp out(-1)
+out(i64 %r):
+    %r100 = mul i64 %r, 100
+    %ri = add i64 %r100, %i
+    ret %ri
+}
+
+; Branches on %mode inside a nested loop; the inner sum is used after the outer loop.
+func @modes(i1 %mode, i64 %n) -> i64 {
+entry:
+    jmp outer(0, 0)
+outer(i64 %i, i64 %total):
+    %more = icmp.slt i64 %i, %n
+    br %more, inner_pre, done
+inner_pre:
+    jmp inner(0, %total)
+inner(i64 %j, i64 %acc):
+    br %mode, plus, times
+plus:
+    %p = add i64 %acc, %j
+    jmp inner_next(%p)
+times:
+    %t = mul i64 %acc, 3
+    %t1 = add i64 %t, %j
+    %t2 = and i64 %t1, 65535
+    jmp inner_next(%t2)
+inner_next(i64 %acc1):
+    %j1 = add i64 %j, 1
+    %inner_more = icmp.slt i64 %j1, %i
+    br %inner_more, inner(%j1, %acc1), outer_latch(%acc1)
+outer_latch(i64 %total1):
+    %i1 = add i64 %i, 1
+    jmp outer(%i1, %total1)
+done:
+    ret %total
+}
+
+; Reads through %p and writes through %q, which may be the same cell.
+func @alias_loop(ptr %p, ptr %q, i64 %n) -> i64 {
+entry:
+    store i64 1, %p
+    jmp head(0, 0)
+head(i64 %i, i64 %sum):
+    %more = icmp.slt i64 %i, %n
+    br %more, body, done
+body:
+    %v = load i64, %p
+    %sum1 = add i64 %sum, %v
+    %v2 = mul i64 %v, 2
+    store i64 %v2, %q
+    %i1 = add i64 %i, 1
+    jmp head(%i1, %sum1)
+done:
+    ret %sum
+}
+
+; Counts the i in [0, n) with i % 3 == 0 && i % 2 == 1, through a flag join.
+func @short_circuit(i64 %n) -> i64 {
+entry:
+    jmp head(0, 0)
+head(i64 %i, i64 %count):
+    %more = icmp.slt i64 %i, %n
+    br %more, test_a, done
+test_a:
+    %m3 = urem i64 %i, 3
+    %a = icmp.eq i64 %m3, 0
+    br %a, test_b, join(0)
+test_b:
+    %m2 = urem i64 %i, 2
+    %b = icmp.eq i64 %m2, 1
+    jmp join(%b)
+join(i1 %both):
+    br %both, hit, latch(%count)
+hit:
+    %c1 = add i64 %count, 1
+    jmp latch(%c1)
+latch(i64 %count1):
+    %i1 = add i64 %i, 1
+    jmp head(%i1, %count1)
+done:
+    ret %count
+}
+
+func @main() {
+entry:
+    %a = call i64 @sum_loads(ptr null, i64 0)
+    call void @print_i64(i64 %a)
+    %c8 = ptradd @cells, i64 8
+    store i64 5, %c8
+    %b = call i64 @sum_loads(ptr %c8, i64 4)
+    call void @print_i64(i64 %b)
+    %l = call i64 @guarded_load(ptr null, i64 10)
+    call void @print_i64(i64 %l)
+    %c = call i64 @first_square_above(i64 50, i64 100)
+    call void @print_i64(i64 %c)
+    %d = call i64 @first_square_above(i64 50, i64 3)
+    call void @print_i64(i64 %d)
+    %on = load i1, @flags
+    %e = call i64 @modes(i1 %on, i64 6)
+    call void @print_i64(i64 %e)
+    %flag1 = ptradd @flags, i64 1
+    %off = load i1, %flag1
+    %f = call i64 @modes(i1 %off, i64 6)
+    call void @print_i64(i64 %f)
+    %g = call i64 @alias_loop(ptr @cells, ptr @cells, i64 5)
+    call void @print_i64(i64 %g)
+    %h = call i64 @alias_loop(ptr @cells, ptr %c8, i64 5)
+    call void @print_i64(i64 %h)
+    %k = call i64 @short_circuit(i64 30)
+    call void @print_i64(i64 %k)
+    ret
+}
+
+; CHECK: print: 0
+; CHECK-NEXT: print: 20
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 6408
+; CHECK-NEXT: print: -96
+; CHECK-NEXT: print: 20
+; CHECK-NEXT: print: 44464
+; CHECK-NEXT: print: 31
+; CHECK-NEXT: print: 5
+; CHECK-NEXT: print: 5
+; CHECK-NEXT: result: void
