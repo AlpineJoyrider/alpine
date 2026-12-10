@@ -9,6 +9,7 @@
 #include "alpine/support/source.hpp"
 #include "alpine/target/triple.hpp"
 
+#include <map>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -30,6 +31,7 @@ enum class value_kind : u8 {
     constant_int,
     constant_float,
     constant_null,
+    constant_vector,
     constant_poison,
     global_variable,
     function,
@@ -118,6 +120,19 @@ private:
 class constant_null final : public value {
 public:
     explicit constant_null(const type* t) : value(value_kind::constant_null, t) {}
+};
+
+/// A vector constant: one constant (integer, float, null or poison) per lane.
+class constant_vector final : public value {
+public:
+    constant_vector(const type* t, std::vector<value*> elements)
+        : value(value_kind::constant_vector, t), elements_(std::move(elements)) {}
+    [[nodiscard]] usize count() const { return elements_.size(); }
+    [[nodiscard]] value* element(usize i) const { return elements_[i]; }
+    [[nodiscard]] const std::vector<value*>& elements() const { return elements_; }
+
+private:
+    std::vector<value*> elements_;
 };
 
 /// A value whose use makes the result poison. Created by operations with violated flags.
@@ -394,6 +409,10 @@ public:
     constant_float* get_float(const type* t, double v);
     constant_null* get_null() { return null_; }
     constant_poison* get_poison(const type* t);
+    /// A vector constant of type t (a vector type) with one constant per lane.
+    constant_vector* get_vector(const type* t, std::span<value* const> elements);
+    /// A vector constant of type t with every lane equal to element.
+    constant_vector* get_splat(const type* t, value* element);
 
     /// Creates a function. The name must be new in the module.
     function* create_function(std::string_view name, const type* signature,
@@ -436,6 +455,7 @@ private:
     std::unordered_map<apint_key, constant_int*, apint_key_hash> ints_;
     std::unordered_map<apint_key, constant_float*, apint_key_hash> floats_;
     std::unordered_map<const type*, constant_poison*> poisons_;
+    std::map<std::pair<const type*, std::vector<value*>>, constant_vector*> vectors_;
     std::unordered_map<std::string_view, global_value*> symbols_;
     std::vector<function*> functions_;
     std::vector<global_variable*> globals_;

@@ -1,0 +1,11 @@
+; RUN: verify-fail
+
+func @f(<4 x i32> %v, ptr %p) -> <4 x i32> {
+entry:
+    %a = shufflevector <4 x i32> %v, %v, <4 x i32> <0, 1, 8, 2>
+    %c = extractelement <4 x i32> %v, ptr %p
+    ret %a
+}
+
+; CHECK: error: in function '@f': 'shufflevector': mask lanes must be constants below 8, or poison
+; CHECK: error: in function '@f': 'extractelement': index must be an integer

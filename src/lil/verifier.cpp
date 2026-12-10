@@ -234,7 +234,8 @@ private:
     void check_cast(const instruction& i) {
         const type* from = i.operand(0)->ty();
         const type* to = i.ty();
-        if (!same_shape(from, to)) {
+        // bitcast only keeps the total size; every other cast works lane by lane.
+        if (i.op() != opcode::bitcast && !same_shape(from, to)) {
             fail(i, "cannot cast between a vector and a scalar, or vectors of different lengths");
             return;
         }
@@ -459,6 +460,9 @@ private:
         case opcode_category::freeze:
             expect_type(i, i.operand(0), t, "operand");
             break;
+        case opcode_category::vector:
+            check_vector(i, types);
+            break;
         case opcode_category::memory:
             check_memory(i, types);
             break;
@@ -468,6 +472,62 @@ private:
         case opcode_category::terminator:
             check_terminator(f, i);
             break;
+        }
+    }
+
+    void check_vector(const instruction& i, type_table& types) {
+        const type* v = i.operand(0)->ty();
+        if (!v->is_vector()) {
+            fail(i, "needs a vector operand, not " + v->to_string());
+            return;
+        }
+        switch (i.op()) {
+        case opcode::extractelement:
+            if (i.ty() != v->element()) {
+                fail(i, "result must be the element type " + v->element()->to_string());
+            }
+            if (!i.operand(1)->ty()->is_integer()) {
+                fail(i, "index must be an integer");
+            }
+            break;
+        case opcode::insertelement:
+            expect_type(i, &i, v, "result");
+            expect_type(i, i.operand(1), v->element(), "element");
+            if (!i.operand(2)->ty()->is_integer()) {
+                fail(i, "index must be an integer");
+            }
+            break;
+        case opcode::shufflevector: {
+            expect_type(i, i.operand(1), v, "second operand");
+            const value* mask = i.operand(2);
+            const type* mt = mask->ty();
+            if (!mt->is_vector() || mt->element() != types.i32()) {
+                fail(i, "mask must be a vector of i32");
+                return;
+            }
+            if (mask->kind() == value_kind::constant_vector) {
+                const auto* c = static_cast<const constant_vector*>(mask);
+                for (const value* lane : c->elements()) {
+                    bool ok = lane->kind() == value_kind::constant_poison ||
+                              (lane->kind() == value_kind::constant_int &&
+                               static_cast<const constant_int*>(lane)->get().ult(
+                                   apint(32, 2 * v->count())));
+                    if (!ok) {
+                        fail(i, "mask lanes must be constants below " +
+                                    std::to_string(2 * v->count()) + ", or poison");
+                        return;
+                    }
+                }
+            } else if (mask->kind() != value_kind::constant_poison) {
+                fail(i, "mask must be a constant");
+            }
+            if (i.ty() != types.vector(v->element(), mt->count())) {
+                fail(i, "result must have one lane per mask lane");
+            }
+            break;
+        }
+        default:
+            ALPINE_UNREACHABLE("not a vector opcode");
         }
     }
 

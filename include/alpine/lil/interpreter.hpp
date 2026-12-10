@@ -19,9 +19,10 @@ struct rt_value {
     apint bits;
     bool poison = false;
     std::vector<u8> byte_poison; ///< Aggregates only: 1 for each byte that holds poison.
+    std::vector<rt_value> lanes; ///< Vectors only: one value per lane (bits and poison unused).
 
-    static rt_value of(const apint& v) { return {v, false, {}}; }
-    static rt_value poisoned(u32 width) { return {apint::zero(width), true, {}}; }
+    static rt_value of(const apint& v) { return {v, false, {}, {}}; }
+    static rt_value poisoned(u32 width) { return {apint::zero(width), true, {}, {}}; }
 };
 
 struct interpreter_options {
@@ -34,8 +35,8 @@ struct interpreter_options {
 /// misaligned and use-after-free accesses, branching on poison, division by zero, and
 /// reaching 'trap' or 'unreachable' all stop execution with an error.
 ///
-/// Supports integers of any width, pointers, f32 and f64. Vector operations and the f16,
-/// bf16 and f128 formats are reported as unsupported for now.
+/// Supports integers of any width, pointers, f32 and f64, and vectors of them. The f16, bf16
+/// and f128 formats are reported as unsupported for now.
 class interpreter {
 public:
     using external_function = std::function<std::expected<rt_value, std::string>(
@@ -68,6 +69,15 @@ private:
                                              u32 depth);
     std::expected<rt_value, std::string> evaluate(frame& fr, const value* v);
     std::expected<rt_value, std::string> execute(frame& fr, const instruction& i, u32 depth);
+    /// An element-wise operation on scalars: t is the result type, from the first operand's.
+    std::expected<rt_value, std::string> compute(const instruction& i, const type* t,
+                                                 const type* from,
+                                                 const std::vector<rt_value>& ops);
+    /// An element-wise operation, lane by lane for vectors.
+    std::expected<rt_value, std::string> compute_lanes(const instruction& i,
+                                                       const std::vector<rt_value>& ops);
+    std::expected<rt_value, std::string> execute_vector(const instruction& i,
+                                                        const std::vector<rt_value>& ops);
 
     u64 allocate(u64 size, u64 align, bool read_only, bool stack);
     std::expected<allocation*, std::string> find(u64 address, u64 size, bool for_write);

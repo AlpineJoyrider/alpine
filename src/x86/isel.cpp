@@ -163,12 +163,28 @@ private:
     reg fresh() { return fn_->new_vreg(8); }
     /// A virtual register in the xmm class, for f32 and f64 values.
     reg fresh_xmm() { return fn_->new_vreg(8, xmm_class); }
+    /// A virtual register holding a whole 128-bit vector.
+    reg fresh_vector() { return fn_->new_vreg(16, xmm_class); }
     /// A virtual register of the class that holds values of type t.
-    reg fresh_for(const lil::type* t) { return is_sse_float(t) ? fresh_xmm() : fresh(); }
+    reg fresh_for(const lil::type* t) {
+        if (t->is_vector()) {
+            return fresh_vector();
+        }
+        return is_sse_float(t) ? fresh_xmm() : fresh();
+    }
     [[nodiscard]] bool xmm_reg(reg r) const { return holds_xmm(*fn_, r); }
+    /// Whether r is a virtual register that holds a whole vector.
+    [[nodiscard]] bool vector_reg(reg r) const {
+        return mir::is_virtual(r) && fn_->vreg_size(r) == 16;
+    }
 
-    /// Copies src to dst, through movq when either is an xmm register.
+    /// Copies src to dst: all 16 bytes for vectors, through movq when either is an xmm
+    /// register, else mov.
     void move(reg dst, reg src) {
+        if (vector_reg(dst) || vector_reg(src)) {
+            emit(make(op::movups, {def(dst, 16), use(src, 16)}));
+            return;
+        }
         emit(make(xmm_reg(dst) || xmm_reg(src) ? op::movq : op::mov, {def(dst), use(src)}));
     }
 
@@ -188,7 +204,7 @@ private:
 
     std::expected<void, std::string> check_type(const lil::type* t) {
         if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_sse_float(t) ||
-            (t->is_aggregate() && supported_leaves(t))) {
+            (t->is_aggregate() && supported_leaves(t)) || is_legal_vector(t)) {
             return {};
         }
         return fail("the O0 x86-64 backend does not support " + t->to_string() + " values yet");
@@ -206,10 +222,19 @@ private:
             emit(make(op::mov, {def(r), imm(bits)}));
             return r;
         }
+        case lil::value_kind::constant_vector: {
+            if (auto r = check_type(v->ty()); !r) {
+                return std::unexpected(r.error());
+            }
+            return vector_constant(vector_bytes(static_cast<const lil::constant_vector*>(v)));
+        }
         case lil::value_kind::constant_null:
         case lil::value_kind::constant_poison: {
             if (auto r = check_type(v->ty()); !r) {
                 return std::unexpected(r.error());
+            }
+            if (v->ty()->is_vector()) {
+                return vector_constant(std::vector<u8>(16, 0)); // poison: any bits will do
             }
             if (v->ty()->is_aggregate()) {
                 return aggregate_slot(v->ty()); // poison: any bytes will do
@@ -259,7 +284,7 @@ private:
     }
 
     reg copy(reg src) {
-        reg r = xmm_reg(src) ? fresh_xmm() : fresh();
+        reg r = vector_reg(src) ? fresh_vector() : xmm_reg(src) ? fresh_xmm() : fresh();
         move(r, src);
         return r;
     }
@@ -485,6 +510,13 @@ private:
                               {def(hi), mem(rbp, static_cast<i32>(16 + 8 * next_stack++), 8)}));
                 }
                 high_[a] = hi;
+            } else if (a->ty()->is_vector()) {
+                if (next_float >= std::size(float_argument_registers)) {
+                    return fail("vector arguments on the stack are not supported yet");
+                }
+                emit(make(
+                    op::movups,
+                    {def(v, 16), operand::use_reg(float_argument_registers[next_float++], 16)}));
             } else if (is_sse_float(a->ty()) && next_float < std::size(float_argument_registers)) {
                 u8 size = float_size(a->ty());
                 emit(make(op::movq,
@@ -520,6 +552,20 @@ private:
         }
         if (involves_wide(i)) {
             return select_wide(i);
+        }
+        if (involves_vector(i)) {
+            if (!selects_natively(i)) {
+                return fail("the x86-64 backend does not support '" +
+                            std::string(lil::opcode_name(i.op())) + "' on these vector types yet");
+            }
+            switch (lil::category(i.op())) {
+            case lil::opcode_category::memory:
+            case lil::opcode_category::call:
+            case lil::opcode_category::terminator:
+                break; // whole vectors move like other values
+            default:
+                return select_vector(i);
+            }
         }
         switch (lil::category(i.op())) {
         case lil::opcode_category::int_binary:
@@ -878,6 +924,590 @@ private:
         return r;
     }
 
+    // ---- Vectors (SSE2) ----------------------------------------------------------------------
+    //
+    // A legal vector (is_legal_vector) lives in a 16-byte xmm virtual register. A vector of N
+    // i1 lanes is a mask: N lanes of 128/N bits, all ones for true. Lanes are numbered from the
+    // low end, as in memory.
+
+    static bool involves_vector(const lil::instruction& i) {
+        if (i.ty()->is_vector()) {
+            return true;
+        }
+        for (usize n = 0; n < i.operand_count(); ++n) {
+            if (i.operand(n)->ty()->is_vector()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Bits per lane in the register: the element's width, or 128/N for a mask.
+    static u32 lane_bits(const lil::type* t) {
+        if (t->element()->is_bool()) {
+            return static_cast<u32>(128 / t->count());
+        }
+        return t->element()->is_pointer() ? 64 : t->element()->scalar_bits();
+    }
+
+    /// The 16 bytes of a constant vector; poison lanes are zero.
+    std::vector<u8> vector_bytes(const lil::constant_vector* c) {
+        u32 w = lane_bits(c->ty());
+        bool mask = c->ty()->element()->is_bool();
+        std::vector<u8> bytes;
+        for (const lil::value* lane : c->elements()) {
+            u64 bits = 0;
+            if (lane->kind() == lil::value_kind::constant_int) {
+                const apint& v = static_cast<const lil::constant_int*>(lane)->get();
+                bits = mask ? (v.is_zero() ? 0 : ~u64{0}) : v.zext_or_trunc(64).low_u64();
+            } else if (lane->kind() == lil::value_kind::constant_float) {
+                bits = static_cast<const lil::constant_float*>(lane)->bits().low_u64();
+            }
+            for (u32 n = 0; n < w / 8; ++n) {
+                bytes.push_back(static_cast<u8>(bits >> (8 * n)));
+            }
+        }
+        return bytes;
+    }
+
+    /// A vector register holding 16 constant bytes: pxor for zero, else a pool load.
+    reg vector_constant(const std::vector<u8>& bytes) {
+        reg r = fresh_vector();
+        if (std::ranges::all_of(bytes, [](u8 b) { return b == 0; })) {
+            emit(make(op::pxor, {def(r, 16), use(r, 16)}));
+            return r;
+        }
+        mir::memory m;
+        m.symbol = static_cast<i32>(constant_symbol(bytes));
+        emit(make(op::movups, {def(r, 16), operand::mem_ref(m, 16)}));
+        return r;
+    }
+
+    /// A vector constant with every lane of w bits equal to bits.
+    reg splat_constant(u64 bits, u32 w) {
+        std::vector<u8> bytes;
+        for (u32 lane = 0; lane < 128 / w; ++lane) {
+            for (u32 n = 0; n < w / 8; ++n) {
+                bytes.push_back(static_cast<u8>(bits >> (8 * n)));
+            }
+        }
+        return vector_constant(bytes);
+    }
+
+    /// r = a op b for a packed two-operand instruction, leaving a unchanged.
+    reg packed(op o, reg a, reg b) {
+        reg r = copy(a);
+        emit(make(o, {use_def(r, 16), use(b, 16)}));
+        return r;
+    }
+
+    reg packed_not(reg a) { return packed(op::pxor, a, splat_constant(~u64{0}, 64)); }
+
+    /// (mask & a) | (~mask & b): the lanes of a where mask is set, else of b.
+    reg blend(reg mask, reg a, reg b) {
+        reg take_a = packed(op::pand, mask, a);
+        reg take_b = packed(op::pandn, mask, b);
+        return packed(op::por, take_a, take_b);
+    }
+
+    static op lane_op(op b, op w, op d, op q, u32 lane) {
+        return lane == 8 ? b : lane == 16 ? w : lane == 32 ? d : q;
+    }
+
+    /// The constant shift amount of a splat, as instruction selection checked it.
+    static u32 splat_amount(const lil::value* v) {
+        const auto* c = static_cast<const lil::constant_vector*>(v);
+        return static_cast<u32>(
+            static_cast<const lil::constant_int*>(c->element(0))->get().low_u64());
+    }
+
+    std::expected<void, std::string> select_vector(const lil::instruction& i) {
+        std::vector<reg> ops;
+        for (usize n = 0; n < i.operand_count(); ++n) {
+            const lil::value* v = i.operand(n);
+            // Lane indexes and shuffle masks are read where they are used, and a poison
+            // shuffle operand needs no register.
+            bool skip = (i.op() == lil::opcode::extractelement && n == 1) ||
+                        (i.op() == lil::opcode::insertelement && n == 2) ||
+                        (i.op() == lil::opcode::shufflevector &&
+                         (n == 2 || v->kind() == lil::value_kind::constant_poison));
+            if (skip) {
+                ops.push_back(mir::no_reg);
+                continue;
+            }
+            auto r = value_reg(v);
+            if (!r) {
+                return std::unexpected(r.error());
+            }
+            ops.push_back(*r);
+        }
+        const lil::type* t = i.ty();
+        switch (lil::category(i.op())) {
+        case lil::opcode_category::int_binary: {
+            u32 w = lane_bits(t);
+            switch (i.op()) {
+            case lil::opcode::add:
+                values_[&i] =
+                    packed(lane_op(op::paddb, op::paddw, op::paddd, op::paddq, w), ops[0], ops[1]);
+                return {};
+            case lil::opcode::sub:
+                values_[&i] =
+                    packed(lane_op(op::psubb, op::psubw, op::psubd, op::psubq, w), ops[0], ops[1]);
+                return {};
+            case lil::opcode::and_:
+                values_[&i] = packed(op::pand, ops[0], ops[1]);
+                return {};
+            case lil::opcode::or_:
+                values_[&i] = packed(op::por, ops[0], ops[1]);
+                return {};
+            case lil::opcode::xor_:
+                values_[&i] = packed(op::pxor, ops[0], ops[1]);
+                return {};
+            case lil::opcode::mul:
+                values_[&i] =
+                    w == 16 ? packed(op::pmullw, ops[0], ops[1]) : multiply_32(ops[0], ops[1]);
+                return {};
+            case lil::opcode::shl:
+            case lil::opcode::lshr:
+            case lil::opcode::ashr: {
+                op o = i.op() == lil::opcode::shl
+                           ? lane_op(op::psllw, op::psllw, op::pslld, op::psllq, w)
+                       : i.op() == lil::opcode::lshr
+                           ? lane_op(op::psrlw, op::psrlw, op::psrld, op::psrlq, w)
+                           : lane_op(op::psraw, op::psraw, op::psrad, op::psrad, w);
+                reg r = copy(ops[0]);
+                emit(make(o, {use_def(r, 16), imm(splat_amount(i.operand(1)), 1)}));
+                values_[&i] = r;
+                return {};
+            }
+            default:
+                break;
+            }
+            break;
+        }
+        case lil::opcode_category::float_binary: {
+            bool single = t->element()->scalar_bits() == 32;
+            op o = i.op() == lil::opcode::fadd   ? (single ? op::addps : op::addpd)
+                   : i.op() == lil::opcode::fsub ? (single ? op::subps : op::subpd)
+                   : i.op() == lil::opcode::fmul ? (single ? op::mulps : op::mulpd)
+                                                 : (single ? op::divps : op::divpd);
+            values_[&i] = packed(o, ops[0], ops[1]);
+            return {};
+        }
+        case lil::opcode_category::float_unary: {
+            u32 w = lane_bits(t);
+            values_[&i] = packed(op::pxor, ops[0], splat_constant(u64{1} << (w - 1), w));
+            return {};
+        }
+        case lil::opcode_category::int_compare:
+            values_[&i] = vector_icmp(i.int_pred(), lane_bits(i.operand(0)->ty()), ops[0], ops[1]);
+            return {};
+        case lil::opcode_category::float_compare:
+            values_[&i] =
+                vector_fcmp(i.float_pred(), lane_bits(i.operand(0)->ty()) == 32, ops[0], ops[1]);
+            return {};
+        case lil::opcode_category::cast:
+            return select_vector_cast(i, ops[0]);
+        case lil::opcode_category::select: {
+            reg mask = ops[0];
+            if (!i.operand(0)->ty()->is_vector()) {
+                // Every lane from one side: 0 - (c & 1) in both halves is the mask.
+                reg m = fresh();
+                emit(make(op::movzx, {def(m), use(ops[0], 1)}));
+                emit(make(op::and_, {use_def(m, 4), imm(1, 4)}));
+                emit(make(op::neg, {use_def(m)}));
+                mask = fresh_vector();
+                emit(make(op::movq, {def(mask, 8), use(m)}));
+                emit(make(op::punpcklqdq, {use_def(mask, 16), use(mask, 16)}));
+            }
+            values_[&i] = blend(mask, ops[1], ops[2]);
+            return {};
+        }
+        case lil::opcode_category::freeze:
+            values_[&i] = copy(ops[0]);
+            return {};
+        case lil::opcode_category::vector:
+            if (i.op() == lil::opcode::extractelement) {
+                return select_extract(i, ops[0]);
+            }
+            if (i.op() == lil::opcode::insertelement) {
+                return select_insert(i, ops[0], ops[1]);
+            }
+            return select_shuffle(i, ops[0], ops[1]);
+        default:
+            break;
+        }
+        return fail("unsupported vector operation");
+    }
+
+    /// 32-bit lane products: pmuludq multiplies lanes 0 and 2 into 64-bit products; the odd
+    /// lanes go through it again after a shuffle, and the low halves are put back together.
+    reg multiply_32(reg a, reg b) {
+        reg even = packed(op::pmuludq, a, b);
+        reg a_odd = fresh_vector();
+        reg b_odd = fresh_vector();
+        emit(make(op::pshufd, {def(a_odd, 16), use(a, 16), imm(0xf5, 1)}));
+        emit(make(op::pshufd, {def(b_odd, 16), use(b, 16), imm(0xf5, 1)}));
+        reg odd = packed(op::pmuludq, a_odd, b_odd);
+        // even = [e0, -, e2, -] and odd = [o1, -, o3, -] as 32-bit lanes: gather each
+        // into its low half, then interleave the 64-bit halves' lanes.
+        reg e = fresh_vector();
+        reg o = fresh_vector();
+        emit(make(op::pshufd, {def(e, 16), use(even, 16), imm(0x08, 1)})); // [e0, e2, e0, e0]
+        emit(make(op::pshufd, {def(o, 16), use(odd, 16), imm(0x08, 1)}));  // [o1, o3, o1, o1]
+        // [e0, o1, e2, o3]: the low 64 bits of e and o hold the pairs to interleave.
+        reg lo = packed(op::punpcklqdq, e, o); // [e0, e2, o1, o3]
+        reg r = fresh_vector();
+        emit(make(op::pshufd, {def(r, 16), use(lo, 16), imm(0xd8, 1)})); // lanes 0, 2, 1, 3
+        return r;
+    }
+
+    reg vector_icmp(lil::int_predicate p, u32 w, reg a, reg b) {
+        using ip = lil::int_predicate;
+        if (w == 64) {
+            // Equal 64-bit lanes: both 32-bit halves are equal.
+            reg halves = packed(op::pcmpeqd, a, b);
+            reg swapped = fresh_vector();
+            emit(make(op::pshufd, {def(swapped, 16), use(halves, 16), imm(0xb1, 1)}));
+            reg eq = packed(op::pand, halves, swapped);
+            return p == ip::eq ? eq : packed_not(eq);
+        }
+        op eq = lane_op(op::pcmpeqb, op::pcmpeqw, op::pcmpeqd, op::pcmpeqd, w);
+        op gt = lane_op(op::pcmpgtb, op::pcmpgtw, op::pcmpgtd, op::pcmpgtd, w);
+        if (p == ip::eq || p == ip::ne) {
+            reg r = packed(eq, a, b);
+            return p == ip::eq ? r : packed_not(r);
+        }
+        bool is_unsigned = p == ip::ult || p == ip::ule || p == ip::ugt || p == ip::uge;
+        if (is_unsigned) {
+            // Flipping the sign bits turns unsigned order into signed order.
+            reg sign = splat_constant(u64{1} << (w - 1), w);
+            a = packed(op::pxor, a, sign);
+            b = packed(op::pxor, b, sign);
+        }
+        switch (p) {
+        case ip::sgt:
+        case ip::ugt:
+            return packed(gt, a, b);
+        case ip::slt:
+        case ip::ult:
+            return packed(gt, b, a);
+        case ip::sle:
+        case ip::ule:
+            return packed_not(packed(gt, a, b));
+        default: // sge, uge
+            return packed_not(packed(gt, b, a));
+        }
+    }
+
+    reg vector_fcmp(lil::float_predicate p, bool single, reg a, reg b) {
+        using fp = lil::float_predicate;
+        // cmpps/cmppd predicates: 0 eq, 1 lt, 2 le, 3 unord, 4 neq, 5 nlt, 6 nle, 7 ord.
+        int code = 0;
+        bool swap = false;
+        switch (p) {
+        case fp::oeq:
+            code = 0;
+            break;
+        case fp::olt:
+            code = 1;
+            break;
+        case fp::ole:
+            code = 2;
+            break;
+        case fp::uno:
+            code = 3;
+            break;
+        case fp::une:
+            code = 4;
+            break;
+        case fp::uge:
+            code = 5;
+            break;
+        case fp::ugt:
+            code = 6;
+            break;
+        case fp::ord:
+            code = 7;
+            break;
+        case fp::ogt:
+            code = 1;
+            swap = true;
+            break;
+        case fp::oge:
+            code = 2;
+            swap = true;
+            break;
+        case fp::ult:
+            code = 6;
+            swap = true;
+            break;
+        case fp::ule:
+            code = 5;
+            swap = true;
+            break;
+        default:
+            code = 0;
+            break; // one and ueq are scalarized before selection
+        }
+        reg r = copy(swap ? b : a);
+        emit(make(single ? op::cmpps : op::cmppd,
+                  {use_def(r, 16), use(swap ? a : b, 16), imm(code, 1)}));
+        return r;
+    }
+
+    std::expected<void, std::string> select_vector_cast(const lil::instruction& i, reg v) {
+        const lil::type* from = i.operand(0)->ty();
+        const lil::type* to = i.ty();
+        switch (i.op()) {
+        case lil::opcode::bitcast:
+            values_[&i] = copy(v);
+            return {};
+        case lil::opcode::sitofp: {
+            reg r = fresh_vector();
+            emit(make(op::cvtdq2ps, {def(r, 16), use(v, 16)}));
+            values_[&i] = r;
+            return {};
+        }
+        case lil::opcode::fptosi: {
+            reg r = fresh_vector();
+            emit(make(op::cvttps2dq, {def(r, 16), use(v, 16)}));
+            values_[&i] = r;
+            return {};
+        }
+        case lil::opcode::sext:
+            values_[&i] = copy(v); // a mask lane is already all ones or zeros
+            return {};
+        case lil::opcode::zext: {
+            u32 w = lane_bits(from);
+            if (w == 8) {
+                values_[&i] = packed(op::pand, v, splat_constant(1, 8));
+                return {};
+            }
+            reg r = copy(v);
+            emit(make(lane_op(op::psrlw, op::psrlw, op::psrld, op::psrlq, w),
+                      {use_def(r, 16), imm(w - 1, 1)}));
+            values_[&i] = r;
+            return {};
+        }
+        case lil::opcode::trunc: {
+            // The low bit of each lane, spread over the lane.
+            u32 w = lane_bits(to);
+            reg r = copy(v);
+            emit(make(w == 16 ? op::psllw : op::pslld, {use_def(r, 16), imm(w - 1, 1)}));
+            emit(make(w == 16 ? op::psraw : op::psrad, {use_def(r, 16), imm(w - 1, 1)}));
+            values_[&i] = r;
+            return {};
+        }
+        default:
+            return fail("unsupported vector conversion");
+        }
+    }
+
+    /// A 16-byte stack slot and a register holding its address.
+    reg vector_slot(u64 size = 16) {
+        i32 frame = fn_->add_frame_object(size, 16);
+        mir::memory m;
+        m.frame = frame;
+        reg r = fresh();
+        emit(make(op::lea, {def(r), operand::mem_ref(m, 8)}));
+        return r;
+    }
+
+    /// The lane of a vector constant index, or nothing for a variable one. An index past the
+    /// end gives poison, so any lane will do: the index wraps.
+    static std::optional<u64> constant_lane(const lil::value* index, usize count) {
+        if (index->kind() == lil::value_kind::constant_int) {
+            return static_cast<const lil::constant_int*>(index)->get().low_u64() & (count - 1);
+        }
+        if (index->kind() == lil::value_kind::constant_poison) {
+            return 0;
+        }
+        return std::nullopt;
+    }
+
+    /// The address of lane index (wrapped into range) of a vector stored at base.
+    std::expected<reg, std::string> lane_address(reg base, const lil::value* index, usize count,
+                                                 u32 lane_bytes) {
+        auto k = value_reg(index);
+        if (!k) {
+            return k;
+        }
+        reg n = extend(*k, value_width(index->ty()), false);
+        reg wrapped = copy(n);
+        emit(make(op::and_, {use_def(wrapped), imm(static_cast<i64>(count - 1), 8)}));
+        if (lane_bytes > 1) {
+            emit(make(op::imul, {def(wrapped), use(wrapped), imm(lane_bytes, 4)}));
+        }
+        reg address = copy(base);
+        emit(make(op::add, {use_def(address), use(wrapped)}));
+        return address;
+    }
+
+    /// Loads a lane of vector type t from memory as its scalar value (a mask lane as an i1).
+    reg load_lane(const lil::type* t, reg address, i32 disp) {
+        u32 w = lane_bits(t);
+        const lil::type* e = t->element();
+        if (e->is_float()) {
+            reg r = fresh_xmm();
+            emit(make(op::movq, {def(r, static_cast<u8>(w / 8)),
+                                 mem(address, disp, static_cast<u8>(w / 8))}));
+            return r;
+        }
+        reg r = load_bytes(address, disp, w / 8);
+        if (e->is_bool()) {
+            emit(make(op::and_, {use_def(r, 4), imm(1, 4)}));
+        }
+        return r;
+    }
+
+    /// Stores a scalar as a lane of vector type t (an i1 as a whole mask lane).
+    void store_lane(const lil::type* t, reg address, i32 disp, reg v) {
+        u32 w = lane_bits(t);
+        const lil::type* e = t->element();
+        if (e->is_float()) {
+            emit(make(op::movq, {mem(address, disp, static_cast<u8>(w / 8)),
+                                 use(v, static_cast<u8>(w / 8))}));
+            return;
+        }
+        reg x = v;
+        if (e->is_bool()) {
+            x = fresh();
+            emit(make(op::movzx, {def(x), use(v, 1)}));
+            emit(make(op::and_, {use_def(x, 4), imm(1, 4)}));
+            emit(make(op::neg, {use_def(x)}));
+        }
+        store_bytes(address, disp, w / 8, x);
+    }
+
+    std::expected<void, std::string> select_extract(const lil::instruction& i, reg v) {
+        const lil::type* t = i.operand(0)->ty();
+        u32 w = lane_bits(t);
+        const lil::type* e = t->element();
+        std::optional<u64> lane = constant_lane(i.operand(1), t->count());
+        if (lane && !e->is_bool() && w >= 16) {
+            if (w == 16) {
+                reg r = fresh();
+                emit(make(op::pextrw, {def(r, 4), use(v, 16), imm(static_cast<i64>(*lane), 1)}));
+                values_[&i] = r;
+                return {};
+            }
+            // Bring the lane to the bottom, then take the low 32 or 64 bits.
+            reg low = v;
+            if (*lane != 0) {
+                low = fresh_vector();
+                i64 order = w == 32 ? static_cast<i64>(*lane) : (*lane == 1 ? 0xee : 0x44);
+                emit(make(op::pshufd, {def(low, 16), use(v, 16), imm(order, 1)}));
+            }
+            u8 bytes = static_cast<u8>(w / 8);
+            reg r = e->is_float() ? fresh_xmm() : fresh();
+            emit(make(op::movq, {def(r, bytes), use(low, bytes)}));
+            values_[&i] = r;
+            return {};
+        }
+        // Through memory: the vector to a slot, then the lane back.
+        reg slot = vector_slot();
+        emit(make(op::movups, {mem(slot, 0, 16), use(v, 16)}));
+        if (lane) {
+            values_[&i] = load_lane(t, slot, static_cast<i32>(*lane * (w / 8)));
+            return {};
+        }
+        auto address = lane_address(slot, i.operand(1), t->count(), w / 8);
+        if (!address) {
+            return std::unexpected(address.error());
+        }
+        values_[&i] = load_lane(t, *address, 0);
+        return {};
+    }
+
+    std::expected<void, std::string> select_insert(const lil::instruction& i, reg v, reg x) {
+        const lil::type* t = i.ty();
+        u32 w = lane_bits(t);
+        reg slot = vector_slot();
+        emit(make(op::movups, {mem(slot, 0, 16), use(v, 16)}));
+        std::optional<u64> lane = constant_lane(i.operand(2), t->count());
+        if (lane) {
+            store_lane(t, slot, static_cast<i32>(*lane * (w / 8)), x);
+        } else {
+            auto address = lane_address(slot, i.operand(2), t->count(), w / 8);
+            if (!address) {
+                return std::unexpected(address.error());
+            }
+            store_lane(t, *address, 0, x);
+        }
+        reg r = fresh_vector();
+        emit(make(op::movups, {def(r, 16), mem(slot, 0, 16)}));
+        values_[&i] = r;
+        return {};
+    }
+
+    std::expected<void, std::string> select_shuffle(const lil::instruction& i, reg a, reg b) {
+        // A poison operand has no register; lanes picked from it may hold anything.
+        if (a == mir::no_reg) {
+            a = vector_constant(std::vector<u8>(16, 0));
+        }
+        const lil::type* t = i.ty();
+        usize count = t->count();
+        u32 w = lane_bits(t);
+        // The mask: a lane number below 2 * count, or -1 for poison.
+        std::vector<i64> mask;
+        const lil::value* m = i.operand(2);
+        for (usize n = 0; n < count; ++n) {
+            const lil::value* lane = m->kind() == lil::value_kind::constant_vector
+                                         ? static_cast<const lil::constant_vector*>(m)->element(n)
+                                         : m;
+            mask.push_back(
+                lane->kind() == lil::value_kind::constant_int
+                    ? static_cast<i64>(static_cast<const lil::constant_int*>(lane)->get().low_u64())
+                    : -1);
+        }
+        // One source and lanes of 32 or 64 bits: pshufd.
+        auto from = [&](bool second) {
+            return std::ranges::all_of(mask, [&](i64 k) {
+                return k < 0 ||
+                       (second ? k >= static_cast<i64>(count) : k < static_cast<i64>(count));
+            });
+        };
+        if (w >= 32 && (from(false) || from(true))) {
+            bool second = !from(false);
+            i64 order = 0;
+            for (usize n = 0; n < count; ++n) {
+                i64 k = mask[n] < 0 ? 0 : mask[n] % static_cast<i64>(count);
+                if (w == 32) {
+                    order |= k << (2 * n);
+                } else {
+                    order |= (2 * k) << (4 * n);
+                    order |= (2 * k + 1) << (4 * n + 2);
+                }
+            }
+            reg r = fresh_vector();
+            reg source = second && b != mir::no_reg ? b : a;
+            emit(make(op::pshufd, {def(r, 16), use(source, 16), imm(order, 1)}));
+            values_[&i] = r;
+            return {};
+        }
+        // Otherwise through memory: a then b in a 32-byte slot, lane by lane into the result.
+        reg sources = vector_slot(32);
+        for (auto [source, offset] : {std::pair{a, 0}, std::pair{b, 16}}) {
+            if (source != mir::no_reg) {
+                emit(make(op::movups, {mem(sources, offset, 16), use(source, 16)}));
+            }
+        }
+        reg result = vector_slot();
+        u32 bytes = w / 8;
+        for (usize n = 0; n < count; ++n) {
+            if (mask[n] < 0) {
+                continue;
+            }
+            reg lane = load_bytes(sources, static_cast<i32>(mask[n] * bytes), bytes);
+            store_bytes(result, static_cast<i32>(n * bytes), bytes, lane);
+        }
+        reg r = fresh_vector();
+        emit(make(op::movups, {def(r, 16), mem(result, 0, 16)}));
+        values_[&i] = r;
+        return {};
+    }
+
     std::expected<void, std::string> select_float_binary(const lil::instruction& i) {
         if (i.op() == lil::opcode::frem) {
             return fail("the O0 x86-64 backend does not support 'frem' yet");
@@ -1231,6 +1861,12 @@ private:
                 values_[&i] = r;
                 return {};
             }
+            if (i.ty()->is_vector()) {
+                reg r = fresh_vector();
+                emit(make(op::movups, {def(r, 16), mem(*p, 0, 16)}));
+                values_[&i] = r;
+                return {};
+            }
             auto size = access_size(i.ty());
             if (!size) {
                 return std::unexpected(size.error());
@@ -1253,6 +1889,15 @@ private:
                     return fail(!v ? v.error() : p.error());
                 }
                 copy_bytes(*p, 0, *v, 0, module_.layout().alloc_size(t));
+                return {};
+            }
+            if (t->is_vector()) {
+                auto v = value_reg(i.operand(0));
+                auto p = value_reg(i.operand(1));
+                if (!v || !p) {
+                    return fail(!v ? v.error() : p.error());
+                }
+                emit(make(op::movups, {mem(*p, 0, 16), use(*v, 16)}));
                 return {};
             }
             auto size = access_size(t);
@@ -1380,6 +2025,13 @@ private:
                                   {mem(rsp, static_cast<i32>(8 * next_stack++), 8), use(part)}));
                     }
                 }
+            } else if (t->is_vector()) {
+                if (next_float >= std::size(float_argument_registers)) {
+                    return fail("vector arguments on the stack are not supported yet");
+                }
+                reg x = float_argument_registers[next_float++];
+                emit(make(op::movups, {operand::def_reg(x, 16), use(args[a], 16)}));
+                call.implicit_uses.push_back(x);
             } else if (is_sse_float(t) && next_float < std::size(float_argument_registers)) {
                 reg x = float_argument_registers[next_float++];
                 u8 size = float_size(t);
@@ -1428,6 +2080,10 @@ private:
                               {mem(result_address, static_cast<i32>(8 * n), 8), use(part)}));
                 }
                 values_[&i] = result_address;
+            } else if (i.ty()->is_vector()) {
+                reg r = fresh_vector();
+                emit(make(op::movups, {def(r, 16), operand::use_reg(xmm(0), 16)}));
+                values_[&i] = r;
             } else if (is_sse_float(i.ty())) {
                 values_[&i] = from_xmm(0, float_size(i.ty()));
             } else if (is_wide(i.ty())) {
@@ -1522,7 +2178,10 @@ private:
                     return std::unexpected(v.error());
                 }
                 const lil::type* t = i.operand(0)->ty();
-                if (is_sse_float(t)) {
+                if (t->is_vector()) {
+                    emit(make(op::movups, {operand::def_reg(xmm(0), 16), use(*v, 16)}));
+                    ret.implicit_uses.push_back(xmm(0));
+                } else if (is_sse_float(t)) {
                     to_xmm(0, *v, float_size(t));
                     ret.implicit_uses.push_back(xmm(0));
                 } else {
@@ -2118,25 +2777,31 @@ private:
 
     /// The symbol of a pool entry holding the low size bytes of bits.
     u32 constant_symbol(u64 bits, u8 size) {
-        auto key = std::pair{bits, size};
-        if (auto it = constants_.find(key); it != constants_.end()) {
+        std::vector<u8> bytes;
+        for (u8 n = 0; n < size; ++n) {
+            bytes.push_back(static_cast<u8>(bits >> (8 * n)));
+        }
+        return constant_symbol(std::move(bytes));
+    }
+
+    /// A read-only pool entry holding bytes, aligned to its size; one entry per pattern.
+    u32 constant_symbol(std::vector<u8> bytes) {
+        if (auto it = constants_.find(bytes); it != constants_.end()) {
             return it->second;
         }
         mir::data_object d;
         d.name = "__alpine_constant_" + std::to_string(constants_.size());
         d.section = mir::data_object::kind::rodata;
-        d.align = size;
-        d.size = size;
-        for (u8 n = 0; n < size; ++n) {
-            d.bytes.push_back(static_cast<u8>(bits >> (8 * n)));
-        }
+        d.align = bytes.size();
+        d.size = bytes.size();
+        d.bytes = bytes;
         u32 symbol = out_.symbol(d.name);
         out_.data.push_back(std::move(d));
-        constants_.emplace(key, symbol);
+        constants_.emplace(std::move(bytes), symbol);
         return symbol;
     }
 
-    std::map<std::pair<u64, u8>, u32> constants_;
+    std::map<std::vector<u8>, u32> constants_;
     const lil::module& module_;
     mir::module& out_;
     compile_options options_;

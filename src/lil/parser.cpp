@@ -815,6 +815,33 @@ private:
                 return module_->get_bool(t.text == "true");
             }
         }
+        if (t.kind == token_kind::langle && expected->is_vector()) {
+            // <a, b, c, d>: one constant per lane, each of the element type.
+            advance();
+            std::vector<value*> lanes;
+            while (true) {
+                value* lane = parse_constant(expected->element());
+                if (lane == nullptr) {
+                    return nullptr;
+                }
+                lanes.push_back(lane);
+                if (at(token_kind::comma)) {
+                    advance();
+                    continue;
+                }
+                if (!expect(token_kind::rangle)) {
+                    return nullptr;
+                }
+                break;
+            }
+            if (lanes.size() != expected->count()) {
+                error("a " + expected->to_string() + " constant needs " +
+                      std::to_string(expected->count()) + " lanes, not " +
+                      std::to_string(lanes.size()));
+                return nullptr;
+            }
+            return module_->get_vector(expected, lanes);
+        }
         if (t.kind == token_kind::global) {
             global_value* g = module_->find_global(t.text);
             if (g == nullptr) {
@@ -1342,6 +1369,42 @@ private:
             }
             value* if_false = parse_value(if_true->ty());
             return if_false == nullptr ? nullptr : b.select(condition, if_true, if_false);
+        }
+        case opcode_category::vector: {
+            value* v = parse_typed_value();
+            if (v == nullptr || !expect(token_kind::comma)) {
+                return nullptr;
+            }
+            if (!v->ty()->is_vector()) {
+                error("'" + std::string(opcode_name(op)) + "' needs a vector, not " +
+                      v->ty()->to_string());
+                return nullptr;
+            }
+            if (op == opcode::extractelement) {
+                value* index = parse_typed_value();
+                return index == nullptr ? nullptr : b.extract_element(v, index);
+            }
+            if (op == opcode::insertelement) {
+                value* element = parse_typed_value();
+                if (element == nullptr || !expect(token_kind::comma)) {
+                    return nullptr;
+                }
+                value* index = parse_typed_value();
+                return index == nullptr ? nullptr : b.insert_element(v, element, index);
+            }
+            value* second = parse_value(v->ty());
+            if (second == nullptr || !expect(token_kind::comma)) {
+                return nullptr;
+            }
+            value* mask = parse_typed_value();
+            if (mask == nullptr) {
+                return nullptr;
+            }
+            if (!mask->ty()->is_vector()) {
+                error("the shuffle mask must be a vector of i32");
+                return nullptr;
+            }
+            return b.shuffle_vector(v, second, mask);
         }
         case opcode_category::memory:
             return parse_memory(op, flags);

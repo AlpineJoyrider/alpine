@@ -69,6 +69,32 @@ instruction* builder::cast(opcode op, value* v, const type* to, std::string_view
     return insert(inst, name);
 }
 
+instruction* builder::extract_element(value* v, value* index, std::string_view name) {
+    instruction* inst =
+        module_.create_instruction(opcode::extractelement, v->ty()->element(), 2, 0);
+    inst->set_operand(0, v);
+    inst->set_operand(1, index);
+    return insert(inst, name);
+}
+
+instruction* builder::insert_element(value* v, value* element, value* index,
+                                     std::string_view name) {
+    instruction* inst = module_.create_instruction(opcode::insertelement, v->ty(), 3, 0);
+    inst->set_operand(0, v);
+    inst->set_operand(1, element);
+    inst->set_operand(2, index);
+    return insert(inst, name);
+}
+
+instruction* builder::shuffle_vector(value* a, value* b, value* mask, std::string_view name) {
+    const type* result = types().vector(a->ty()->element(), mask->ty()->count());
+    instruction* inst = module_.create_instruction(opcode::shufflevector, result, 3, 0);
+    inst->set_operand(0, a);
+    inst->set_operand(1, b);
+    inst->set_operand(2, mask);
+    return insert(inst, name);
+}
+
 instruction* builder::select(value* condition, value* if_true, value* if_false,
                              std::string_view name) {
     instruction* inst = module_.create_instruction(opcode::select, if_true->ty(), 3, 0);

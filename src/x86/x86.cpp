@@ -7,7 +7,7 @@ namespace alpine::x86 {
 
 namespace {
 
-constexpr std::array<std::string_view, 45> op_names{
+constexpr std::array op_names{
 #define ALPINE_X(name) #name,
     ALPINE_X86_OPS(ALPINE_X)
 #undef ALPINE_X
@@ -33,6 +33,8 @@ std::string_view size_keyword(u8 size) {
         return "word";
     case 4:
         return "dword";
+    case 16:
+        return "xmmword";
     default:
         return "qword";
     }

@@ -1,0 +1,18 @@
+; RUN: run @main 3
+; Shuffles that read lanes of poison operands: any bits will do, but selection must not need a
+; register for the poison operand.
+extern func @print_i64(i64)
+func @main(i64 %n) {
+entry:
+    %v0 = insertelement <4 x i32> <1, 2, 3, 4>, i32 9, i64 1
+    %a = shufflevector <4 x i32> poison, %v0, <4 x i32> <4, 5, 6, 7>
+    %b = shufflevector <4 x i32> %v0, poison, <4 x i32> <4, 1, 6, 7>
+    %c = shufflevector <16 x i8> poison, poison, <16 x i32> <0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15>
+    %x = extractelement <4 x i32> %a, i64 1
+    %y = extractelement <4 x i32> %b, i64 1
+    %s = add i32 %x, %y
+    %w = zext i32 %s to i64
+    call void @print_i64(i64 %w)
+    ret
+}
+; CHECK: print: 18

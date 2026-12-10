@@ -267,3 +267,55 @@ ALPINE_TEST(x86_encoder, branch_relaxation) {
     CHECK_EQ(back_far[129], 0x7b); // -133
     CHECK_EQ(back_far[130], 0xff);
 }
+
+namespace {
+
+operand x(u8 n) {
+    return operand::use_reg(xmm(n), 16);
+}
+operand xdef(u8 n) {
+    return operand::def_reg(xmm(n), 16);
+}
+operand xmem(mir::reg base, i32 disp) {
+    return mem(base, disp, 16);
+}
+
+} // namespace
+
+// Packed SSE2 instructions; the expected bytes come from llvm-mc.
+ALPINE_TEST(x86_encoder, packed_sse2) {
+    CHECK_EQ(bytes_of(make(op::movups, {xdef(1), x(2)})), expect({0x0f, 0x10, 0xca}));
+    CHECK_EQ(bytes_of(make(op::movups, {xdef(9), xmem(rbp, -32)})),
+             expect({0x44, 0x0f, 0x10, 0x4d, 0xe0}));
+    CHECK_EQ(bytes_of(make(op::movups, {xmem(rax, 16), x(12)})),
+             expect({0x44, 0x0f, 0x11, 0x60, 0x10}));
+    CHECK_EQ(bytes_of(make(op::paddd, {xdef(0), x(1)})), expect({0x66, 0x0f, 0xfe, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::paddq, {xdef(8), x(15)})), expect({0x66, 0x45, 0x0f, 0xd4, 0xc7}));
+    CHECK_EQ(bytes_of(make(op::psubb, {xdef(3), xmem(rdi, 0)})), expect({0x66, 0x0f, 0xf8, 0x1f}));
+    CHECK_EQ(bytes_of(make(op::pmullw, {xdef(2), x(3)})), expect({0x66, 0x0f, 0xd5, 0xd3}));
+    CHECK_EQ(bytes_of(make(op::pmuludq, {xdef(2), x(3)})), expect({0x66, 0x0f, 0xf4, 0xd3}));
+    CHECK_EQ(bytes_of(make(op::pandn, {xdef(10), x(1)})), expect({0x66, 0x44, 0x0f, 0xdf, 0xd1}));
+    CHECK_EQ(bytes_of(make(op::pxor, {xdef(0), x(0)})), expect({0x66, 0x0f, 0xef, 0xc0}));
+    CHECK_EQ(bytes_of(make(op::pcmpgtd, {xdef(4), x(5)})), expect({0x66, 0x0f, 0x66, 0xe5}));
+    CHECK_EQ(bytes_of(make(op::punpcklqdq, {xdef(1), x(1)})), expect({0x66, 0x0f, 0x6c, 0xc9}));
+    CHECK_EQ(bytes_of(make(op::addps, {xdef(1), x(2)})), expect({0x0f, 0x58, 0xca}));
+    CHECK_EQ(bytes_of(make(op::divpd, {xdef(1), x(9)})), expect({0x66, 0x41, 0x0f, 0x5e, 0xc9}));
+    CHECK_EQ(bytes_of(make(op::cvttps2dq, {xdef(2), x(3)})), expect({0xf3, 0x0f, 0x5b, 0xd3}));
+    CHECK_EQ(bytes_of(make(op::pshufd, {xdef(1), x(2), operand::immediate(0x1b, 1)})),
+             expect({0x66, 0x0f, 0x70, 0xca, 0x1b}));
+    CHECK_EQ(bytes_of(make(op::cmppd, {xdef(11), x(2), operand::immediate(2, 1)})),
+             expect({0x66, 0x44, 0x0f, 0xc2, 0xda, 0x02}));
+    CHECK_EQ(
+        bytes_of(make(op::pslld, {operand::use_def_reg(xmm(5), 16), operand::immediate(31, 1)})),
+        expect({0x66, 0x0f, 0x72, 0xf5, 0x1f}));
+    CHECK_EQ(
+        bytes_of(make(op::psrlq, {operand::use_def_reg(xmm(12), 16), operand::immediate(32, 1)})),
+        expect({0x66, 0x41, 0x0f, 0x73, 0xd4, 0x20}));
+    CHECK_EQ(
+        bytes_of(make(op::psraw, {operand::use_def_reg(xmm(1), 16), operand::immediate(3, 1)})),
+        expect({0x66, 0x0f, 0x71, 0xe1, 0x03}));
+    CHECK_EQ(bytes_of(make(op::pextrw, {def32(rax), x(3), operand::immediate(5, 1)})),
+             expect({0x66, 0x0f, 0xc5, 0xc3, 0x05}));
+    CHECK_EQ(bytes_of(make(op::pextrw, {def32(reg_of(gpr::r10)), x(13), operand::immediate(7, 1)})),
+             expect({0x66, 0x45, 0x0f, 0xc5, 0xd5, 0x07}));
+}

@@ -81,7 +81,52 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
     X(add) X(sub) X(and_) X(or_) X(xor_) X(cmp) X(test) X(imul) X(neg) X(not_) X(shl) X(shr)       \
         X(sar) X(cqo) X(div) X(idiv) X(setcc) X(cmovcc) X(jmp) X(jcc) X(call) X(ret) X(push)       \
             X(pop) X(syscall) X(ud2) X(nop) X(movq) X(addf) X(subf) X(mulf) X(divf) X(ucomif)      \
-                X(cvtsi2f) X(cvttf2si) X(cvtf2f) X(adc) X(sbb) X(mul) X(shld) X(shrd)
+                X(cvtsi2f) X(cvttf2si) X(cvtf2f) X(adc) X(sbb) X(mul) X(shld) X(shrd)             \
+    X(movups)                                                                                      \
+    X(paddb)                                                                                       \
+    X(paddw)                                                                                       \
+    X(paddd)                                                                                       \
+    X(paddq)                                                                                       \
+    X(psubb)                                                                                       \
+    X(psubw)                                                                                       \
+    X(psubd)                                                                                       \
+    X(psubq)                                                                                       \
+    X(pmullw)                                                                                      \
+    X(pmuludq)                                                                                     \
+    X(pand)                                                                                        \
+    X(pandn)                                                                                       \
+    X(por)                                                                                         \
+    X(pxor)                                                                                        \
+    X(pcmpeqb)                                                                                     \
+    X(pcmpeqw)                                                                                     \
+    X(pcmpeqd)                                                                                     \
+    X(pcmpgtb)                                                                                     \
+    X(pcmpgtw)                                                                                     \
+    X(pcmpgtd)                                                                                     \
+    X(punpcklqdq)                                                                                  \
+    X(punpckhqdq)                                                                                  \
+    X(addps)                                                                                       \
+    X(addpd)                                                                                       \
+    X(subps)                                                                                       \
+    X(subpd)                                                                                       \
+    X(mulps)                                                                                       \
+    X(mulpd)                                                                                       \
+    X(divps)                                                                                       \
+    X(divpd)                                                                                       \
+    X(cvtdq2ps)                                                                                    \
+    X(cvttps2dq)                                                                                   \
+    X(pshufd)                                                                                      \
+    X(psllw)                                                                                       \
+    X(pslld)                                                                                       \
+    X(psllq)                                                                                       \
+    X(psrlw)                                                                                       \
+    X(psrld)                                                                                       \
+    X(psrlq)                                                                                       \
+    X(psraw)                                                                                       \
+    X(psrad)                                                                                       \
+    X(cmpps)                                                                                       \
+    X(cmppd)                                                                                       \
+    X(pextrw)
 
 /// x86-64 instructions. The operand kinds and sizes select the encoding, the way an
 /// assembler picks between forms such as "add r/m, r" and "add r/m, imm8".
@@ -94,6 +139,14 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
 ///   cvtsi2f   xmm, r/m            integer (4 or 8 bytes) to float
 ///   cvttf2si  r, xmm/m            float to integer, truncating
 ///   cvtf2f    xmm, xmm/m          to the other precision; the source size says which
+///
+/// Packed SSE2 instructions work on all 16 bytes of xmm registers (operand size 16):
+///   movups    xmm <- xmm/m128, or m128 <- xmm (unaligned; also full register copies)
+///   padd* psub* pmullw pmuludq pand pandn por pxor pcmpeq* pcmpgt* punpck*qdq
+///   addps/pd subps/pd mulps/pd divps/pd cvtdq2ps cvttps2dq     xmm, xmm/m128
+///   pshufd cmpps cmppd                                         xmm, xmm/m128, imm8
+///   psll* psrl* psra*                                          xmm, imm8 (shift every lane)
+///   pextrw    r32, xmm, imm8 (a 16-bit lane, zero-extended)
 ///
 /// For wide integers: adc and sbb (add and subtract with carry), mul (unsigned rdx:rax = rax *
 /// r/m), and shld/shrd r/m, r, cl (double-precision shifts by cl).

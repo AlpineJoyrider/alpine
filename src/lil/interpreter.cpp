@@ -176,6 +176,24 @@ u32 value_bits(const type* t, u32 pointer_bits) {
     return t->scalar_bits();
 }
 
+/// A poison value of a scalar or vector type: a vector is poison in every lane.
+rt_value poison_of(const type* t, u32 pointer_bits) {
+    if (!t->is_vector()) {
+        return rt_value::poisoned(value_bits(t, pointer_bits));
+    }
+    rt_value r = rt_value::of(apint::zero(1));
+    r.lanes.assign(t->count(), rt_value::poisoned(value_bits(t->element(), pointer_bits)));
+    return r;
+}
+
+/// The lane an index selects, or nothing when the index is poison or not below count.
+std::optional<usize> index_in_range(const rt_value& index, usize count) {
+    if (index.poison || index.bits.active_bits() > 63 || index.bits.low_u64() >= count) {
+        return std::nullopt;
+    }
+    return static_cast<usize>(index.bits.low_u64());
+}
+
 } // namespace
 
 interpreter::interpreter(const module& m, interpreter_options options)
@@ -324,7 +342,28 @@ std::expected<rt_value, std::string> interpreter::load(const type* t, u64 addres
         v.bits = size == 0 ? apint::zero(1) : apint::from_words(static_cast<u32>(size * 8), words);
         return v;
     }
-    if (t->is_vector() || (t->is_float() && !is_supported_float(t))) {
+    if (t->is_vector()) {
+        // The whole vector must be aligned; its lanes follow each other in memory.
+        u64 required = align != 0 ? align : layout.alignment(t);
+        if (address % required != 0) {
+            return fail("misaligned load of " + t->to_string() + " at an address not aligned to " +
+                        std::to_string(required));
+        }
+        if (t->element()->is_bool()) {
+            return fail("the interpreter does not support loading " + t->to_string() + " yet");
+        }
+        u64 stride = layout.store_size(t->element());
+        rt_value v = rt_value::of(apint::zero(1));
+        for (u64 n = 0; n < t->count(); ++n) {
+            auto lane = load(t->element(), address + n * stride, 1);
+            if (!lane) {
+                return lane;
+            }
+            v.lanes.push_back(std::move(*lane));
+        }
+        return v;
+    }
+    if (t->is_float() && !is_supported_float(t)) {
         return fail("the interpreter does not support loading " + t->to_string() + " yet");
     }
     u64 size = layout.store_size(t);
@@ -346,7 +385,7 @@ std::expected<rt_value, std::string> interpreter::load(const type* t, u64 addres
             bits.bit_or(apint(bits.width(), (*a)->bytes[offset + i]).shl(static_cast<u32>(i * 8)));
         poison = poison || (*a)->poison[offset + i] != 0;
     }
-    return rt_value{bits.trunc(width), poison, {}};
+    return rt_value{bits.trunc(width), poison, {}, {}};
 }
 
 std::expected<void, std::string> interpreter::store(const type* t, const rt_value& v, u64 address,
@@ -372,7 +411,28 @@ std::expected<void, std::string> interpreter::store(const type* t, const rt_valu
         }
         return {};
     }
-    if (t->is_vector() || (t->is_float() && !is_supported_float(t))) {
+    if (t->is_vector()) {
+        u64 required = align != 0 ? align : layout.alignment(t);
+        if (address % required != 0) {
+            return fail("misaligned store of " + t->to_string() + " at an address not aligned to " +
+                        std::to_string(required));
+        }
+        if (t->element()->is_bool()) {
+            return fail("the interpreter does not support storing " + t->to_string() + " yet");
+        }
+        // Check the whole range first, so a failing store writes nothing.
+        if (auto a = find(address, layout.store_size(t), true); !a) {
+            return std::unexpected(a.error());
+        }
+        u64 stride = layout.store_size(t->element());
+        for (u64 n = 0; n < t->count(); ++n) {
+            if (auto r = store(t->element(), v.lanes[n], address + n * stride, 1); !r) {
+                return r;
+            }
+        }
+        return {};
+    }
+    if (t->is_float() && !is_supported_float(t)) {
         return fail("the interpreter does not support storing " + t->to_string() + " yet");
     }
     u64 size = layout.store_size(t);
@@ -407,7 +467,22 @@ std::expected<rt_value, std::string> interpreter::evaluate(frame& fr, const valu
         return rt_value::of(static_cast<const constant_float*>(v)->bits());
     case value_kind::constant_null:
         return rt_value::of(apint::zero(pointer_bits));
+    case value_kind::constant_vector: {
+        const auto* c = static_cast<const constant_vector*>(v);
+        rt_value r = rt_value::of(apint::zero(1));
+        for (const value* lane : c->elements()) {
+            auto x = evaluate(fr, lane);
+            if (!x) {
+                return x;
+            }
+            r.lanes.push_back(std::move(*x));
+        }
+        return r;
+    }
     case value_kind::constant_poison:
+        if (v->ty()->is_vector()) {
+            return poison_of(v->ty(), pointer_bits);
+        }
         if (v->ty()->is_aggregate()) {
             rt_value r = rt_value::poisoned(1);
             r.byte_poison.assign(module_.layout().alloc_size(v->ty()), 1);
@@ -554,25 +629,10 @@ std::expected<rt_value, std::string> interpreter::run(const function& f,
     }
 }
 
-std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instruction& i,
-                                                          u32 depth) {
-    const data_layout& layout = module_.layout();
-    u32 pointer_bits = layout.pointer_bits();
-    const type* t = i.ty();
-
-    std::vector<rt_value> ops;
-    if (i.op() != opcode::call) {
-        for (usize n = 0; n < i.operand_count(); ++n) {
-            if (i.operand(n)->ty()->is_vector()) {
-                return fail("the interpreter does not support vector operations yet");
-            }
-            auto v = evaluate(fr, i.operand(n));
-            if (!v) {
-                return v;
-            }
-            ops.push_back(std::move(*v));
-        }
-    }
+std::expected<rt_value, std::string> interpreter::compute(const instruction& i, const type* t,
+                                                          const type* from,
+                                                          const std::vector<rt_value>& ops) {
+    u32 pointer_bits = module_.layout().pointer_bits();
     auto any_poison = [&] {
         for (const rt_value& v : ops) {
             if (v.poison) {
@@ -581,12 +641,8 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
         }
         return false;
     };
-
     switch (category(i.op())) {
     case opcode_category::int_binary: {
-        if (t->is_vector()) {
-            return fail("the interpreter does not support vector operations yet");
-        }
         const apint& a = ops[0].bits;
         const apint& b = ops[1].bits;
         u32 width = a.width();
@@ -715,7 +771,7 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
         }
         return rt_value::of(apint(1, compare_int(i.int_pred(), ops[0].bits, ops[1].bits) ? 1 : 0));
     case opcode_category::float_compare: {
-        const type* operand = i.operand(0)->ty();
+        const type* operand = from;
         if (!is_supported_float(operand)) {
             return fail("the interpreter does not support comparing " + operand->to_string() +
                         " yet");
@@ -728,7 +784,6 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
         return rt_value::of(apint(1, r ? 1 : 0));
     }
     case opcode_category::cast: {
-        const type* from = i.operand(0)->ty();
         u32 to_bits = value_bits(t, pointer_bits);
         if (any_poison()) {
             return rt_value::poisoned(to_bits);
@@ -787,6 +842,153 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
             return rt_value::of(apint::zero(ops[0].bits.width()));
         }
         return ops[0];
+    default:
+        ALPINE_UNREACHABLE("not an element-wise opcode");
+    }
+}
+
+std::expected<rt_value, std::string> interpreter::compute_lanes(const instruction& i,
+                                                                const std::vector<rt_value>& ops) {
+    const type* t = i.ty();
+    const type* from = i.operand(0)->ty();
+    bool lanes = t->is_vector() || from->is_vector();
+    if (!lanes) {
+        return compute(i, t, from, ops);
+    }
+    u32 pointer_bits = module_.layout().pointer_bits();
+    if (i.op() == opcode::bitcast) {
+        // The same bits, lane 0 lowest, split into the result's lanes; poison anywhere makes
+        // the whole result poison.
+        const rt_value& v = ops[0];
+        apint bits = v.bits;
+        bool poison = v.poison;
+        if (from->is_vector()) {
+            u32 w = value_bits(from->element(), pointer_bits);
+            bits = apint::zero(static_cast<u32>(w * from->count()));
+            for (usize n = 0; n < from->count(); ++n) {
+                poison = poison || v.lanes[n].poison;
+                bits = bits.bit_or(v.lanes[n].bits.zext(bits.width()).shl(static_cast<u32>(w * n)));
+            }
+        }
+        if (poison) {
+            return poison_of(t, pointer_bits);
+        }
+        if (!t->is_vector()) {
+            return rt_value::of(bits);
+        }
+        u32 w = value_bits(t->element(), pointer_bits);
+        rt_value r = rt_value::of(apint::zero(1));
+        for (usize n = 0; n < t->count(); ++n) {
+            r.lanes.push_back(rt_value::of(bits.lshr(static_cast<u32>(w * n)).trunc(w)));
+        }
+        return r;
+    }
+    // A select with one i1 condition picks a whole vector.
+    if (i.op() == opcode::select && !from->is_vector()) {
+        if (ops[0].poison) {
+            return poison_of(t, pointer_bits);
+        }
+        return ops[0].bits.is_zero() ? ops[2] : ops[1];
+    }
+    usize count = t->is_vector() ? t->count() : from->count();
+    const type* lane_t = t->is_vector() ? t->element() : t;
+    const type* lane_from = from->is_vector() ? from->element() : from;
+    rt_value result;
+    result.bits = apint::zero(1);
+    for (usize n = 0; n < count; ++n) {
+        std::vector<rt_value> lane_ops;
+        for (const rt_value& v : ops) {
+            lane_ops.push_back(v.lanes.empty() ? v : v.lanes[n]);
+        }
+        auto r = compute(i, lane_t, lane_from, lane_ops);
+        if (!r) {
+            return r;
+        }
+        result.lanes.push_back(std::move(*r));
+    }
+    return result;
+}
+
+std::expected<rt_value, std::string> interpreter::execute_vector(const instruction& i,
+                                                                 const std::vector<rt_value>& ops) {
+    u32 pointer_bits = module_.layout().pointer_bits();
+    const type* vt = i.operand(0)->ty();
+    usize count = vt->count();
+    switch (i.op()) {
+    case opcode::extractelement: {
+        auto n = index_in_range(ops[1], count);
+        if (!n) {
+            return poison_of(i.ty(), pointer_bits);
+        }
+        return ops[0].lanes[*n];
+    }
+    case opcode::insertelement: {
+        auto n = index_in_range(ops[2], count);
+        if (!n) {
+            return poison_of(i.ty(), pointer_bits);
+        }
+        rt_value r = ops[0];
+        r.lanes[*n] = ops[1];
+        return r;
+    }
+    case opcode::shufflevector: {
+        const type* rt = i.ty();
+        rt_value r;
+        r.bits = apint::zero(1);
+        const rt_value& mask = ops[2];
+        for (usize n = 0; n < rt->count(); ++n) {
+            const rt_value& m = mask.lanes[n];
+            if (m.poison) {
+                r.lanes.push_back(poison_of(rt->element(), pointer_bits));
+                continue;
+            }
+            usize pick = static_cast<usize>(m.bits.low_u64());
+            r.lanes.push_back(pick < count ? ops[0].lanes[pick] : ops[1].lanes[pick - count]);
+        }
+        return r;
+    }
+    default:
+        ALPINE_UNREACHABLE("not a vector opcode");
+    }
+}
+
+std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instruction& i,
+                                                          u32 depth) {
+    const data_layout& layout = module_.layout();
+    u32 pointer_bits = layout.pointer_bits();
+    const type* t = i.ty();
+
+    std::vector<rt_value> ops;
+    if (i.op() != opcode::call) {
+        for (usize n = 0; n < i.operand_count(); ++n) {
+            auto v = evaluate(fr, i.operand(n));
+            if (!v) {
+                return v;
+            }
+            ops.push_back(std::move(*v));
+        }
+    }
+    auto any_poison = [&] {
+        for (const rt_value& v : ops) {
+            if (v.poison) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    switch (category(i.op())) {
+    case opcode_category::int_binary:
+    case opcode_category::float_binary:
+    case opcode_category::float_unary:
+    case opcode_category::int_compare:
+    case opcode_category::float_compare:
+    case opcode_category::cast:
+    case opcode_category::select:
+    case opcode_category::freeze:
+        return compute_lanes(i, ops);
+    case opcode_category::vector:
+        return execute_vector(i, ops);
     case opcode_category::memory:
         switch (i.op()) {
         case opcode::alloca: {
@@ -856,9 +1058,6 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
         }
         std::vector<rt_value> args;
         for (usize a = 0; a < i.call_arg_count(); ++a) {
-            if (i.call_arg(a)->ty()->is_vector()) {
-                return fail("the interpreter does not support vector arguments yet");
-            }
             auto v = evaluate(fr, i.call_arg(a));
             if (!v) {
                 return v;

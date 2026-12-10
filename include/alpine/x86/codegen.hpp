@@ -21,6 +21,21 @@ struct compile_options {
     bool min_size = false;
 };
 
+/// Whether t is a vector type the backend keeps in an xmm register: 128 bits of 8, 16, 32 or
+/// 64-bit integers, f32, f64 or pointers, or a mask of 2, 4, 8 or 16 i1 lanes (each lane
+/// 128/N bits wide, all ones or all zeros).
+[[nodiscard]] bool is_legal_vector(const lil::type* t);
+
+/// Whether instruction selection handles i directly. False for instructions on illegal vector
+/// types, and for element-wise operations on legal vectors that SSE2 has no instruction for.
+[[nodiscard]] bool selects_natively(const lil::instruction& i);
+
+/// Rewrites element-wise operations on legal vectors that SSE2 cannot do (division, 64-bit
+/// multiplication and ordering compares, shifts by varying amounts, most conversions) into one
+/// scalar operation per lane between extractelement and insertelement. Runs before instruction
+/// selection; returns the number of instructions rewritten.
+usize legalize_vectors(lil::module& m);
+
 /// Lowers a verified LIL module to x86-64 machine IR with virtual registers, using the fast
 /// O0 strategy: every value lives in its own virtual register, and nothing is optimized.
 ///
@@ -56,10 +71,11 @@ void lower_frame(mir::function& f);
 [[nodiscard]] std::expected<obj::object_file, std::string>
 emit_object(const mir::module& m, std::string name, const compile_options& options = {});
 
-/// The whole pipeline: instruction selection, register allocation (the fast O0 allocator, or
-/// linear scan when optimizing), machine-code optimization, frame lowering, encoding.
+/// The whole pipeline: vector legalization (which rewrites m), instruction selection, register
+/// allocation (the fast O0 allocator, or linear scan when optimizing), machine-code
+/// optimization, frame lowering, encoding.
 [[nodiscard]] std::expected<obj::object_file, std::string>
-compile(const lil::module& m, const compile_options& options = {});
+compile(lil::module& m, const compile_options& options = {});
 
 /// The startup code and system call wrappers that Linux executables need: _start, which calls
 /// main_symbol and exits with its result, alpine_rt_write and alpine_rt_exit. With with_libc,

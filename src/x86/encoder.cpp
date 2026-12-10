@@ -15,6 +15,112 @@ std::unexpected<std::string> fail(std::string message) {
     return std::unexpected(std::move(message));
 }
 
+/// A packed SSE2 instruction of the form "xmm, xmm/m128": mandatory prefix and opcode.
+struct packed_info {
+    u8 prefix;
+    u8 opcode;
+};
+
+std::optional<packed_info> packed(op o) {
+    switch (o) {
+    case op::paddb:
+        return packed_info{0x66, 0xfc};
+    case op::paddw:
+        return packed_info{0x66, 0xfd};
+    case op::paddd:
+        return packed_info{0x66, 0xfe};
+    case op::paddq:
+        return packed_info{0x66, 0xd4};
+    case op::psubb:
+        return packed_info{0x66, 0xf8};
+    case op::psubw:
+        return packed_info{0x66, 0xf9};
+    case op::psubd:
+        return packed_info{0x66, 0xfa};
+    case op::psubq:
+        return packed_info{0x66, 0xfb};
+    case op::pmullw:
+        return packed_info{0x66, 0xd5};
+    case op::pmuludq:
+        return packed_info{0x66, 0xf4};
+    case op::pand:
+        return packed_info{0x66, 0xdb};
+    case op::pandn:
+        return packed_info{0x66, 0xdf};
+    case op::por:
+        return packed_info{0x66, 0xeb};
+    case op::pxor:
+        return packed_info{0x66, 0xef};
+    case op::pcmpeqb:
+        return packed_info{0x66, 0x74};
+    case op::pcmpeqw:
+        return packed_info{0x66, 0x75};
+    case op::pcmpeqd:
+        return packed_info{0x66, 0x76};
+    case op::pcmpgtb:
+        return packed_info{0x66, 0x64};
+    case op::pcmpgtw:
+        return packed_info{0x66, 0x65};
+    case op::pcmpgtd:
+        return packed_info{0x66, 0x66};
+    case op::punpcklqdq:
+        return packed_info{0x66, 0x6c};
+    case op::punpckhqdq:
+        return packed_info{0x66, 0x6d};
+    case op::addps:
+        return packed_info{0, 0x58};
+    case op::addpd:
+        return packed_info{0x66, 0x58};
+    case op::subps:
+        return packed_info{0, 0x5c};
+    case op::subpd:
+        return packed_info{0x66, 0x5c};
+    case op::mulps:
+        return packed_info{0, 0x59};
+    case op::mulpd:
+        return packed_info{0x66, 0x59};
+    case op::divps:
+        return packed_info{0, 0x5e};
+    case op::divpd:
+        return packed_info{0x66, 0x5e};
+    case op::cvtdq2ps:
+        return packed_info{0, 0x5b};
+    case op::cvttps2dq:
+        return packed_info{0xf3, 0x5b};
+    default:
+        return std::nullopt;
+    }
+}
+
+/// Packed shifts by an immediate: opcode (66 0F op /digit ib).
+struct shift_info {
+    u8 opcode;
+    u8 digit;
+};
+
+std::optional<shift_info> packed_shift(op o) {
+    switch (o) {
+    case op::psllw:
+        return shift_info{0x71, 6};
+    case op::psrlw:
+        return shift_info{0x71, 2};
+    case op::psraw:
+        return shift_info{0x71, 4};
+    case op::pslld:
+        return shift_info{0x72, 6};
+    case op::psrld:
+        return shift_info{0x72, 2};
+    case op::psrad:
+        return shift_info{0x72, 4};
+    case op::psllq:
+        return shift_info{0x73, 6};
+    case op::psrlq:
+        return shift_info{0x73, 2};
+    default:
+        return std::nullopt;
+    }
+}
+
 bool fits_i8(i64 v) {
     return v >= -128 && v <= 127;
 }
@@ -464,6 +570,78 @@ private:
         case op::nop:
             byte(0x90);
             return {};
+        case op::movups: {
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
+            }
+            const operand& dst = i.ops[0];
+            const operand& src = i.ops[1];
+            if (dst.kind == operand_kind::reg_ref && is_xmm(dst.r)) {
+                return sse(0, 0x10, hw(dst.r), src, false);
+            }
+            if (src.kind == operand_kind::reg_ref && is_xmm(src.r)) {
+                return sse(0, 0x11, hw(src.r), dst, false);
+            }
+            return fail("movups needs an xmm operand");
+        }
+        case op::pshufd:
+        case op::cmpps:
+        case op::cmppd: {
+            if (auto r = expect_ops(i, 3); !r) {
+                return r;
+            }
+            if (i.ops[0].kind != operand_kind::reg_ref || !is_xmm(i.ops[0].r) ||
+                i.ops[2].kind != operand_kind::imm) {
+                return fail(std::string(op_name(o)) + " needs xmm, xmm/m128, imm8");
+            }
+            u8 prefix = o == op::cmpps ? 0 : 0x66;
+            u8 opcode = o == op::pshufd ? 0x70 : 0xc2;
+            if (auto r = sse(prefix, opcode, hw(i.ops[0].r), i.ops[1], false); !r) {
+                return r;
+            }
+            imm(i.ops[2].imm, 1);
+            return {};
+        }
+        case op::psllw:
+        case op::pslld:
+        case op::psllq:
+        case op::psrlw:
+        case op::psrld:
+        case op::psrlq:
+        case op::psraw:
+        case op::psrad: {
+            if (auto r = expect_ops(i, 2); !r) {
+                return r;
+            }
+            if (i.ops[0].kind != operand_kind::reg_ref || !is_xmm(i.ops[0].r) ||
+                i.ops[1].kind != operand_kind::imm) {
+                return fail(std::string(op_name(o)) + " needs xmm, imm8");
+            }
+            shift_info s = *packed_shift(o);
+            byte(0x66);
+            if (auto r = rm({0x0f, s.opcode}, s.digit, false, i.ops[0], 4); !r) {
+                return r;
+            }
+            imm(i.ops[1].imm, 1);
+            return {};
+        }
+        case op::pextrw: {
+            if (auto r = expect_ops(i, 3); !r) {
+                return r;
+            }
+            const operand& dst = i.ops[0];
+            const operand& src = i.ops[1];
+            if (dst.kind != operand_kind::reg_ref || is_xmm(dst.r) ||
+                src.kind != operand_kind::reg_ref || !is_xmm(src.r) ||
+                i.ops[2].kind != operand_kind::imm) {
+                return fail("pextrw needs r32, xmm, imm8");
+            }
+            if (auto r = sse(0x66, 0xc5, hw(dst.r), src, false); !r) {
+                return r;
+            }
+            imm(i.ops[2].imm, 1);
+            return {};
+        }
         case op::movq:
             return sse_move(i);
         case op::addf:
@@ -503,6 +681,12 @@ private:
             }
             return sse(i.ops[1].size == 4 ? 0xf3 : 0xf2, 0x5a, hw(i.ops[0].r), i.ops[1], false);
         default:
+            if (auto p = packed(o)) {
+                if (auto r = expect_xmm_dst(i); !r) {
+                    return r;
+                }
+                return sse(p->prefix, p->opcode, hw(i.ops[0].r), i.ops[1], false);
+            }
             return fail("cannot encode " + std::string(op_name(o)));
         }
     }

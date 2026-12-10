@@ -1,0 +1,9 @@
+; RUN: verify-fail
+
+func @f(<4 x i32> %v) -> <4 x i32> {
+entry:
+    %d = add <4 x i32> %v, <1, 2, 3>
+    ret %d
+}
+
+; CHECK: error: a <4 x i32> constant needs 4 lanes, not 3

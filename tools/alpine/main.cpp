@@ -399,6 +399,7 @@ int build_command(const std::vector<std::string>& args) {
     backend.size = pipeline == "Os" || pipeline == "Oz";
     backend.min_size = pipeline == "Oz";
     if (emit == "asm") {
+        x86::legalize_vectors(*m);
         auto machine = x86::select_instructions(*m, backend);
         if (!machine) {
             std::fprintf(stderr, "alpine: %s\n", machine.error().c_str());

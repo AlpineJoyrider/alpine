@@ -28,17 +28,19 @@ std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
     constexpr reg scratch[] = {r10, r11};
     constexpr reg scratch_xmm[] = {xmm(14), xmm(15)};
     std::vector<i32> slots(f.vreg_count(), -1);
+    // Whole vectors take 16-byte slots; everything else 8.
+    auto spill_size = [&](reg v) -> u8 { return f.vreg_size(v) == 16 ? 16 : 8; };
     auto slot_of = [&](reg v) {
         i32& s = slots[v - mir::first_virtual];
         if (s < 0) {
-            s = f.add_frame_object(8, 8);
+            s = f.add_frame_object(spill_size(v), spill_size(v));
         }
         return s;
     };
     auto slot_memory = [&](reg v) {
         mir::memory m;
         m.frame = slot_of(v);
-        return operand::mem_ref(m, 8);
+        return operand::mem_ref(m, spill_size(v));
     };
 
     for (mir::block& b : f.blocks()) {
@@ -104,15 +106,19 @@ std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
                 }
                 return mir::no_reg;
             };
-            auto move_op = [&](reg v) { return f.vreg_class(v) == xmm_class ? op::movq : op::mov; };
+            auto move_op = [&](reg v) {
+                return spill_size(v) == 16            ? op::movups
+                       : f.vreg_class(v) == xmm_class ? op::movq
+                                                      : op::mov;
+            };
             for (reg v : loads) {
-                rewritten.push_back(
-                    make(move_op(v), {operand::def_reg(scratch_of(v), 8), slot_memory(v)}));
+                rewritten.push_back(make(
+                    move_op(v), {operand::def_reg(scratch_of(v), spill_size(v)), slot_memory(v)}));
             }
             rewritten.push_back(std::move(i));
             for (reg v : stores) {
-                rewritten.push_back(
-                    make(move_op(v), {slot_memory(v), operand::use_reg(scratch_of(v), 8)}));
+                rewritten.push_back(make(
+                    move_op(v), {slot_memory(v), operand::use_reg(scratch_of(v), spill_size(v))}));
             }
         }
         b.instrs = std::move(rewritten);
@@ -330,9 +336,10 @@ std::expected<obj::object_file, std::string> emit_object(const mir::module& m, s
     return out;
 }
 
-std::expected<obj::object_file, std::string> compile(const lil::module& m,
+std::expected<obj::object_file, std::string> compile(lil::module& m,
                                                      const compile_options& options) {
     bool optimize = options.optimize;
+    legalize_vectors(m);
     auto machine = select_instructions(m, options);
     if (!machine) {
         return std::unexpected(machine.error());
