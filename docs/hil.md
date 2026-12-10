@@ -51,6 +51,7 @@ export i32 main() {
 | `?^T` | A pointer that may be null. |
 | `^const T`, `?^const T` | Pointers that cannot be used to write. |
 | `[N]T` | An array of N elements. |
+| `[]T`, `[]const T` | A slice: a pointer to elements and their count, `.ptr` and `.len`. |
 | `^fun(A, B) -> R` | A pointer to a function. `-> R` is left out for void. |
 | `Name` | A struct, union or enum declared with that name. |
 
@@ -99,7 +100,9 @@ Declarations can appear in any order; everything at the top level is visible eve
 Globals without an initializer start as zero. A global's initializer must be a constant: a
 literal, `null`, a string, a function, an enum member, `@sizeof(T)`, the address of a global
 place, or a struct, union or array literal of these. A global place is a global, or a field
-or constant-index element of one: `&table`, `&first.next`, `&numbers[2]`. Pointers can sit
+or constant-index element of one: `&table`, `&first.next`, `&numbers[2]`. A slice of a
+global array with literal bounds, `numbers[1..3]`, and a string as `[]const u8` are
+constants too. Pointers can sit
 anywhere in a global, so linked lists and tables of strings and functions can be constants.
 
 Every function follows the target's C calling convention, so `extern` and `export` functions
@@ -141,7 +144,7 @@ From the loosest to the tightest binding:
 | 5 | `* / % << >> &` |
 | 6 | `e as T` |
 | 7 | prefix `- ~ ! &` |
-| 8 | postfix `f(args)`, `a[i]`, `s.field`, `p^` |
+| 8 | postfix `f(args)`, `a[i]`, `a[lo..hi]`, `s.field`, `p^` |
 
 Binary operators at the same level group left to right. Note that `&` and `|` bind tighter
 than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
@@ -178,15 +181,25 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   integer of exactly the struct's width.
 - **Enum members** are written `Color.red`. An enum is its own type: it is not an integer, and
   integers are not enums, without `as`.
-- **Strings** are `^const u8` pointers to the bytes followed by a zero byte. Equal strings
-  share their storage.
+- **Strings** are `^const u8` pointers to the bytes followed by a zero byte. Where a
+  `[]const u8` is expected, a string is a slice of its bytes, without the zero byte. Equal
+  strings share their storage.
+- **Slices** `[]T` are a pointer and a length, laid out like the C struct
+  `{ T *ptr; size_t len; }`. `s[i]` is an element, which can be assigned unless the slice is
+  `[]const T`. `s.ptr` (a `?^T`) and `s.len` (a `usize`) can be read but not assigned. A
+  zero slice has a null pointer and length 0.
+- **Slicing** `x[low..high]` makes a slice of the elements from `low` up to, not including,
+  `high`. It works on an array place (a variable, field or element, giving `[]const T` when
+  the place is read-only), on a slice, and on a pointer. `low` defaults to 0 and `high` to the
+  length; a pointer needs `high`. Slicing an array that is not stored anywhere, such as a
+  function's result, is an error.
 - **Intrinsics**: `@sizeof(T)` and `@alignof(T)` are `usize` constants; `@trap()` stops the
   program and has type `never`.
 
 ### Conversions
 
-The only implicit conversions make a pointer more restrictive: `^T` to `?^T`, `^T` to
-`^const T`, and both together. A value of type `never` (like `@trap()`) fits anywhere.
+The only implicit conversions make a pointer or slice more restrictive: `^T` to `?^T`, `^T`
+to `^const T`, both together, and `[]T` to `[]const T`. A value of type `never` (like `@trap()`) fits anywhere.
 Everything else needs `as`:
 
 | From | To | Result |
@@ -211,9 +224,8 @@ values.
 
 ## Not yet supported
 
-Slices (`[]T`), SIMD vectors, variadic functions, pointers
-inside global aggregates, memory safety checks (`safety=checks`), and `@cpu_has`. They are part of the design and come in later
-milestones.
+SIMD vectors, variadic functions, memory safety checks (`safety=checks`), and `@cpu_has`.
+They are part of the design and come in later milestones.
 
 ## Tools
 

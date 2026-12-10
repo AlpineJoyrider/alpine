@@ -82,6 +82,11 @@ private:
             return t_.ptr();
         case type_kind::array:
             return t_.array(lil_type(t->element()), t->count());
+        case type_kind::slice: {
+            // Like the C struct { T* ptr; size_t len; }.
+            const lil::type* fields[] = {t_.ptr(), index_type()};
+            return t_.structure(fields);
+        }
         case type_kind::structure: {
             if (t->is_packed()) {
                 return t_.integer(t->decl()->bit_width);
@@ -297,6 +302,29 @@ private:
                 fixups_.push_back({offset, g, addend});
             }
             return; // the bytes stay zero
+        }
+        if (t->is_slice()) {
+            lil::global_value* g = nullptr;
+            i64 addend = 0;
+            u64 length = 0;
+            if (e->kind == expr_kind::string_literal) {
+                std::string_view text = e->as<string_literal_expr>().value;
+                g = string_global(text);
+                length = text.size();
+            } else {
+                const auto& sl = e->as<slice_expr>();
+                g = place_target(sl.base, addend);
+                u64 low = sl.low == nullptr ? 0 : sl.low->as<int_literal_expr>().value.low_u64();
+                u64 high = sl.high == nullptr ? sl.base->ty->count()
+                                              : sl.high->as<int_literal_expr>().value.low_u64();
+                addend += static_cast<i64>(low * size_of(t->element()));
+                length = high - low;
+            }
+            fixups_.push_back({offset, g, addend});
+            for (u64 i = 0; i < pointer_bytes(); ++i) {
+                out[offset + pointer_bytes() + i] = static_cast<char>((length >> (8 * i)) & 0xff);
+            }
+            return;
         }
         lil::value* v = constant(e, t);
         apint bits = apint::zero(1);
@@ -623,7 +651,7 @@ private:
     }
 
     void copy(lil::value* to, lil::value* from, const type* t) {
-        if (t->is_union()) {
+        if (t->is_union() || t->is_slice()) {
             // The whole union as one value: copying its fields one by one could change the
             // bytes of the field that is not in use (a bool keeps only its lowest bit).
             b_.store(b_.load(lil_type(t), from), to);
@@ -667,7 +695,10 @@ private:
     }
 
     void zero(lil::value* to, const type* t) {
-        if (t->is_struct()) {
+        if (t->is_slice()) {
+            b_.store(m_.get_null(), to);
+            b_.store(m_.get_int(index_type(), 0), offset(to, pointer_bytes()));
+        } else if (t->is_struct()) {
             const auto& fields = t->decl()->fields;
             for (u32 i = 0; i < fields.size(); ++i) {
                 zero(offset(to, field_offset(t, i)), fields[i].ty);
@@ -724,9 +755,54 @@ private:
         }
         case expr_kind::call:
             return call(e->as<call_expr>(), nullptr);
+        case expr_kind::slice:
+            return make_slice_value(e->as<slice_expr>());
+        case expr_kind::string_literal: {
+            // A string as []const u8: its bytes, without the terminating zero.
+            std::string_view text = e->as<string_literal_expr>().value;
+            return slice_temporary(e->ty, string_global(text),
+                                   m_.get_int(index_type(), text.size()));
+        }
         default:
             return address(e);
         }
+    }
+
+    // -- Slices -------------------------------------------------------------------------------
+
+    u64 pointer_bytes() { return m_.layout().pointer_bytes(); }
+
+    lil::value* slice_temporary(const type* t, lil::value* ptr, lil::value* len) {
+        lil::value* slot = temporary(t, "slice");
+        b_.store(ptr, slot);
+        b_.store(len, offset(slot, pointer_bytes()));
+        return slot;
+    }
+
+    /// The pointer and length of a slice value at address.
+    std::pair<lil::value*, lil::value*> slice_parts(lil::value* address) {
+        return {b_.load(t_.ptr(), address),
+                b_.load(index_type(), offset(address, pointer_bytes()))};
+    }
+
+    /// base[low..high] in a temporary.
+    lil::value* make_slice_value(const slice_expr& sl) {
+        const type* base = sl.base->ty;
+        lil::value* ptr = nullptr;
+        lil::value* len = nullptr;
+        if (base->is_array()) {
+            ptr = address(sl.base);
+            len = m_.get_int(index_type(), base->count());
+        } else if (base->is_slice()) {
+            std::tie(ptr, len) = slice_parts(aggregate_address(sl.base));
+        } else {
+            ptr = value(sl.base);
+        }
+        lil::value* low = sl.low != nullptr ? widen_index(sl.low) : m_.get_int(index_type(), 0);
+        lil::value* high = sl.high != nullptr ? widen_index(sl.high) : len;
+        u64 stride = size_of(sl.ty->element());
+        lil::value* bytes = stride == 1 ? low : b_.mul(low, m_.get_int(index_type(), stride));
+        return slice_temporary(sl.ty, b_.ptradd(ptr, bytes), b_.sub(high, low));
     }
 
     // -- Packed structs -----------------------------------------------------------------------
@@ -849,8 +925,14 @@ private:
             return value(e->as<deref_expr>().pointer);
         case expr_kind::index: {
             const auto& ix = e->as<index_expr>();
-            lil::value* base =
-                ix.base->ty->is_pointer() ? value(ix.base) : aggregate_address(ix.base);
+            lil::value* base = nullptr;
+            if (ix.base->ty->is_pointer()) {
+                base = value(ix.base);
+            } else if (ix.base->ty->is_slice()) {
+                base = b_.load(t_.ptr(), aggregate_address(ix.base));
+            } else {
+                base = aggregate_address(ix.base);
+            }
             lil::value* i = widen_index(ix.index);
             u64 stride = size_of(e->ty);
             lil::value* bytes = stride == 1 ? i : b_.mul(i, m_.get_int(index_type(), stride));
@@ -891,6 +973,9 @@ private:
         case expr_kind::null_literal:
             return m_.get_null();
         case expr_kind::string_literal:
+            if (e->ty->is_slice()) {
+                return aggregate_address(e);
+            }
             return string_global(e->as<string_literal_expr>().value);
         case expr_kind::name: {
             const decl* d = e->as<name_expr>().target;
@@ -910,6 +995,11 @@ private:
             if (f.enum_member) {
                 return enum_constant(f);
             }
+            if (f.slice_field) {
+                lil::value* s = f.through_pointer ? value(f.base) : aggregate_address(f.base);
+                return f.field_index == 0 ? b_.load(t_.ptr(), s)
+                                          : b_.load(index_type(), offset(s, pointer_bytes()));
+            }
             if (const type* s = container(f); s->is_packed()) {
                 lil::value* whole =
                     f.through_pointer ? b_.load(lil_type(s), value(f.base)) : value(f.base);
@@ -920,6 +1010,8 @@ private:
         case expr_kind::index:
         case expr_kind::deref:
             return b_.load(lil_type(e->ty), address(e));
+        case expr_kind::slice:
+            return aggregate_address(e);
         case expr_kind::cast:
             return cast(e->as<cast_expr>());
         case expr_kind::aggregate:

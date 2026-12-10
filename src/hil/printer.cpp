@@ -43,6 +43,7 @@ int precedence(const expr* e) {
         return prec_unary;
     case expr_kind::call:
     case expr_kind::index:
+    case expr_kind::slice:
     case expr_kind::field:
     case expr_kind::deref:
         return prec_postfix;
@@ -118,6 +119,10 @@ private:
             return;
         case type_expr_kind::array:
             out_ += "[" + std::to_string(t->count) + "]";
+            print_type(t->element);
+            return;
+        case type_expr_kind::slice:
+            out_ += t->is_const ? "[]const " : "[]";
             print_type(t->element);
             return;
         case type_expr_kind::function:
@@ -416,6 +421,20 @@ private:
             print_expr(ix.base, prec_postfix);
             out_ += "[";
             print_expr(ix.index, prec_or);
+            out_ += "]";
+            return;
+        }
+        case expr_kind::slice: {
+            const auto& sl = e->as<slice_expr>();
+            print_expr(sl.base, prec_postfix);
+            out_ += "[";
+            if (sl.low != nullptr) {
+                print_expr(sl.low, prec_or);
+            }
+            out_ += "..";
+            if (sl.high != nullptr) {
+                print_expr(sl.high, prec_or);
+            }
             out_ += "]";
             return;
         }
