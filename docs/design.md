@@ -173,3 +173,9 @@ lands as its own PR.
 41. **Enums are distinct types** stored as their integer type (`i32` unless given). Members are
     written `Color.red`; any value of the integer type is allowed (C-compatible), and `as`
     converts between enums and integers.
+42. **HIL vectors are LIL vectors.** `<N>T` lowers to `<N x T>`, and integer `+ - *` on
+    vectors always wrap (a lane-wise overflow check would cost more than the vector op it
+    guards). `<N>bool` lowers to integer lanes holding 0 or 1, as wide as the x86 compare
+    masks for N lanes (128/N bits for 2, 4, 8 and 16 lanes, 8 bits otherwise), so a compare
+    and its conversion to bools stay in one register. Reductions of power-of-two vectors fold
+    halves, which fixes the order of float sums.

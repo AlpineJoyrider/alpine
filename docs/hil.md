@@ -52,6 +52,7 @@ export i32 main() {
 | `^const T`, `?^const T` | Pointers that cannot be used to write. |
 | `[N]T` | An array of N elements. |
 | `[]T`, `[]const T` | A slice: a pointer to elements and their count, `.ptr` and `.len`. |
+| `<N>T` | A SIMD vector of N lanes (1 to 65535) of an integer, float or `bool` type. |
 | `^fun(A, B) -> R` | A pointer to a function. `-> R` is left out for void. |
 | `Name` | A struct, union or enum declared with that name. |
 
@@ -59,7 +60,10 @@ Structs are laid out like C structs: fields in order, each at its natural alignm
 structs are bit fields of one integer: their fields follow each other bit by bit, the first in
 the lowest bits, and the struct is stored and passed like an integer of the total width. Unions
 put every field at offset 0; their size is the largest field's, rounded up to the largest
-alignment. Enums are stored as their integer type.
+alignment. Enums are stored as their integer type. Vectors are stored with their lanes packed
+one after the other, aligned to their size rounded up to a power of two, at most 16; a `bool`
+lane holds 0 or 1 in an integer as wide as the backend's compare masks for that many lanes, so
+`<4>bool` has 32-bit lanes and `<16>bool` 8-bit ones.
 
 ## Declarations
 
@@ -194,8 +198,34 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   the place is read-only), on a slice, and on a pointer. `low` defaults to 0 and `high` to the
   length; a pointer needs `high`. Slicing an array that is not stored anywhere, such as a
   function's result, is an error.
+- **Vectors** `<N>T` work lane by lane. Literals are `<4>i32{1, 2, 3, 4}` (missing lanes are
+  zero). Arithmetic, bitwise operators, prefix `-` and `~`, and `!`, `&`, `|`, `~` on `bool`
+  lanes take two vectors of the same type; a shift takes a vector and one integer amount,
+  which traps when it is the lane width or more. Integer `+ - *` on vectors always wrap, at
+  every safety level. Comparisons give an `<N>bool`. `v[i]` reads or assigns one lane
+  (`i` is checked under `safety=checks`, and a literal `i` past the end is an error); the
+  address of a lane cannot be taken. `as` converts lane by lane between vectors with the same
+  number of lanes, by the rules for scalars.
 - **Intrinsics**: `@sizeof(T)` and `@alignof(T)` are `usize` constants; `@trap()` stops the
-  program and has type `never`.
+  program and has type `never`. The vector intrinsics are:
+
+  | Intrinsic | Result |
+  | --- | --- |
+  | `@splat(<N>T, x)` | x in every lane. |
+  | `@select(mask, a, b)` | Lane by lane, a's lane where the `<N>bool` mask is true, else b's. |
+  | `@shuffle(a, b, i, ...)` | A vector of one lane per literal index, picked from a's lanes (0 to N-1) and b's (N to 2N-1). |
+  | `@reduce_add(v)`, `@reduce_mul(v)` | The sum or product of the lanes; integers wrap. |
+  | `@reduce_min(v)`, `@reduce_max(v)` | The smallest or largest lane. |
+  | `@reduce_and(v)`, `@reduce_or(v)`, `@reduce_xor(v)` | The lanes of an integer vector combined bit by bit. |
+  | `@any(m)`, `@all(m)` | Whether any or all lanes of an `<N>bool` are true. |
+
+  Reductions of a power-of-two lane count fold the upper half of the lanes onto the lower half
+  until one is left, so a float sum adds in that tree order; other counts combine the lanes
+  from first to last.
+
+  The x86-64 backend compiles vectors of 128 bits (and 256 bits with AVX2, `-march=x86-64-v3`)
+  and the `bool` vectors of 2, 4, 8 and 16 lanes; other shapes, and lane casts that change the
+  total width, run in the interpreter but not natively yet.
 
 ### Conversions
 
@@ -244,7 +274,7 @@ values.
 
 ## Not yet supported
 
-SIMD vectors, variadic functions, the shadow-memory checks of `safety=full`, and `@cpu_has`.
+Variadic functions, the shadow-memory checks of `safety=full`, and `@cpu_has`.
 They are part of the design and come in later milestones.
 
 ## Tools

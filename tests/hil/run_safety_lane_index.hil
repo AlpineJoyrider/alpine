@@ -1,0 +1,24 @@
+// RUN: run main
+// SAFETY: checks
+// A vector lane index past the last lane traps under safety=checks, for reads and writes.
+
+extern void print_i64(i64 v);
+
+i32 lane(<4>i32 v, u32 i) { return v[i]; }
+
+void set(<4>i32 v, u32 i) {
+    v[i] = 7;
+    print_i64(v[i] as i64);
+}
+
+export i32 main() {
+    <4>i32 v = <4>i32{1, 2, 3, 4};
+    print_i64(lane(v, 3) as i64);
+    set(v, 0);
+    print_i64(lane(v, 4) as i64);
+    return 0;
+}
+
+// CHECK: print: 4
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: error:

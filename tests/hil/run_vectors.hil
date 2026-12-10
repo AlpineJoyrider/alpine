@@ -1,0 +1,191 @@
+// RUN: run main
+// SIMD vectors: <N>T values with lane-by-lane arithmetic, compares giving <N>bool, lane
+// reads and writes, casts, and the @splat, @select, @shuffle and reduction intrinsics. Every
+// vector here is 128 bits, so the x86-64 backend compiles all of it; run_vector_shapes.hil has
+// the other shapes.
+
+extern void print_i64(i64 v);
+
+struct Particle {
+    <4>f32 position;
+    <4>f32 velocity;
+}
+
+<4>i32 table = <4>i32{10, 20, 30, 40};
+<4>bool flags = <4>bool{true, false, true, true};
+
+void print_lanes(<4>i32 v) {
+    for (u32 i = 0; i < 4; i += 1) {
+        print_i64(v[i] as i64);
+    }
+}
+
+<4>i32 twice(<4>i32 v) { return v + v; }
+
+i64 dot(<4>i32 a, <4>i32 b) { return @reduce_add(a * b) as i64; }
+
+<8>i16 clamp(<8>i16 v, i16 low, i16 high) {
+    <8>i16 l = @splat(<8>i16, low);
+    <8>i16 h = @splat(<8>i16, high);
+    return @select(v < l, l, @select(v > h, h, v));
+}
+
+export i32 main() {
+    <4>i32 a = <4>i32{1, 2, 3, 4};
+    <4>i32 b = @splat(<4>i32, 10);
+    print_lanes(a + b);             // 11 12 13 14
+    print_lanes(b - a * a);         // 9 6 1 -6
+    print_lanes(-a);                // -1 -2 -3 -4
+    print_lanes(~a & <4>i32{255, 255, 255, 255}); // 254 253 252 251
+    print_lanes(a << 3);            // 8 16 24 32
+    print_lanes(b / a);             // 10 5 3 2
+    print_lanes(b % a);             // 0 0 1 2
+    print_lanes(twice(table));      // 20 40 60 80
+    print_i64(dot(a, a));           // 30
+
+    // Integer + - * wrap in every lane.
+    <16>u8 big = @splat(<16>u8, 200);
+    <16>u8 sum = big + big;
+    print_i64(sum[0] as i64);       // 144
+
+    // Lane writes, including through a struct field and with compound operators.
+    a[2] = 100;
+    a[0] += 5;
+    print_lanes(a);                 // 6 2 100 4
+    Particle p = Particle{
+        position: <4>f32{1.0, 2.0, 3.0, 0.0},
+        velocity: <4>f32{0.5, 0.25, -1.0, 0.0},
+    };
+    p.position += p.velocity * @splat(<4>f32, 2.0);
+    p.position[3] = 7.0;
+    print_lanes(p.position as <4>i32);  // 2 2 1 7
+    for (u32 i = 0; i < 4; i += 1) {
+        a[i] = (i * i) as i32;
+    }
+    print_lanes(a);                 // 0 1 4 9
+
+    // Compares give bool lanes.
+    <4>bool less = a < <4>i32{1, 1, 5, 5};
+    print_i64(less[0] as i64);      // 1
+    print_i64(less[1] as i64);      // 0
+    print_i64(@any(less) as i64);   // 1
+    print_i64(@all(less) as i64);   // 0
+    print_i64(@all(less | !less) as i64); // 1
+    print_lanes(less as <4>i32);    // 1 0 1 0
+    print_i64(@any(flags & !flags) as i64); // 0
+
+    // Shuffles pick lanes from two vectors.
+    <4>i32 c = <4>i32{1, 2, 3, 4};
+    <4>i32 d = <4>i32{5, 6, 7, 8};
+    print_lanes(@shuffle(c, d, 3, 2, 5, 4)); // 4 3 6 5
+    <4>i32 pair = @shuffle(c, d, 0, 7, 7, 0);
+    print_i64(pair[1] as i64);      // 8
+
+    // Reductions.
+    <8>i16 values = <8>i16{3, -7, 12, 0, 5, -2, 9, 1};
+    print_i64(@reduce_min(values) as i64); // -7
+    print_i64(@reduce_max(values) as i64); // 12
+    print_i64(@reduce_add(values) as i64); // 21
+    print_i64(@reduce_mul(<4>i32{2, 3, 4, 1}) as i64); // 24
+    print_i64(@reduce_or(<16>u8{1, 2, 4}) as i64); // 7
+    print_i64(@reduce_and(<4>u32{7, 6, 14, 15}) as i64); // 6
+    print_i64(@reduce_xor(<2>u64{1, 2}) as i64); // 3
+    print_i64(@reduce_add(<2>f64{0.5, 7.5}) as i64); // 8
+    print_i64(@reduce_max(<4>f32{-1.0, 3.5, 2.0, -8.0}) as i64); // 3
+
+    <8>i16 clamped = clamp(values, -3, 6);
+    print_i64(clamped[1] as i64);   // -3
+    print_i64(clamped[2] as i64);   // 6
+    print_i64(clamped[4] as i64);   // 5
+
+    // Casts work lane by lane; float to integer saturates.
+    <4>f32 f = <4>f32{1.9, -1.9, 1.0e20, -1.0e20};
+    <4>i32 n = f as <4>i32;
+    print_lanes(n);                 // 1 -1 2147483647 -2147483648
+    <4>f32 back = <4>i32{1, -2, 3, -4} as <4>f32;
+    print_i64((back[3] * 2.0) as i64); // -8
+
+    // Shifts of signed lanes are arithmetic.
+    <4>i32 negative = @splat(<4>i32, -64) >> 2;
+    print_i64(negative[3] as i64);  // -16
+    return 0;
+}
+// CHECK: print: 11
+// CHECK-NEXT: print: 12
+// CHECK-NEXT: print: 13
+// CHECK-NEXT: print: 14
+// CHECK-NEXT: print: 9
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: -6
+// CHECK-NEXT: print: -1
+// CHECK-NEXT: print: -2
+// CHECK-NEXT: print: -3
+// CHECK-NEXT: print: -4
+// CHECK-NEXT: print: 254
+// CHECK-NEXT: print: 253
+// CHECK-NEXT: print: 252
+// CHECK-NEXT: print: 251
+// CHECK-NEXT: print: 8
+// CHECK-NEXT: print: 16
+// CHECK-NEXT: print: 24
+// CHECK-NEXT: print: 32
+// CHECK-NEXT: print: 10
+// CHECK-NEXT: print: 5
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: print: 20
+// CHECK-NEXT: print: 40
+// CHECK-NEXT: print: 60
+// CHECK-NEXT: print: 80
+// CHECK-NEXT: print: 30
+// CHECK-NEXT: print: 144
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: print: 100
+// CHECK-NEXT: print: 4
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 4
+// CHECK-NEXT: print: 9
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 4
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 5
+// CHECK-NEXT: print: 8
+// CHECK-NEXT: print: -7
+// CHECK-NEXT: print: 12
+// CHECK-NEXT: print: 21
+// CHECK-NEXT: print: 24
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 8
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: -3
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 5
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: -1
+// CHECK-NEXT: print: 2147483647
+// CHECK-NEXT: print: -2147483648
+// CHECK-NEXT: print: -8
+// CHECK-NEXT: print: -16

@@ -25,6 +25,7 @@ enum class type_kind : u8 {
     pointer,     ///< ^T, ?^T, ^const T; the pointee may be a function type.
     array,       ///< [N]T
     slice,       ///< []T or []const T: a pointer and a length.
+    vector,      ///< <N>T: N lanes of an integer, float or bool, operated on together.
     structure,   ///< A struct or a union; see is_union().
     enumeration, ///< enum Name : T { ... }: a distinct type stored as its integer type T.
     function,    ///< Only as the pointee of a pointer: ^fun(A, B) -> R.
@@ -43,6 +44,7 @@ public:
     [[nodiscard]] bool is_pointer() const { return kind_ == type_kind::pointer; }
     [[nodiscard]] bool is_array() const { return kind_ == type_kind::array; }
     [[nodiscard]] bool is_slice() const { return kind_ == type_kind::slice; }
+    [[nodiscard]] bool is_vector() const { return kind_ == type_kind::vector; }
     /// Structs and unions: types with named fields.
     [[nodiscard]] bool is_struct() const { return kind_ == type_kind::structure; }
     /// A union: every field starts at offset 0.
@@ -71,7 +73,7 @@ public:
     // Floats.
     [[nodiscard]] float_format format() const { return format_; }
 
-    // Pointers, arrays and slices (element() and is_const()).
+    // Pointers, arrays, slices and vectors (element(), count() and is_const()).
     [[nodiscard]] const type* pointee() const { return element_; }
     [[nodiscard]] const type* element() const { return element_; }
     [[nodiscard]] bool is_nullable() const { return nullable_; }
@@ -130,6 +132,7 @@ public:
                                       bool is_const = false);
     [[nodiscard]] const type* array(const type* element, u64 count);
     [[nodiscard]] const type* slice(const type* element, bool is_const = false);
+    [[nodiscard]] const type* vector(const type* element, u64 count);
     [[nodiscard]] const type* structure(struct_decl* decl);
     /// An enum whose backing integer type is known.
     [[nodiscard]] const type* enumeration(enum_decl* decl, const type* backing);
@@ -155,6 +158,7 @@ private:
     std::map<std::tuple<const type*, bool, bool>, const type*> pointers_;
     std::map<std::pair<const type*, u64>, const type*> arrays_;
     std::map<std::pair<const type*, bool>, const type*> slices_;
+    std::map<std::pair<const type*, u64>, const type*> vectors_;
     std::map<struct_decl*, const type*> structs_;
     std::map<enum_decl*, const type*> enums_;
     std::map<std::vector<const type*>, const type*> functions_; ///< Key: return type, then params.

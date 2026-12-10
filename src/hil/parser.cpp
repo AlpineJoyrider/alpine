@@ -514,7 +514,7 @@ private:
 
     /// True if the tokens at the current position start a type.
     [[nodiscard]] bool starts_type() const {
-        if (is_punct("^") || is_punct("?") || is_punct("[")) {
+        if (is_punct("^") || is_punct("?") || is_punct("[") || is_punct("<")) {
             return true;
         }
         const token& t = peek();
@@ -564,6 +564,26 @@ private:
             }
             result->count = *count;
             if (!expect_punct("]")) {
+                return nullptr;
+            }
+            result->element = parse_type();
+            return result->element == nullptr ? nullptr : result;
+        }
+        if (accept_punct("<")) {
+            result->kind = type_expr_kind::vector;
+            const token& n = peek();
+            if (n.kind != token_kind::integer) {
+                error(n.location, "expected a lane count, found " + describe(n));
+                return nullptr;
+            }
+            advance();
+            auto count = parse_u64(n.text);
+            if (!count) {
+                error(n.location, "invalid lane count");
+                return nullptr;
+            }
+            result->count = *count;
+            if (!expect_punct(">")) {
                 return nullptr;
             }
             result->element = parse_type();
@@ -1044,13 +1064,13 @@ private:
                 }
                 return e;
             }
-            if (t.text == "[") {
+            if (t.text == "[" || t.text == "<") {
                 type_expr* type_syntax = parse_type();
                 if (type_syntax == nullptr) {
                     return nullptr;
                 }
                 if (!is_punct("{")) {
-                    error(peek().location, "expected '{' to start an array literal");
+                    error(peek().location, "expected '{' to start an array or vector literal");
                     return nullptr;
                 }
                 return parse_aggregate(type_syntax);
@@ -1093,28 +1113,41 @@ private:
     expr* parse_intrinsic() {
         const token& t = advance();
         std::string_view name = t.text.substr(1);
-        intrinsic_expr* e = nullptr;
-        if (name == "sizeof" || name == "alignof") {
-            e = m_.make<intrinsic_expr>(t.location, name == "sizeof" ? intrinsic_kind::size_of
-                                                                     : intrinsic_kind::align_of);
-            if (!expect_punct("(")) {
-                return nullptr;
+        std::optional<intrinsic_kind> kind;
+        for (u8 k = 0; k <= static_cast<u8>(intrinsic_kind::all); ++k) {
+            if (intrinsic_name(static_cast<intrinsic_kind>(k)) == name) {
+                kind = static_cast<intrinsic_kind>(k);
             }
+        }
+        if (!kind) {
+            error(t.location, "unknown intrinsic '" + std::string(t.text) + "'");
+            return nullptr;
+        }
+        auto* e = m_.make<intrinsic_expr>(t.location, *kind);
+        if (!expect_punct("(")) {
+            return nullptr;
+        }
+        bool first = true;
+        if (intrinsic_takes_type(*kind)) {
             e->type_arg = parse_type();
-            if (e->type_arg == nullptr || !expect_punct(")")) {
+            if (e->type_arg == nullptr) {
                 return nullptr;
             }
-            return e;
+            first = false;
         }
-        if (name == "trap") {
-            e = m_.make<intrinsic_expr>(t.location, intrinsic_kind::trap);
-            if (!expect_punct("(") || !expect_punct(")")) {
+        while (!is_punct(")")) {
+            if (!first && !expect_punct(",")) {
                 return nullptr;
             }
-            return e;
+            first = false;
+            expr* a = parse_expr();
+            if (a == nullptr) {
+                return nullptr;
+            }
+            e->args.push_back(a);
         }
-        error(t.location, "unknown intrinsic '" + std::string(t.text) + "'");
-        return nullptr;
+        advance();
+        return e;
     }
 
     /// Decodes the escapes of a character or string literal token.

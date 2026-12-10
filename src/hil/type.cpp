@@ -44,6 +44,8 @@ std::string type::to_string() const {
         return "[" + std::to_string(count_) + "]" + element_->to_string();
     case type_kind::slice:
         return std::string(const_ ? "[]const " : "[]") + element_->to_string();
+    case type_kind::vector:
+        return "<" + std::to_string(count_) + ">" + element_->to_string();
     case type_kind::structure:
         return std::string(decl_->name);
     case type_kind::enumeration:
@@ -150,6 +152,17 @@ const type* type_table::slice(const type* element, bool is_const) {
     return it->second;
 }
 
+const type* type_table::vector(const type* element, u64 count) {
+    auto [it, inserted] = vectors_.try_emplace({element, count}, nullptr);
+    if (inserted) {
+        type* t = make(type_kind::vector);
+        t->element_ = element;
+        t->count_ = count;
+        it->second = t;
+    }
+    return it->second;
+}
+
 const type* type_table::structure(struct_decl* decl) {
     auto [it, inserted] = structs_.try_emplace(decl, nullptr);
     if (inserted) {
@@ -185,6 +198,47 @@ std::string_view spelling(unary_op op) {
         return "&";
     }
     ALPINE_UNREACHABLE("bad unary operator");
+}
+
+std::string_view intrinsic_name(intrinsic_kind k) {
+    switch (k) {
+    case intrinsic_kind::size_of:
+        return "sizeof";
+    case intrinsic_kind::align_of:
+        return "alignof";
+    case intrinsic_kind::trap:
+        return "trap";
+    case intrinsic_kind::splat:
+        return "splat";
+    case intrinsic_kind::select:
+        return "select";
+    case intrinsic_kind::shuffle:
+        return "shuffle";
+    case intrinsic_kind::reduce_add:
+        return "reduce_add";
+    case intrinsic_kind::reduce_mul:
+        return "reduce_mul";
+    case intrinsic_kind::reduce_min:
+        return "reduce_min";
+    case intrinsic_kind::reduce_max:
+        return "reduce_max";
+    case intrinsic_kind::reduce_and:
+        return "reduce_and";
+    case intrinsic_kind::reduce_or:
+        return "reduce_or";
+    case intrinsic_kind::reduce_xor:
+        return "reduce_xor";
+    case intrinsic_kind::any:
+        return "any";
+    case intrinsic_kind::all:
+        return "all";
+    }
+    ALPINE_UNREACHABLE("bad intrinsic");
+}
+
+bool intrinsic_takes_type(intrinsic_kind k) {
+    return k == intrinsic_kind::size_of || k == intrinsic_kind::align_of ||
+           k == intrinsic_kind::splat;
 }
 
 std::string_view spelling(binary_op op) {
