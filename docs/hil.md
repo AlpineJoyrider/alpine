@@ -97,8 +97,10 @@ extern i32 puts(^const u8 s);       // defined elsewhere; parameter names are op
 
 Declarations can appear in any order; everything at the top level is visible everywhere.
 Globals without an initializer start as zero. A global's initializer must be a constant: a
-literal, `null`, a string, a function, an enum member, `&other_global`, `@sizeof(T)`, or a struct or array
-literal of these. Pointers inside global structs and arrays are not supported yet.
+literal, `null`, a string, a function, an enum member, `@sizeof(T)`, the address of a global
+place, or a struct, union or array literal of these. A global place is a global, or a field
+or constant-index element of one: `&table`, `&first.next`, `&numbers[2]`. Pointers can sit
+anywhere in a global, so linked lists and tables of strings and functions can be constants.
 
 Every function follows the target's C calling convention, so `extern` and `export` functions
 can pass and return structs and arrays by value, and a C function pointer can point to any

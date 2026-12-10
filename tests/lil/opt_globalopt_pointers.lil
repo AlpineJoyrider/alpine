@@ -1,0 +1,34 @@
+; RUN: opt globalopt
+; Pointers in byte initializers: a load of a whole pointer to the start of a global folds to
+; that global; anything else that overlaps a pointer stays a load. Globals that only an
+; initializer refers to are kept.
+
+func @one() -> i64 {
+entry:
+    ret 1
+}
+
+global @target : i64 = 5
+const @vtable : {ptr, ptr, i64} = c"\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\07\00\00\00\00\00\00\00" with [0: @one, 8: @target + 4]
+
+; CHECK: global @target : i64 = 5
+; CHECK: const @vtable
+; CHECK: func @one() -> i64
+
+export func @call() -> i64 {
+entry:
+    %f = load ptr, @vtable
+    %r = call i64 %f()
+    %p = ptradd @vtable, i64 8
+    %q = load ptr, %p
+    %low = load i32, @vtable
+    %s = ptradd @vtable, i64 16
+    %seven = load i64, %s
+    ret %r
+}
+
+; CHECK-LABEL: export func @call() -> i64
+; CHECK: call i64 @one()
+; CHECK: %q = load ptr, %p
+; CHECK: %low = load i32, @vtable
+; CHECK-NOT: %seven = load

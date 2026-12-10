@@ -2876,6 +2876,9 @@ private:
         }
         if (init.which == lil::initializer::kind::bytes) {
             std::copy(init.bytes.begin(), init.bytes.end(), d.bytes.begin());
+            for (const lil::pointer_fixup& p : init.pointers) {
+                d.pointers.push_back({p.offset, out_.symbol(p.target->name()), p.addend});
+            }
         } else if (init.which == lil::initializer::kind::constant) {
             const lil::value* c = init.constant;
             if (c->is_global()) {

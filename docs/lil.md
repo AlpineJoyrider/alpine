@@ -63,6 +63,10 @@ vectors and the backend keeps them in ymm registers; the program then needs a CP
 
 A byte string `c"..."` can initialize a global of any type whose size (padding included) is the
 string's length, such as a struct laid out in memory: `const @p : {i8, i32} = c"\01\00\00\00\02\00\00\00"`.
+Pointers inside it follow `with`, each as `offset: @global` or `offset: @global + addend`, in
+order of offset. The bytes under each pointer must be zero; the linker writes the address
+there: `const @names : [2 x ptr] = c"\00..." with [0: @hello, 8: @table + 16]`. Each
+pointer must be aligned to the pointer size.
 
 ## Functions and blocks
 

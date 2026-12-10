@@ -30,6 +30,9 @@ referenced_by_initializers(const lil::module& m) {
         if (g->init().which == lil::initializer::kind::constant) {
             refs.insert(g->init().constant);
         }
+        for (const lil::pointer_fixup& p : g->init().pointers) {
+            refs.insert(p.target);
+        }
     }
     return refs;
 }

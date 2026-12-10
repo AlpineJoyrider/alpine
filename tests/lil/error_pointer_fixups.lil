@@ -1,0 +1,12 @@
+; RUN: verify-fail
+
+global @x : i64 = 0
+global @a : {ptr, ptr} = c"\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00" with [8: @x, 0: @x]
+global @b : {i32, ptr} = c"\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00" with [4: @x]
+global @c : {ptr} = c"\01\00\00\00\00\00\00\00" with [0: @x]
+global @d : {ptr} = c"\00\00\00\00\00\00\00\00" with [8: @x]
+
+; CHECK: error: global '@a': pointers in the initializer must be in order
+; CHECK: error: global '@b': a pointer in the initializer must be aligned
+; CHECK: error: global '@c': the bytes under a pointer in the initializer must be zero
+; CHECK: error: global '@d': pointers in the initializer must be in order

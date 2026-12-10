@@ -84,10 +84,22 @@ lil::value* initial_value(lil::global_variable& g, const lil::type* t, i64 offse
         // A scalar global: only the whole value.
         return offset == 0 && t == g.value_type() ? init.constant : nullptr;
     }
+    for (const lil::pointer_fixup& p : init.pointers) {
+        u64 at = static_cast<u64>(offset);
+        if (at < p.offset + layout.pointer_bytes() && p.offset < at + size) {
+            // A pointer the linker fills in: only the whole pointer to the start of a global.
+            bool whole = t->is_pointer() && at == p.offset && p.addend == 0;
+            return whole ? p.target : nullptr;
+        }
+    }
     if (t->is_pointer()) {
-        // Only a null pointer can be read from bytes.
-        if (init.which == lil::initializer::kind::zero) {
-            return m.get_null();
+        // Otherwise only a null pointer can be read from bytes.
+        if (init.which == lil::initializer::kind::zero ||
+            init.which == lil::initializer::kind::bytes) {
+            bool zero = init.which == lil::initializer::kind::zero ||
+                        init.bytes.substr(static_cast<u64>(offset), size).find_first_not_of('\0') ==
+                            std::string_view::npos;
+            return zero ? m.get_null() : nullptr;
         }
         return nullptr;
     }
