@@ -1,7 +1,11 @@
 ; RUN: opt licm
-; LICM moves code the loop does not change to the preheader, when that is safe.
+; LICM moves code the loop does not change to the preheader, when that is safe, and keeps
+; an address only the loop uses in a register (scalar promotion).
 
 global @table : [4 x i64] = zeroinit
+global @count : i64 = 0
+global @grid : [16 x i64] = zeroinit
+const @limit : i64 = 5
 
 extern func @opaque()
 
@@ -108,4 +112,275 @@ done:
 ; CHECK-NEXT:     br %more, head(%i1, %sum1), done
 ; CHECK-NEXT: done:
 ; CHECK-NEXT:     ret %sum1
+; CHECK-NEXT: }
+
+; A global counter updated on every trip: promoted. The loop works on a register, loaded
+; before it and stored back after it.
+func @counter(i64 %n) {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %c = load i64, @count
+    %c1 = add i64 %c, %i
+    store i64 %c1, @count
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1), done
+done:
+    ret
+}
+
+; CHECK: func @counter(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %0 = load i64, @count
+; CHECK-NEXT:     jmp loop(0, %0)
+; CHECK-NEXT: loop(i64 %i, i64 %promoted):
+; CHECK-NEXT:     %c1 = add i64 %promoted, %i
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1, %c1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     store i64 %c1, @count
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; A call might read the global: not promoted.
+func @with_call(i64 %n) {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %c = load i64, @count
+    %c1 = add i64 %c, 1
+    store i64 %c1, @count
+    call void @opaque()
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1), done
+done:
+    ret
+}
+
+; CHECK: func @with_call(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp loop(0)
+; CHECK-NEXT: loop(i64 %i):
+; CHECK-NEXT:     %c = load i64, @count
+; CHECK-NEXT:     %c1 = add i64 %c, 1
+; CHECK-NEXT:     store i64 %c1, @count
+; CHECK-NEXT:     call void @opaque()
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; The loop also reads the table through a moving pointer that may reach @grid[0]: not
+; promoted.
+func @overlap(i64 %n) -> i64 {
+entry:
+    jmp loop(0, 0)
+loop(i64 %i, i64 %s):
+    %o = shl i64 %i, 3
+    %p = ptradd @grid, i64 %o
+    %v = load i64, %p
+    %s1 = add i64 %s, %v
+    store i64 %s1, @grid
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, 16
+    br %more, loop(%i1, %s1), done
+done:
+    ret %s1
+}
+
+; CHECK: func @overlap(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp loop(0, 0)
+; CHECK-NEXT: loop(i64 %i, i64 %s):
+; CHECK-NEXT:     %o = shl i64 %i, 3
+; CHECK-NEXT:     %p = ptradd @grid, i64 %o
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     %s1 = add i64 %s, %v
+; CHECK-NEXT:     store i64 %s1, @grid
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, 16
+; CHECK-NEXT:     br %more, loop(%i1, %s1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret %s1
+; CHECK-NEXT: }
+
+; Through a pointer argument: the loop always loads and stores it before it can leave, so
+; doing that once before and once after is as safe: promoted.
+func @argument(ptr %p, i64 %n) {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %c = load i64, %p
+    %c1 = add i64 %c, 1
+    store i64 %c1, %p
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1), done
+done:
+    ret
+}
+
+; CHECK: func @argument(ptr %p, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %0 = load i64, %p
+; CHECK-NEXT:     jmp loop(0, %0)
+; CHECK-NEXT: loop(i64 %i, i64 %promoted):
+; CHECK-NEXT:     %c1 = add i64 %promoted, 1
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1, %c1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     store i64 %c1, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; The same with the test at the top: when the loop does not run, the argument might not be
+; valid to read, so it is not promoted.
+func @guarded(ptr %p, i64 %n) {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %more = icmp.ult i64 %i, %n
+    br %more, body, done
+body:
+    %c = load i64, %p
+    %c1 = add i64 %c, 1
+    store i64 %c1, %p
+    %i1 = add i64 %i, 1
+    jmp loop(%i1)
+done:
+    ret
+}
+
+; CHECK: func @guarded(ptr %p, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp loop(0)
+; CHECK-NEXT: loop(i64 %i):
+; CHECK-NEXT:     %more = icmp.ult i64 %i, %n
+; CHECK-NEXT:     br %more, body, done
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %c = load i64, %p
+; CHECK-NEXT:     %c1 = add i64 %c, 1
+; CHECK-NEXT:     store i64 %c1, %p
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp loop(%i1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; Two globals in one loop: both promoted.
+func @two(i64 %n) {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %c = load i64, @count
+    %c1 = add i64 %c, %i
+    store i64 %c1, @count
+    %p = ptradd @grid, i64 8
+    %g = load i64, %p
+    %g1 = xor i64 %g, %c1
+    store i64 %g1, %p
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1), done
+done:
+    ret
+}
+
+; CHECK: func @two(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %p = ptradd @grid, i64 8
+; CHECK-NEXT:     %0 = load i64, @count
+; CHECK-NEXT:     %1 = load i64, %p
+; CHECK-NEXT:     jmp loop(0, %1, %0)
+; CHECK-NEXT: loop(i64 %i, i64 %promoted, i64 %promoted.1):
+; CHECK-NEXT:     %c1 = add i64 %promoted.1, %i
+; CHECK-NEXT:     %g1 = xor i64 %promoted, %c1
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1, %g1, %c1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     store i64 %g1, %p
+; CHECK-NEXT:     store i64 %c1, @count
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; An element of a global array that only the loop's stores reach, with a branch in the loop:
+; promoted, with a value merged at the join.
+func @branchy(i64 %n) {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %odd = and i64 %i, 1
+    %is = icmp.eq i64 %odd, 1
+    br %is, bump, next
+bump:
+    %p = ptradd @grid, i64 24
+    %c = load i64, %p
+    %c1 = add i64 %c, %i
+    store i64 %c1, %p
+    jmp next
+next:
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1), done
+done:
+    ret
+}
+
+; CHECK: func @branchy(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %p = ptradd @grid, i64 24
+; CHECK-NEXT:     %0 = load i64, %p
+; CHECK-NEXT:     jmp loop(0, %0)
+; CHECK-NEXT: loop(i64 %i, i64 %promoted):
+; CHECK-NEXT:     %odd = and i64 %i, 1
+; CHECK-NEXT:     %is = icmp.eq i64 %odd, 1
+; CHECK-NEXT:     br %is, bump, next(%promoted)
+; CHECK-NEXT: bump:
+; CHECK-NEXT:     %c1 = add i64 %promoted, %i
+; CHECK-NEXT:     jmp next(%c1)
+; CHECK-NEXT: next(i64 %promoted.1):
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1, %promoted.1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     store i64 %promoted.1, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; A load of a constant that nothing writes moves out by itself, and the store of the sum
+; sinks to the exit.
+func @hoist(i64 %n) -> i64 {
+entry:
+    jmp loop(0, 0)
+loop(i64 %i, i64 %s):
+    %k = load i64, @limit
+    %s1 = add i64 %s, %k
+    store i64 %s1, @count
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1, %s1), done
+done:
+    ret %s1
+}
+
+; CHECK: func @hoist(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %k = load i64, @limit
+; CHECK-NEXT:     %0 = load i64, @count
+; CHECK-NEXT:     jmp loop(0, 0)
+; CHECK-NEXT: loop(i64 %i, i64 %s):
+; CHECK-NEXT:     %s1 = add i64 %s, %k
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1, %s1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     store i64 %s1, @count
+; CHECK-NEXT:     ret %s1
 ; CHECK-NEXT: }

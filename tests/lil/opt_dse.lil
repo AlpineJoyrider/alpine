@@ -1,5 +1,5 @@
 ; RUN: opt dse
-; DSE deletes stores that nothing can read.
+; DSE deletes stores that nothing can read, following memory SSA across blocks.
 
 extern func @use(ptr)
 extern func @opaque()
@@ -117,5 +117,197 @@ entry:
 ; CHECK-NEXT:     store i64 %v, %p
 ; CHECK-NEXT:     %w = load i64, %p
 ; CHECK-NEXT:     %p2 = ptradd %p, i64 0
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; Overwritten on both paths after a branch: deleted. Memory SSA follows the store to both.
+func @both_paths(ptr %p, i1 %c) {
+entry:
+    store i64 1, %p
+    br %c, left, right
+left:
+    store i64 2, %p
+    ret
+right:
+    store i64 3, %p
+    ret
+}
+
+; CHECK: func @both_paths(ptr %p, i1 %c) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     br %c, left, right
+; CHECK-NEXT: left:
+; CHECK-NEXT:     store i64 2, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: right:
+; CHECK-NEXT:     store i64 3, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; Overwritten on one path only; the other returns and the caller can read it: kept.
+func @one_path(ptr %p, i1 %c) {
+entry:
+    store i64 1, %p
+    br %c, left, right
+left:
+    store i64 2, %p
+    ret
+right:
+    ret
+}
+
+; CHECK: func @one_path(ptr %p, i1 %c) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     store i64 1, %p
+; CHECK-NEXT:     br %c, left, right
+; CHECK-NEXT: left:
+; CHECK-NEXT:     store i64 2, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: right:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; Overwritten after a loop that neither reads nor writes it: deleted.
+func @across_loop(ptr %p, ptr %q, i64 %n) {
+entry:
+    store i64 1, %p
+    jmp loop(0)
+loop(i64 %i):
+    %pi = ptradd %p, i64 8
+    store i8 0, %pi
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1), done
+done:
+    store i64 2, %p
+    ret
+}
+
+; CHECK: func @across_loop(ptr %p, ptr %q, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp loop(0)
+; CHECK-NEXT: loop(i64 %i):
+; CHECK-NEXT:     %pi = ptradd %p, i64 8
+; CHECK-NEXT:     store i8 0, %pi
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     store i64 2, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; A loop in between that may read it: kept.
+func @loop_reads(ptr %p, ptr %q, i64 %n) -> i64 {
+entry:
+    store i64 1, %p
+    jmp loop(0, 0)
+loop(i64 %i, i64 %s):
+    %v = load i64, %q
+    %s1 = add i64 %s, %v
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1, %s1), done
+done:
+    store i64 2, %p
+    ret %s1
+}
+
+; CHECK: func @loop_reads(ptr %p, ptr %q, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     store i64 1, %p
+; CHECK-NEXT:     jmp loop(0, 0)
+; CHECK-NEXT: loop(i64 %i, i64 %s):
+; CHECK-NEXT:     %v = load i64, %q
+; CHECK-NEXT:     %s1 = add i64 %s, %v
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1, %s1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     store i64 2, %p
+; CHECK-NEXT:     ret %s1
+; CHECK-NEXT: }
+
+; Stored to on every trip of a loop and once after it: the stores in the loop are not read,
+; but the loop's address changes from trip to trip, so it is kept.
+func @moving(ptr %p, i64 %n) {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %o = shl i64 %i, 3
+    %pi = ptradd %p, i64 %o
+    store i64 %i, %pi
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1), done
+done:
+    store i64 0, %p
+    ret
+}
+
+; CHECK: func @moving(ptr %p, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp loop(0)
+; CHECK-NEXT: loop(i64 %i):
+; CHECK-NEXT:     %o = shl i64 %i, 3
+; CHECK-NEXT:     %pi = ptradd %p, i64 %o
+; CHECK-NEXT:     store i64 %i, %pi
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     %more = icmp.ult i64 %i1, %n
+; CHECK-NEXT:     br %more, loop(%i1), done
+; CHECK-NEXT: done:
+; CHECK-NEXT:     store i64 0, %p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; A local slot stored on both paths of a branch and read on neither: both deleted.
+func @slot(i1 %c) -> i64 {
+entry:
+    %s = alloca i64
+    br %c, left, right
+left:
+    store i64 1, %s
+    call void @opaque()
+    ret 1
+right:
+    store i64 2, %s
+    ret 2
+}
+
+; CHECK: func @slot(i1 %c) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %s = alloca i64
+; CHECK-NEXT:     br %c, left, right
+; CHECK-NEXT: left:
+; CHECK-NEXT:     call void @opaque()
+; CHECK-NEXT:     ret 1
+; CHECK-NEXT: right:
+; CHECK-NEXT:     ret 2
+; CHECK-NEXT: }
+
+; A store of a loaded value back to its address, in a later block: deleted. With a call in
+; between that may write it: kept.
+func @reload(ptr %p, i1 %c) {
+entry:
+    %v = load i64, %p
+    br %c, a, b
+a:
+    store i64 %v, %p
+    ret
+b:
+    call void @opaque()
+    store i64 %v, %p
+    ret
+}
+
+; CHECK: func @reload(ptr %p, i1 %c) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     br %c, a, b
+; CHECK-NEXT: a:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: b:
+; CHECK-NEXT:     call void @opaque()
+; CHECK-NEXT:     store i64 %v, %p
 ; CHECK-NEXT:     ret
 ; CHECK-NEXT: }
