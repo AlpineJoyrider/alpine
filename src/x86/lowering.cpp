@@ -351,6 +351,9 @@ std::expected<obj::object_file, std::string> compile(lil::module& m,
         }
         if (optimize) {
             optimize_machine_code(*f, options);
+            if (options.schedule && !options.size) {
+                schedule_machine_code(*f);
+            }
         }
         lower_frame(*f);
     }

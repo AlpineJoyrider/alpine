@@ -398,6 +398,7 @@ int build_command(const std::vector<std::string>& args) {
     backend.optimize = optimize_backend;
     backend.size = pipeline == "Os" || pipeline == "Oz";
     backend.min_size = pipeline == "Oz";
+    backend.schedule = pipeline == "O2" || pipeline == "O3";
     if (emit == "asm") {
         x86::legalize_vectors(*m);
         auto machine = x86::select_instructions(*m, backend);
@@ -415,6 +416,9 @@ int build_command(const std::vector<std::string>& args) {
             }
             if (optimize_backend) {
                 x86::optimize_machine_code(*f, backend);
+                if (backend.schedule && !backend.size) {
+                    x86::schedule_machine_code(*f);
+                }
             }
             x86::lower_frame(*f);
         }

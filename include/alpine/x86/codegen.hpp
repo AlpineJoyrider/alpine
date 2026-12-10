@@ -16,6 +16,8 @@ struct compile_options {
     /// Os and Oz: size over speed where the two disagree. Functions are not padded to 16
     /// bytes, and repeated instruction sequences move into shared outlined functions.
     bool size = false;
+    /// O2 and up: also the machine scheduler (unless size is set).
+    bool schedule = false;
     /// Oz: also where size costs speed, such as `div` instead of a multiplication by a
     /// magic constant and `push imm8; pop r` for small constants.
     bool min_size = false;
@@ -55,6 +57,11 @@ select_instructions(const lil::module& m, const compile_options& options = {});
 /// Cleans up allocated machine code (O1 and up): small peephole rewrites, then block
 /// placement that lets the common path fall through and drops unreachable blocks.
 void optimize_machine_code(mir::function& f, const compile_options& options = {});
+
+/// The machine scheduler (O2 and up, not for size), after register allocation: reorders the
+/// instructions between calls and branches in each block so that loads and long-latency chains
+/// start early, keeping every register, flags and memory dependence.
+void schedule_machine_code(mir::function& f);
 
 /// The machine outliner (Os and Oz), after frame lowering: instruction sequences repeated
 /// across the module move into new local functions (`__alpine_outlined_N`) when that saves
