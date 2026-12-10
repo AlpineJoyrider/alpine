@@ -51,6 +51,7 @@ bool has_ymm_operand(const mir::function& f) {
 }
 
 constexpr std::string_view add_vectors = R"(
+target "x86_64-linux-gnu"
 cpu "x86-64-v3"
 extern func @g()
 
@@ -118,6 +119,7 @@ ALPINE_TEST(x86_avx, vzeroupper_before_calls_and_returns) {
 
     // Without ymm registers, nothing changes.
     loaded plain(R"(
+target "x86_64-linux-gnu"
 func @h(ptr %p) {
 entry:
     %a = load <4 x i32>, %p
@@ -140,6 +142,7 @@ entry:
 // The upper halves of ymm arguments and results would not survive vzeroupper.
 ALPINE_TEST(x86_avx, rejects_ymm_arguments_and_results) {
     loaded args(R"(
+target "x86_64-linux-gnu"
 cpu "x86-64-v3"
 func @f(<8 x i32> %v) {
 entry:
@@ -152,6 +155,7 @@ entry:
     CHECK(a.error().find("256-bit vector arguments are not supported") != std::string::npos);
 
     loaded result(R"(
+target "x86_64-linux-gnu"
 cpu "x86-64-v3"
 func @f(ptr %p) -> <8 x i32> {
 entry:
@@ -165,6 +169,7 @@ entry:
     CHECK(r.error().find("256-bit vector results are not supported") != std::string::npos);
 
     loaded call(R"(
+target "x86_64-linux-gnu"
 cpu "x86-64-v3"
 extern func @g(<4 x i64>)
 func @f(ptr %p) {
