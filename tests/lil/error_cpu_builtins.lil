@@ -1,0 +1,19 @@
+; RUN: verify-fail
+
+extern func @alpine.cpuid(i32, i32, i32) -> i32
+extern func @alpine.cpu_at_least(i32) -> i1
+extern func @alpine.xgetbv(i32) -> i32
+
+func @f(i32 %r) -> i32 {
+entry:
+    %a = call i32 @alpine.cpuid(i32 1, i32 0, i32 %r)
+    %b = call i32 @alpine.cpuid(i32 1, i32 0, i32 4)
+    %c = call i1 @alpine.cpu_at_least(i32 %r)
+    %d = call i32 @alpine.xgetbv(i32 0)
+    ret %a
+}
+
+; CHECK: the register of '@alpine.cpuid' must be a constant from 0 to 3
+; CHECK: the register of '@alpine.cpuid' must be a constant from 0 to 3
+; CHECK: the level of '@alpine.cpu_at_least' must be a constant
+; CHECK: '@alpine.xgetbv' takes an i32 and returns i64

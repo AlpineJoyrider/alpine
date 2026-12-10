@@ -955,6 +955,131 @@ private:
         return slice_temporary(sl.ty, b_.ptradd(ptr, bytes), b_.sub(high, low));
     }
 
+    // -- CPU features -------------------------------------------------------------------------
+
+    /// A built-in function of LIL, declared on first use.
+    lil::function* builtin(std::string_view name, const lil::type* result,
+                           std::span<const lil::type* const> params) {
+        if (lil::function* f = m_.find_function(name)) {
+            return f;
+        }
+        return m_.create_function(name, t_.function(result, params), lil::linkage::external);
+    }
+
+    /// True when the module's CPU level guarantees the feature (which the optimizer folds),
+    /// and otherwise the feature's bit in the runtime feature mask.
+    lil::value* cpu_has(std::string_view name) {
+        auto features = cpu_features();
+        usize index = 0;
+        while (features[index].name != name) {
+            ++index;
+        }
+        const cpu_feature& f = features[index];
+        lil::basic_block* check = fn_->create_block("cpu.check");
+        lil::basic_block* done = fn_->create_block("cpu.end");
+        lil::block_param* result = done->add_param(t_.i1());
+        std::array<lil::value*, 1> yes{m_.get_bool(true)};
+        if (f.level != 0) {
+            const lil::type* params[] = {t_.i32()};
+            std::array<lil::value*, 1> level{m_.get_int(t_.i32(), f.level)};
+            lil::value* known = b_.call(builtin(lil::cpu_at_least_name, t_.i1(), params), level);
+            b_.br(known, {done, yes}, {check});
+        } else {
+            b_.jmp({check});
+        }
+        start(check);
+        lil::value* mask = b_.call(cpu_features_function(), {});
+        lil::value* bit = b_.binary(opcode::and_, mask, m_.get_int(t_.i64(), u64{1} << index));
+        std::array<lil::value*, 1> found{
+            b_.icmp(lil::int_predicate::ne, bit, m_.get_int(t_.i64(), 0))};
+        b_.jmp({done, found});
+        start(done);
+        return result;
+    }
+
+    /// `i64 @alpine.cpu_features()`: the features of the CPU the program runs on, one bit per
+    /// cpu_features() entry, with bit 63 set. The first call reads cpuid (and XCR0, for the
+    /// state the OS saves) and caches the mask in a global.
+    lil::function* cpu_features_function() {
+        if (lil::function* f = m_.find_function("alpine.cpu_features")) {
+            return f;
+        }
+        lil::function* f = m_.create_function("alpine.cpu_features", t_.function(t_.i64(), {}),
+                                              lil::linkage::internal);
+        lil::global_variable* cache =
+            m_.create_global("alpine.cpu_features.cache", t_.i64(), lil::linkage::internal, false);
+        lil::initializer zero;
+        zero.which = lil::initializer::kind::zero;
+        cache->set_initializer(zero);
+
+        lil::builder b(m_);
+        const lil::type* cpuid_params[] = {t_.i32(), t_.i32(), t_.i32()};
+        lil::function* cpuid = builtin(lil::cpuid_name, t_.i32(), cpuid_params);
+        const lil::type* xgetbv_params[] = {t_.i32()};
+        lil::function* xgetbv = builtin(lil::xgetbv_name, t_.i64(), xgetbv_params);
+        auto i32 = [&](u64 v) { return m_.get_int(t_.i32(), v); };
+        auto i64 = [&](u64 v) { return m_.get_int(t_.i64(), v); };
+        auto read = [&](u32 leaf, u32 reg) {
+            std::array<lil::value*, 3> args{i32(leaf), i32(0), i32(reg)};
+            return b.call(cpuid, args);
+        };
+
+        lil::basic_block* entry = f->create_block("entry");
+        lil::basic_block* compute = f->create_block("compute");
+        lil::basic_block* read_xcr0 = f->create_block("xcr0");
+        lil::basic_block* join = f->create_block("join");
+        lil::block_param* xcr0 = join->add_param(t_.i64());
+        b.set_insert_point(entry);
+        lil::value* cached = b.load(t_.i64(), cache);
+        lil::basic_block* hit = f->create_block("hit");
+        b.br(b.icmp(lil::int_predicate::ne, cached, i64(0)), {hit}, {compute});
+        b.set_insert_point(hit);
+        b.ret(cached);
+
+        // Leaves past the highest one the CPU has give other leaves' data, so they count as
+        // zero.
+        b.set_insert_point(compute);
+        lil::value* max_leaf = read(0, 0);
+        lil::value* max_extended = read(0x80000000, 0);
+        lil::value* leaf1[4] = {nullptr, nullptr, read(1, 2), read(1, 3)};
+        lil::value* has7 = b.icmp(lil::int_predicate::uge, max_leaf, i32(7));
+        lil::value* leaf7_ebx = b.select(has7, read(7, 1), i32(0));
+        lil::value* has_ext = b.icmp(lil::int_predicate::uge, max_extended, i32(0x80000001));
+        lil::value* ext_ecx = b.select(has_ext, read(0x80000001, 2), i32(0));
+        lil::value* osxsave =
+            b.icmp(lil::int_predicate::ne, b.binary(opcode::and_, leaf1[2], i32(1u << 27)), i32(0));
+        std::array<lil::value*, 1> no_state{i64(0)};
+        b.br(osxsave, {read_xcr0}, {join, no_state});
+        b.set_insert_point(read_xcr0);
+        std::array<lil::value*, 1> xcr_index{i32(0)};
+        std::array<lil::value*, 1> xcr{b.call(xgetbv, xcr_index)};
+        b.jmp({join, xcr});
+
+        b.set_insert_point(join);
+        auto all_set = [&](u64 bits) {
+            return b.icmp(lil::int_predicate::eq, b.binary(opcode::and_, xcr0, i64(bits)),
+                          i64(bits));
+        };
+        lil::value* avx_state = all_set(0x6);     // xmm and ymm
+        lil::value* avx512_state = all_set(0xe6); // and opmask, zmm
+        lil::value* mask = i64(u64{1} << 63);
+        auto features = cpu_features();
+        for (usize k = 0; k < features.size(); ++k) {
+            const cpu_feature& c = features[k];
+            lil::value* word = c.leaf == 1 ? leaf1[c.reg] : c.leaf == 7 ? leaf7_ebx : ext_ecx;
+            lil::value* on = b.icmp(lil::int_predicate::ne,
+                                    b.binary(opcode::and_, word, i32(u64{1} << c.bit)), i32(0));
+            if (c.os_state != 0) {
+                on = b.binary(opcode::and_, on, c.os_state == 1 ? avx_state : avx512_state);
+            }
+            lil::value* bit = b.binary(opcode::shl, b.cast(opcode::zext, on, t_.i64()), i64(k));
+            mask = b.binary(opcode::or_, mask, bit);
+        }
+        b.store(mask, cache);
+        b.ret(mask);
+        return f;
+    }
+
     // -- Variadic functions -------------------------------------------------------------------
 
     lil::function* va_start_function() {
@@ -1476,6 +1601,8 @@ private:
                 return nullptr;
             case intrinsic_kind::va_arg:
                 return va_arg(i);
+            case intrinsic_kind::cpu_has:
+                return cpu_has(i.args[0]->as<name_expr>().name);
             default:
                 return vector_intrinsic(i);
             }

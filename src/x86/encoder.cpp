@@ -641,6 +641,15 @@ private:
             byte(0x0f);
             byte(0x0b);
             return {};
+        case op::cpuid:
+            byte(0x0f);
+            byte(0xa2);
+            return {};
+        case op::xgetbv:
+            byte(0x0f);
+            byte(0x01);
+            byte(0xd0);
+            return {};
         case op::nop:
             byte(0x90);
             return {};

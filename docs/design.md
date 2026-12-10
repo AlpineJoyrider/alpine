@@ -185,3 +185,8 @@ lands as its own PR.
     is opaque), the code can be inlined into and optimized like any other, and a `va_list` can
     be handed to C (`vprintf`). The interpreter lays out the extra arguments as the SysV ABI
     does, so the same va_arg code runs there.
+44. **`@cpu_has` folds or caches.** HIL lowers `@cpu_has(f)` to a test of
+    `@alpine.cpu_at_least(level)`, which folds once the module's CPU is known, and otherwise to
+    a bit of `@alpine.cpu_features()`, an internal function made from `@alpine.cpuid` and
+    `@alpine.xgetbv` that reads the CPU once and caches the mask. The interpreter runs cpuid on
+    the host, so it agrees with native runs. Multiversioned functions can build on this later.

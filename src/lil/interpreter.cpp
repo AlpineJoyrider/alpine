@@ -1,6 +1,14 @@
 #include "alpine/lil/interpreter.hpp"
 
 #include <algorithm>
+#include <array>
+
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <immintrin.h>
+#include <intrin.h>
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <cpuid.h>
+#endif
 #include <bit>
 #include <cmath>
 
@@ -29,6 +37,39 @@ namespace {
 
 std::unexpected<std::string> fail(std::string message) {
     return std::unexpected(std::move(message));
+}
+
+/// The host's cpuid result (eax, ebx, ecx, edx), so that interpreted code sees the features
+/// of the machine native code would run on; zeros on other hosts.
+std::array<u32, 4> host_cpuid(u32 leaf, u32 subleaf) {
+    std::array<u32, 4> r{};
+#if defined(_MSC_VER) && defined(_M_X64)
+    int regs[4];
+    __cpuidex(regs, static_cast<int>(leaf), static_cast<int>(subleaf));
+    for (usize n = 0; n < 4; ++n) {
+        r[n] = static_cast<u32>(regs[n]);
+    }
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    __cpuid_count(leaf, subleaf, r[0], r[1], r[2], r[3]);
+#else
+    (void)leaf;
+    (void)subleaf;
+#endif
+    return r;
+}
+
+u64 host_xgetbv(u32 index) {
+#if defined(_MSC_VER) && defined(_M_X64)
+    return _xgetbv(index);
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    u32 low = 0;
+    u32 high = 0;
+    __asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(index));
+    return (u64{high} << 32) | low;
+#else
+    (void)index;
+    return 0;
+#endif
 }
 
 u64 align_up(u64 value, u64 align) {
@@ -1141,6 +1182,21 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
         const function* f = target->second;
         if (f->is_declaration() && f->name() == va_start_name) {
             return va_start(fr, args.at(0));
+        }
+        if (f->is_declaration() && f->name() == cpu_at_least_name) {
+            return rt_value::of(apint(1, module_.cpu().level >= args.at(0).bits.low_u64()));
+        }
+        if (f->is_declaration() && f->name() == cpuid_name) {
+            auto regs = host_cpuid(static_cast<u32>(args.at(0).bits.low_u64()),
+                                   static_cast<u32>(args.at(1).bits.low_u64()));
+            return rt_value::of(apint(32, regs[args.at(2).bits.low_u64() & 3]));
+        }
+        if (f->is_declaration() && f->name() == xgetbv_name) {
+            if ((host_cpuid(1, 0)[2] & (u32{1} << 27)) == 0) {
+                return fail("xgetbv on a CPU without OSXSAVE");
+            }
+            return rt_value::of(
+                apint(64, host_xgetbv(static_cast<u32>(args.at(0).bits.low_u64()))));
         }
         const type* sig = f->signature();
         const type* site = i.aux_type();

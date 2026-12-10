@@ -43,6 +43,8 @@ bool barrier(op o) {
     case op::pop:
     case op::syscall:
     case op::ud2:
+    case op::cpuid:
+    case op::xgetbv:
     case op::vzeroupper: // clears every ymm register's high half
         return true;
     default:

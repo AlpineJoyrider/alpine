@@ -289,8 +289,17 @@ std::vector<std::string_view> registered_passes() {
 bool has_side_effects(const lil::instruction& i) {
     switch (i.op()) {
     case lil::opcode::store:
-    case lil::opcode::call:
         return true;
+    case lil::opcode::call: {
+        // The built-ins that only read the CPU have no effect.
+        const lil::value* callee = i.callee();
+        if (callee != nullptr && callee->kind() == lil::value_kind::function) {
+            std::string_view name = callee->name();
+            return name != lil::cpuid_name && name != lil::xgetbv_name &&
+                   name != lil::cpu_at_least_name;
+        }
+        return true;
+    }
     case lil::opcode::load:
         return i.has_flag(lil::flag::volatile_);
     case lil::opcode::udiv:

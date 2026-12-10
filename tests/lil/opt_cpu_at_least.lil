@@ -1,0 +1,33 @@
+; RUN: opt instcombine,simplify-cfg,dce
+; @alpine.cpu_at_least folds once the module's CPU is known: on x86-64-v3, a test for level 3
+; is true and one for level 4 is false, and the branch it guards goes away.
+
+cpu "x86-64-v3"
+
+extern func @alpine.cpu_at_least(i32) -> i1
+
+export func @level3() -> i32 {
+entry:
+    %known = call i1 @alpine.cpu_at_least(i32 3)
+    br %known, fast, slow
+fast:
+    ret 8
+slow:
+    ret 4
+}
+
+; CHECK: export func @level3() -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret 8
+; CHECK-NEXT: }
+
+export func @level4() -> i1 {
+entry:
+    %known = call i1 @alpine.cpu_at_least(i32 4)
+    ret %known
+}
+
+; CHECK: export func @level4() -> i1 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     ret false
+; CHECK-NEXT: }

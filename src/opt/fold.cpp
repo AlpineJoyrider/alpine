@@ -197,6 +197,13 @@ lil::value* fold(const lil::instruction& i, std::span<lil::value* const> ops, li
         lil::value* chosen = c->is_zero() ? ops[2] : ops[1];
         return is_foldable_constant(chosen) ? chosen : nullptr;
     }
+    case lil::opcode_category::call:
+        if (i.callee() != nullptr && i.callee()->kind() == lil::value_kind::function &&
+            i.callee()->name() == lil::cpu_at_least_name) {
+            const apint* level = int_of(i.call_arg(0));
+            return level == nullptr ? nullptr : m.get_bool(m.cpu().level >= level->low_u64());
+        }
+        return nullptr;
     case lil::opcode_category::freeze:
         if (is_poison(ops[0])) {
             if (t->is_integer()) {

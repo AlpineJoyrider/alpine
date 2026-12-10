@@ -235,7 +235,14 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   address of a lane cannot be taken. `as` converts lane by lane between vectors with the same
   number of lanes, by the rules for scalars.
 - **Intrinsics**: `@sizeof(T)` and `@alignof(T)` are `usize` constants; `@trap()` stops the
-  program and has type `never`. The vector intrinsics are:
+  program and has type `never`. `@cpu_has(feature)` is a `bool`: whether the CPU running the
+  program has the feature, one of `sse2 sse3 ssse3 sse4_1 sse4_2 popcnt cx16 avx avx2 fma
+  f16c bmi1 bmi2 lzcnt movbe avx512f avx512bw avx512cd avx512dq avx512vl aes pclmul rdrand
+  sha`. A feature the target CPU level guarantees (`-march=x86-64-v3` has everything up to
+  `movbe`) is `true` at compile time, so the code that tests it folds away; otherwise the
+  first test reads cpuid, and XCR0 for features that need the OS to save AVX or AVX-512
+  state, and caches the answer. `if (@cpu_has(avx2)) { ... }` dispatches at run time.
+  The vector intrinsics are:
 
   | Intrinsic | Result |
   | --- | --- |
@@ -302,7 +309,7 @@ values.
 
 ## Not yet supported
 
-The shadow-memory checks of `safety=full`, and `@cpu_has`.
+The shadow-memory checks of `safety=full`.
 They are part of the design and come in later milestones.
 
 ## Tools
