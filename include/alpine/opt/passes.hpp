@@ -115,6 +115,10 @@ inline constexpr inline_params inline_small{
 /// constants into the parameters and out of the results of functions whose calls are all
 /// visible.
 [[nodiscard]] std::unique_ptr<module_pass> create_ipsccp();
+/// "function-specialize": copies internal functions for the constants some of their calls pass
+/// to parameters that decide branches, compares, shifts, divisions or callees, up to three
+/// copies of functions of at most 300 instructions.
+[[nodiscard]] std::unique_ptr<module_pass> create_function_specialization();
 
 /// "globalopt": for internal globals whose address does not escape, makes those never stored
 /// to constant and folds their loads, deletes the stores to those never loaded, and deletes

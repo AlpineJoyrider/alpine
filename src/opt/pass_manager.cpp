@@ -75,6 +75,7 @@ const std::map<std::string_view, factory>& registry() {
         {"deadargelim", [](pass_manager& pm) { pm.add(create_deadargelim()); }},
         {"dse", function_pass_factory<create_dse>()},
         {"globalopt", [](pass_manager& pm) { pm.add(create_globalopt()); }},
+        {"function-specialize", [](pass_manager& pm) { pm.add(create_function_specialization()); }},
         {"gvn", function_pass_factory<create_gvn>()},
         {"inline", [](pass_manager& pm) { pm.add(create_inliner()); }},
         {"inline-cost", [](pass_manager& pm) { pm.add(create_inliner(inline_o2)); }},
@@ -175,9 +176,13 @@ void add_level(pass_manager& pm, level l) {
     // simplified in its new context.
     add_simplification(pm, l);
     if (l != level::o1) {
-        // Constants across calls, constant and dead globals, and unused parameters, before
-        // the inliner measures the callees.
+        // Constants across calls (and at O3, copies of functions for the constants some
+        // calls pass), constant and dead globals, and unused parameters, before the inliner
+        // measures the callees.
         pm.add(create_ipsccp());
+        if (l == level::o3) {
+            pm.add(create_function_specialization());
+        }
         pm.add(create_globalopt());
         pm.add(create_deadargelim());
     }

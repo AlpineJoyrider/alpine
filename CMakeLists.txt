@@ -85,6 +85,7 @@ add_library(alpine
   src/opt/scev.cpp
   src/opt/simplify_cfg.cpp
   src/opt/slp_vectorize.cpp
+  src/opt/specialize.cpp
   src/opt/sroa.cpp
   src/opt/tailcallelim.cpp
   src/codegen/codegen.cpp

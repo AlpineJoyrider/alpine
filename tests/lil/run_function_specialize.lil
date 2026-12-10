@@ -1,0 +1,95 @@
+; RUN: run @main 30
+; Function specialization at O3, checked at every level against the interpreter at O0: a
+; function that switches on an operation code called with several constant codes and with
+; unknown ones, a recursive function whose constant step passes down the recursion, and
+; a function called through a pointer parameter with constant callees. The recursion stays
+; shallow (under 30 calls), since the interpreter recurses on the host's stack.
+
+extern func @print_i64(i64)
+
+func @apply(i32 %op, i64 %x) -> i64 {
+entry:
+    switch i32 %op, other [0: double, 1: square, 2: negate]
+double:
+    %d = shl i64 %x, 1
+    ret %d
+square:
+    %s = mul i64 %x, %x
+    ret %s
+negate:
+    %n = sub i64 0, %x
+    ret %n
+other:
+    %o = add i64 %x, 1000
+    ret %o
+}
+
+func @walk(i64 %n, i64 %step) -> i64 {
+entry:
+    %done = icmp.ule i64 %n, %step
+    br %done, base, more
+base:
+    ret %n
+more:
+    %m = sub i64 %n, %step
+    %r = call i64 @walk(i64 %m, i64 %step)
+    %r1 = add i64 %r, 1
+    ret %r1
+}
+
+func @inc(i64 %x) -> i64 {
+entry:
+    %r = add i64 %x, 3
+    ret %r
+}
+
+func @dec(i64 %x) -> i64 {
+entry:
+    %r = sub i64 %x, 5
+    ret %r
+}
+
+func @twice(ptr %f, i64 %x) -> i64 {
+entry:
+    %a = call i64 %f(i64 %x)
+    %b = call i64 %f(i64 %a)
+    ret %b
+}
+
+export func @main(i64 %count) -> i32 {
+entry:
+    jmp head(0, 1)
+head(i64 %i, i64 %acc):
+    %go = icmp.ult i64 %i, %count
+    br %go, body, done
+body:
+    %x = add i64 %i, %acc
+    %a = call i64 @apply(i32 0, i64 %x)
+    %b = call i64 @apply(i32 1, i64 %i)
+    %c = call i64 @apply(i32 2, i64 %a)
+    %op = trunc i64 %i to i32
+    %d = call i64 @apply(i32 %op, i64 %b)
+    %s1 = add i64 %a, %b
+    %s2 = add i64 %s1, %c
+    %s3 = add i64 %s2, %d
+    %w1 = call i64 @walk(i64 %i, i64 3)
+    %w2 = call i64 @walk(i64 %i, i64 7)
+    %stp = and i64 %i, 3
+    %stp1 = add i64 %stp, 1
+    %w3 = call i64 @walk(i64 %i, i64 %stp1)
+    %t1 = call i64 @twice(ptr @inc, i64 %i)
+    %t2 = call i64 @twice(ptr @dec, i64 %i)
+    %t3 = call i64 @twice(ptr @inc, i64 %w3)
+    call void @print_i64(i64 %s3)
+    call void @print_i64(i64 %w1)
+    call void @print_i64(i64 %w2)
+    call void @print_i64(i64 %w3)
+    call void @print_i64(i64 %t1)
+    call void @print_i64(i64 %t2)
+    call void @print_i64(i64 %t3)
+    %acc2 = xor i64 %acc, %s3
+    %i2 = add i64 %i, 1
+    jmp head(%i2, %acc2)
+done:
+    ret 0
+}

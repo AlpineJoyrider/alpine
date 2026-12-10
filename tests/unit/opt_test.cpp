@@ -106,15 +106,32 @@ ALPINE_TEST(opt, parse_pipeline) {
     REQUIRE(!bad.has_value());
     CHECK(bad.error() == "unknown pass 'mystery'");
 
-    CHECK((opt::registered_passes() ==
-           std::vector<std::string_view>{
-               "cse",         "dce",           "deadargelim",    "dse",
-               "globalopt",   "gvn",           "indvars",        "inline",
-               "inline-cost", "instcombine",   "ipsccp",         "jump-threading",
-               "licm",        "loop-rotate",   "loop-simplify",  "loop-strength-reduce",
-               "loop-unroll", "loop-unswitch", "loop-vectorize", "mem2reg",
-               "sccp",        "simplify-cfg",  "slp-vectorize",  "sroa",
-               "tailcallelim"}));
+    CHECK((opt::registered_passes() == std::vector<std::string_view>{"cse",
+                                                                     "dce",
+                                                                     "deadargelim",
+                                                                     "dse",
+                                                                     "function-specialize",
+                                                                     "globalopt",
+                                                                     "gvn",
+                                                                     "indvars",
+                                                                     "inline",
+                                                                     "inline-cost",
+                                                                     "instcombine",
+                                                                     "ipsccp",
+                                                                     "jump-threading",
+                                                                     "licm",
+                                                                     "loop-rotate",
+                                                                     "loop-simplify",
+                                                                     "loop-strength-reduce",
+                                                                     "loop-unroll",
+                                                                     "loop-unswitch",
+                                                                     "loop-vectorize",
+                                                                     "mem2reg",
+                                                                     "sccp",
+                                                                     "simplify-cfg",
+                                                                     "slp-vectorize",
+                                                                     "sroa",
+                                                                     "tailcallelim"}));
     // O2 adds SROA in front of each mem2reg, tail recursion elimination after instcombine,
     // replaces CSE with GVN and DSE, runs the interprocedural passes before the inliner (with
     // its cost model), and ends with the loop passes.
@@ -153,6 +170,12 @@ ALPINE_TEST(opt, parse_pipeline) {
     CHECK(std::ranges::find(os, "loop-unroll") == os.end());
     CHECK(std::ranges::find(os, "loop-vectorize") == os.end());
     CHECK(std::ranges::find(os, "slp-vectorize") == os.end());
+    // O3 copies functions for constant arguments, right after ipsccp; O2 does not.
+    std::vector<std::string_view> o3 = opt::default_pipeline(opt::level::o3).pass_names();
+    auto spec = std::ranges::find(o3, "function-specialize");
+    REQUIRE(spec != o3.end());
+    CHECK(*(spec - 1) == "ipsccp");
+    CHECK(std::ranges::find(o2, "function-specialize") == o2.end());
     CHECK(std::ranges::find(os, "licm") != os.end());
     CHECK(std::ranges::find(os, "indvars") != os.end());
 }
