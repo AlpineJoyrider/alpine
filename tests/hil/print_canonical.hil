@@ -6,6 +6,8 @@ union Num { i64 i; f64 f; }
 packed struct Bits { u3 low; bool on; }
 enum Dir : i8 { north = -1, south, east = 0x10 }
 extern i32 write(i32, ^const u8, usize);
+extern i32 printf(^const u8 format, ...);
+^fun(...) -> i32 any_args;
 export const u32 flags = 0xff;
 ^fun(i32, i32) -> i32 op = null_op;
 i32 null_op(i32 a, i32 b) { return a; }
@@ -44,6 +46,8 @@ export i32 main() {
 // CHECK-NEXT:     east = 16,
 // CHECK-NEXT: }
 // CHECK: extern i32 write(i32, ^const u8, usize);
+// CHECK: extern i32 printf(^const u8 format, ...);
+// CHECK: ^fun(...) -> i32 any_args;
 // CHECK: export const u32 flags = 255;
 // CHECK: ^fun(i32, i32) -> i32 op = null_op;
 // CHECK: i32 null_op(i32 a, i32 b) {

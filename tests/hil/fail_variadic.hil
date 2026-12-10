@@ -1,0 +1,32 @@
+// RUN: fail
+// Errors in variadic declarations and calls.
+
+struct Pair { i32 a; i32 b; }
+enum Big : u128 { one = 1 }
+extern i32 log(^const u8 format, ...);
+i32 defined(i32 n, ...) { return n; }
+
+export i32 main() {
+    log();
+    Pair p = Pair{1, 2};
+    log("%d", p);
+    log("%d", 1 as i128);
+    log("%d", 1 as f16);
+    log("%d", <4>i32{});
+    log("%d", null);
+    log("%d", Big.one);
+    log("%d", p.a, 2, 3.5, true, "text", &p, 'c');
+    ^fun(^const u8, ...) -> i32 f = log;
+    ^fun(^const u8) -> i32 g = log;
+    return f(1);
+}
+// CHECK: 7:5: error: only extern functions can end with '...' for now
+// CHECK: 10:8: error: the call passes 0 arguments, but the function takes at least 1
+// CHECK: 12:15: error: cannot pass 'Pair' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 13:17: error: cannot pass 'i128' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 14:17: error: cannot pass 'f16' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 15:15: error: cannot pass '<4>i32' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 16:15: error: null needs a nullable pointer type from its context
+// CHECK: 17:19: error: cannot pass 'Big' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 20:32: error: the initializer has type '^fun(^const u8, ...) -> i32', but '^fun(^const u8) -> i32' is expected
+// CHECK: 21:14: error: argument 1 has type 'i32', but '^const u8' is expected

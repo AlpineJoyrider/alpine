@@ -1,0 +1,45 @@
+// Calls to C variadic functions under the SysV x86-64 C ABI, checked against the system C
+// compiler: variadic_main.c implements the extern functions and calls check_variadic.
+
+enum Color : u8 { red = 1, green, blue }
+
+extern i64 c_sum(i32 count, ...);
+extern f64 c_mixed(^const u8 format, ...);
+extern i32 snprintf(^u8 buffer, usize size, ^const u8 format, ...);
+
+[64]u8 text;
+
+// Returns 0, or the number of the first check that failed.
+export i32 check_variadic() {
+    if (c_sum(0) != 0) { return 1; }
+    if (c_sum(3, 1 as i64, 2 as i64, 3 as i64) != 6) { return 2; }
+    // More arguments than integer registers: the rest go on the stack.
+    i64 many = c_sum(9, 1 as i64, 2 as i64, 3 as i64, 4 as i64, 5 as i64, 6 as i64, 7 as i64,
+                     8 as i64, 9 as i64);
+    if (many != 45) { return 3; }
+
+    // i: int, u: unsigned, l: long long, d: double, p: an int through a pointer.
+    i8 small = -5;
+    u16 unsigned_small = 65535;
+    f32 single = 0.5;
+    i32 value = 1000;
+    f64 m = c_mixed("iuldpib", small, unsigned_small, (1 as i64) << 40, single, &value, Color.blue,
+                    true);
+    if (m != -5.0 + 65535.0 + 1099511627776.0 + 0.5 + 1000.0 + 3.0 + 1.0) { return 4; }
+    // More doubles than vector registers.
+    f64 d = c_mixed("dddddddddd", 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0);
+    if (d != 55.0) { return 5; }
+
+    // Through a function pointer.
+    ^fun(i32, ...) -> i64 sum = c_sum;
+    if (sum(2, 20 as i64, 22 as i64) != 42) { return 6; }
+
+    // The C library.
+    u32 big = 4000000000;
+    i32 n = snprintf(&text[0], 64, "%d %s %.2f %c %u", -7, "ab", 1.25, 'x', big);
+    if (n != 23) { return 7; }
+
+    return 0;
+}
+
+export ^const u8 formatted() { return &text[0]; }

@@ -121,7 +121,7 @@ private:
         for (const type* p : f->params()) {
             params.push_back(lil_type(p));
         }
-        return t_.function(lil_type(f->return_type()), params);
+        return t_.function(lil_type(f->return_type()), params, f->is_variadic());
     }
 
     /// Enums act as their backing integer type in arithmetic, comparisons and casts.
@@ -1652,6 +1652,10 @@ private:
         std::vector<lil::value*> args;
         const type* result = f->return_type();
         for (usize i = 0; i < c.args.size(); ++i) {
+            if (i >= f->params().size()) {
+                args.push_back(promote_variadic(c.args[i]));
+                continue;
+            }
             const type* p = f->params()[i];
             if (p->is_aggregate()) {
                 lil::value* copy_slot = temporary(p, "arg");
@@ -1662,7 +1666,16 @@ private:
             }
         }
         b_.set_location(c.location);
-        lil::instruction* inst = b_.call(lil_signature(f), callee, args);
+        const lil::type* signature = lil_signature(f);
+        if (f->is_variadic()) {
+            // The call site lists the type of every argument it passes.
+            std::vector<const lil::type*> types;
+            for (lil::value* a : args) {
+                types.push_back(a->ty());
+            }
+            signature = t_.function(lil_type(result), types);
+        }
+        lil::instruction* inst = b_.call(signature, callee, args);
         if (result->is_never()) {
             b_.unreachable();
             start_dead();
@@ -1676,6 +1689,26 @@ private:
             return result_slot;
         }
         return inst;
+    }
+
+    /// An argument passed to '...', after C's default argument promotions: integers narrower
+    /// than 32 bits (and bools) become i32, keeping their value, and f32 becomes f64.
+    lil::value* promote_variadic(const expr* e) {
+        const type* t = representation(e->ty);
+        lil::value* v = value(e);
+        if (e->ty->is_never()) {
+            return m_.get_poison(t_.i32());
+        }
+        if (t->is_bool()) {
+            return b_.cast(opcode::zext, v, t_.i32());
+        }
+        if (t->is_integer() && t->width() < 32) {
+            return b_.cast(t->is_signed() ? opcode::sext : opcode::zext, v, t_.i32());
+        }
+        if (t->is_float() && t->format() == float_format::f32) {
+            return b_.cast(opcode::fpext, v, t_.floating(float_format::f64));
+        }
+        return v;
     }
 
     lil::value* cast(const cast_expr& c) {

@@ -98,6 +98,7 @@ extern i32 errno;                   // defined in another object
 i32 helper(i32 x) { ... }           // a function; internal to the module
 export i32 main() { ... }           // exported, callable from other objects
 extern i32 puts(^const u8 s);       // defined elsewhere; parameter names are optional
+extern i32 printf(^const u8 f, ...); // a C variadic function
 ```
 
 Declarations can appear in any order; everything at the top level is visible everywhere.
@@ -169,6 +170,13 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
 - **`p^`** is the value `p` points to. **`p.field`** reaches through a pointer to a struct, so
   `p.x` means `p^.x`. **`p[i]`** is the i-th element after `p`; **`a[i]`** indexes an array.
 - **Calls** work on functions and on function pointers.
+- **Variadic functions** end their parameters with `...`, in `extern` declarations and in
+  function types (`^fun(^const u8, ...) -> i32`). A call passes the named parameters, then
+  any number of arguments, which must be integers up to 64 bits, `bool`s, enums, `f32`,
+  `f64` or pointers. These follow C's default argument promotions: integers narrower than
+  32 bits and `bool`s become `i32` (keeping their value), and `f32` becomes `f64`. Literals
+  passed to `...` have their default types, `i32` and `f64`. Defining variadic functions is
+  not supported yet.
 - **Literals** have no type of their own: they take the type their context needs, so in
   `u8 b = x + 1` the `1` is a `u8`. A literal that does not fit is an error. Without context, an
   integer literal is an `i32` and a float literal an `f64`. Integer literals can also be used
@@ -274,7 +282,7 @@ values.
 
 ## Not yet supported
 
-Variadic functions, the shadow-memory checks of `safety=full`, and `@cpu_has`.
+Defining variadic functions (`@va_start`, `@va_arg`, `@va_end`), the shadow-memory checks of `safety=full`, and `@cpu_has`.
 They are part of the design and come in later milestones.
 
 ## Tools

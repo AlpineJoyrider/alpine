@@ -29,6 +29,7 @@ struct type_expr {
                                     ///< return type, or null for void.
     u64 count = 0;                  ///< array: the length; vector: the lane count.
     std::vector<type_expr*> params; ///< function: the parameter types.
+    bool variadic = false;          ///< function: ends with '...'.
     const type* resolved = nullptr; ///< Set by the checker.
 };
 
@@ -306,6 +307,7 @@ struct function_decl final : decl {
     block_stmt* body = nullptr; ///< Null for an extern declaration.
     bool is_export = false;
     bool is_extern = false;
+    bool is_variadic = false; ///< The parameters end with '...'.
     const type* ty = nullptr; ///< Set by the checker: the function type (not a pointer).
 };
 

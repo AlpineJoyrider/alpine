@@ -55,6 +55,9 @@ std::string type::to_string() const {
         for (usize i = 0; i < params_.size(); ++i) {
             s += (i == 0 ? "" : ", ") + params_[i]->to_string();
         }
+        if (variadic_) {
+            s += params_.empty() ? "..." : ", ...";
+        }
         s += ")";
         if (!element_->is_void()) {
             s += " -> " + element_->to_string();
@@ -173,14 +176,19 @@ const type* type_table::structure(struct_decl* decl) {
     return it->second;
 }
 
-const type* type_table::function(const type* return_type, std::span<const type* const> params) {
+const type* type_table::function(const type* return_type, std::span<const type* const> params,
+                                 bool variadic) {
     std::vector<const type*> key{return_type};
     key.insert(key.end(), params.begin(), params.end());
+    if (variadic) {
+        key.push_back(nullptr);
+    }
     auto [it, inserted] = functions_.try_emplace(key, nullptr);
     if (inserted) {
         type* t = make(type_kind::function);
         t->element_ = return_type;
         t->params_.assign(params.begin(), params.end());
+        t->variadic_ = variadic;
         it->second = t;
     }
     return it->second;

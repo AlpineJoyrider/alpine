@@ -251,7 +251,7 @@ private:
                 bad = bad || pt->is_error();
                 params.push_back(pt);
             }
-            return bad ? t_.error() : t_.function(result, params);
+            return bad ? t_.error() : t_.function(result, params, te->variadic);
         }
         }
         ALPINE_UNREACHABLE("bad type syntax");
@@ -435,6 +435,10 @@ private:
         if (!bad && result->is_aggregate() && !complete(result, f->return_syntax->location)) {
             bad = true;
         }
+        if (f->is_variadic && !f->is_extern) {
+            error(f->location, "only extern functions can end with '...' for now");
+            bad = true;
+        }
         std::vector<const type*> params;
         for (variable_decl* p : f->params) {
             p->ty = resolve_value(p->type_syntax, "a parameter");
@@ -445,7 +449,7 @@ private:
             f->ty = t_.error();
             return;
         }
-        f->ty = t_.function(result, params);
+        f->ty = t_.function(result, params, f->is_variadic);
     }
 
     void check_global_type(variable_decl* v) {
@@ -1075,19 +1079,43 @@ private:
             return t_.error();
         }
         const type* f = callee->pointee();
-        if (c.args.size() != f->params().size()) {
+        bool count_ok = f->is_variadic() ? c.args.size() >= f->params().size()
+                                         : c.args.size() == f->params().size();
+        if (!count_ok) {
             error(c.location, "the call passes " + std::to_string(c.args.size()) + " argument" +
                                   (c.args.size() == 1 ? "" : "s") + ", but the function takes " +
+                                  (f->is_variadic() ? "at least " : "") +
                                   std::to_string(f->params().size()));
             for (expr* a : c.args) {
                 check_expr(a, nullptr);
             }
             return f->return_type();
         }
-        for (usize i = 0; i < c.args.size(); ++i) {
+        for (usize i = 0; i < f->params().size(); ++i) {
             coerce(c.args[i], f->params()[i], "argument " + std::to_string(i + 1));
         }
+        for (usize i = f->params().size(); i < c.args.size(); ++i) {
+            check_variadic_arg(c.args[i]);
+        }
         return f->return_type();
+    }
+
+    /// An argument passed to '...'. Literals get their default types (i32 and f64), and
+    /// lowering applies C's default argument promotions.
+    void check_variadic_arg(expr* a) {
+        const type* t = check_expr(a, nullptr);
+        if (t->is_error() || t->is_never()) {
+            return;
+        }
+        const type* r = t->is_enum() ? t->backing() : t;
+        bool ok = r->is_bool() || r->is_pointer() || (r->is_integer() && r->width() <= 64) ||
+                  (r->is_float() &&
+                   (r->format() == float_format::f32 || r->format() == float_format::f64));
+        if (!ok) {
+            error(a->location, "cannot pass " + quote(t) +
+                                   " to '...'; pass integers up to 64 bits, f32, f64, bools, "
+                                   "enums or pointers");
+        }
     }
 
     const type* check_index(index_expr& ix) {
