@@ -35,6 +35,8 @@ std::string_view size_keyword(u8 size) {
         return "dword";
     case 16:
         return "xmmword";
+    case 32:
+        return "ymmword";
     default:
         return "qword";
     }
@@ -59,7 +61,7 @@ std::string register_name(mir::reg r, u8 size) {
         return "%v" + std::to_string(r - mir::first_virtual) + ":" + std::to_string(size * 8);
     }
     if (is_xmm(r)) {
-        return "xmm" + std::to_string(hw(r));
+        return (size == 32 ? "ymm" : "xmm") + std::to_string(hw(r));
     }
     u8 n = hw(r);
     if (n < 8) {

@@ -17,6 +17,7 @@ add_executable(alpine_unit_tests
   unit/opt_exhaustive_test.cpp
   unit/opt_test.cpp
   unit/triple_test.cpp
+  unit/x86_avx_test.cpp
   unit/x86_encoder_test.cpp
   unit/x86_outliner_test.cpp
   unit/x86_peephole_test.cpp
@@ -44,7 +45,7 @@ endforeach()
 
 # End-to-end: the CLI builds real executables, which run on Linux x86-64 hosts.
 if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-  foreach(variant IN ITEMS plain stripped hil optimized)
+  foreach(variant IN ITEMS plain stripped hil optimized native)
     set(extra_args "")
     set(input hello.lil)
     if(variant STREQUAL "stripped")
@@ -54,6 +55,9 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
     elseif(variant STREQUAL "optimized")
       set(input hello.hil)
       set(extra_args "-O1")
+    elseif(variant STREQUAL "native")
+      set(input hello.hil)
+      set(extra_args "-O3;-march=native")
     endif()
     add_test(NAME cli/hello_${variant}
              COMMAND ${CMAKE_COMMAND}
@@ -61,7 +65,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                      -DINPUT=${PROJECT_SOURCE_DIR}/examples/${input}
                      -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/hello_${variant}
                      "-DEXPECTED_OUTPUT=Hello, world!\n"
-                     -DEXTRA_ARGS=${extra_args}
+                     "-DEXTRA_ARGS=${extra_args}"
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/build_and_run.cmake)
   endforeach()
 

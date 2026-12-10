@@ -1,0 +1,6 @@
+; RUN: verify-fail
+; Only the x86-64 levels name CPUs; "native" is for the command line, not for files.
+
+cpu "native"
+
+; CHECK: error: unknown CPU 'native'

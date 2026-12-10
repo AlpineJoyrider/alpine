@@ -126,7 +126,15 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
     X(psrad)                                                                                       \
     X(cmpps)                                                                                       \
     X(cmppd)                                                                                       \
-    X(pextrw)
+    X(pextrw)                                                                                      \
+    X(pmulld)                                                                                      \
+    X(vpbroadcastb)                                                                                \
+    X(vpbroadcastw)                                                                                \
+    X(vpbroadcastd)                                                                                \
+    X(vpbroadcastq)                                                                                \
+    X(vextracti128)                                                                                \
+    X(vinserti128)                                                                                 \
+    X(vzeroupper)
 
 /// x86-64 instructions. The operand kinds and sizes select the encoding, the way an
 /// assembler picks between forms such as "add r/m, r" and "add r/m, imm8".
@@ -147,6 +155,17 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
 ///   pshufd cmpps cmppd                                         xmm, xmm/m128, imm8
 ///   psll* psrl* psra*                                          xmm, imm8 (shift every lane)
 ///   pextrw    r32, xmm, imm8 (a 16-bit lane, zero-extended)
+///   pmulld    xmm, xmm/m128 (32-bit lane products; SSE4.1, selected with AVX2 only)
+///
+/// With AVX2 the packed instructions also take 32-byte operands, which are ymm registers
+/// (the same registers as xmm0 to xmm15, 256 bits wide) and 32-byte memory. A function with
+/// any 32-byte operand has all its SSE instructions encoded with VEX prefixes, so that it
+/// never mixes legacy SSE with 256-bit AVX code; the two-operand forms keep their meaning,
+/// with the destination as the first source (vpaddd ymm0, ymm0, ymm1). AVX2 only:
+///   vpbroadcastb/w/d/q  ymm, xmm     lane 0 of the source in every lane
+///   vextracti128  xmm, ymm, imm8     the low (0) or high (1) 128 bits
+///   vinserti128   ymm, xmm, imm8     ymm with its low (0) or high (1) half replaced
+///   vzeroupper                       clears the upper halves; before calls and returns
 ///
 /// For wide integers: adc and sbb (add and subtract with carry), mul (unsigned rdx:rax = rax *
 /// r/m), and shld/shrd r/m, r, cl (double-precision shifts by cl).

@@ -388,7 +388,8 @@ private:
 
     /// A register-to-register copy within one class.
     /// Bytes of a virtual register's spill slot: 16 for whole vectors, else 8.
-    [[nodiscard]] u8 spill_size(reg v) const { return f_.vreg_size(v) == 16 ? 16 : 8; }
+    [[nodiscard]] u8 spill_size(reg v) const { return f_.vreg_size(v) >= 16 ? f_.vreg_size(v) : 8; }
+    [[nodiscard]] u8 spill_align(reg v) const { return std::min<u8>(spill_size(v), 16); }
 
     [[nodiscard]] bool is_copy(const mir::instr& i) const {
         auto o = static_cast<op>(i.op);
@@ -467,7 +468,7 @@ private:
 
     void spill(interval& it) {
         assigned_[vindex(it.v)] = mir::no_reg;
-        slot_[vindex(it.v)] = f_.add_frame_object(spill_size(it.v), spill_size(it.v));
+        slot_[vindex(it.v)] = f_.add_frame_object(spill_size(it.v), spill_align(it.v));
     }
 
     std::expected<void, std::string> rewrite() {
@@ -505,7 +506,7 @@ private:
                     }
                     if (slot_[vindex(v)] < 0) {
                         // Never live: a definition nobody reads. Any scratch register will do.
-                        slot_[vindex(v)] = f_.add_frame_object(spill_size(v), spill_size(v));
+                        slot_[vindex(v)] = f_.add_frame_object(spill_size(v), spill_align(v));
                     }
                     reg s = mir::no_reg;
                     for (const auto& [virt, phys] : spilled) {
@@ -558,7 +559,7 @@ private:
                     return mir::no_reg;
                 };
                 auto move_op = [&](reg v) {
-                    return spill_size(v) == 16             ? op::movups
+                    return spill_size(v) >= 16             ? op::movups
                            : f_.vreg_class(v) == xmm_class ? op::movq
                                                            : op::mov;
                 };

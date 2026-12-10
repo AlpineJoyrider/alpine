@@ -6,6 +6,11 @@
 // (division, 64-bit multiplication, most 64-bit compares, shifts by varying amounts) are
 // rewritten here, before instruction selection, into one scalar operation per lane between
 // extractelement and insertelement, which the selector does handle.
+//
+// With AVX2 (a module CPU of x86-64-v3 or later), 256-bit vectors are legal too, in ymm
+// registers, for arithmetic, conversions between i32 and f32, memory and lane moves. Masks keep
+// their 128-bit form, so compares, selects by a mask and mask conversions on 256-bit vectors
+// are rewritten per lane; the vectorizers leave such loops at 128 bits.
 
 #include "alpine/lil/builder.hpp"
 #include "alpine/x86/codegen.hpp"
@@ -68,9 +73,14 @@ bool native_int_binary(const lil::instruction& i) {
     }
 }
 
+/// Whether t is a 256-bit vector (whose lanes are twice as wide as a mask's).
+bool ymm_vector(const lil::type* t) {
+    return t->is_vector() && !t->element()->is_bool() && lane_bits(t) * t->count() == 256;
+}
+
 bool native_compare(const lil::instruction& i) {
     const lil::type* operand = i.operand(0)->ty();
-    if (operand->element()->is_bool()) {
+    if (operand->element()->is_bool() || ymm_vector(operand)) {
         return false;
     }
     if (i.op() == lil::opcode::fcmp) {
@@ -114,8 +124,8 @@ bool native_cast(const lil::instruction& i) {
 }
 
 /// Whether every vector type the instruction uses is legal.
-bool legal_types(const lil::instruction& i) {
-    if (i.ty()->is_vector() && !is_legal_vector(i.ty())) {
+bool legal_types(const lil::instruction& i, bool avx2) {
+    if (i.ty()->is_vector() && !is_legal_vector(i.ty(), avx2)) {
         return false;
     }
     for (usize n = 0; n < i.operand_count(); ++n) {
@@ -123,7 +133,7 @@ bool legal_types(const lil::instruction& i) {
             break; // the mask is a constant, read at selection
         }
         const lil::type* t = i.operand(n)->ty();
-        if (t->is_vector() && !is_legal_vector(t)) {
+        if (t->is_vector() && !is_legal_vector(t, avx2)) {
             return false;
         }
     }
@@ -131,8 +141,8 @@ bool legal_types(const lil::instruction& i) {
 }
 
 /// An element-wise instruction on legal vectors that SSE2 cannot do in one go.
-bool scalarizable(const lil::instruction& i) {
-    if (!legal_types(i) || selects_natively(i)) {
+bool scalarizable(const lil::instruction& i, bool avx2) {
+    if (!legal_types(i, avx2) || selects_natively(i, avx2)) {
         return false;
     }
     switch (lil::category(i.op())) {
@@ -141,6 +151,8 @@ bool scalarizable(const lil::instruction& i) {
     case lil::opcode_category::float_unary:
     case lil::opcode_category::int_compare:
     case lil::opcode_category::float_compare:
+        return i.operand(0)->ty()->is_vector();
+    case lil::opcode_category::select:
         return i.operand(0)->ty()->is_vector();
     case lil::opcode_category::cast:
         return i.ty()->is_vector() && i.operand(0)->ty()->is_vector() &&
@@ -182,6 +194,9 @@ void scalarize(lil::module& m, lil::instruction& i) {
         case lil::opcode_category::cast:
             lane = b.cast(i.op(), lanes[0], result->element());
             break;
+        case lil::opcode_category::select:
+            lane = b.select(lanes[0], lanes[1], lanes[2]);
+            break;
         default:
             ALPINE_UNREACHABLE("not a scalarizable opcode");
         }
@@ -193,7 +208,7 @@ void scalarize(lil::module& m, lil::instruction& i) {
 
 } // namespace
 
-bool is_legal_vector(const lil::type* t) {
+bool is_legal_vector(const lil::type* t, bool avx2) {
     if (!t->is_vector()) {
         return false;
     }
@@ -205,10 +220,10 @@ bool is_legal_vector(const lil::type* t) {
     u32 bits = e->is_pointer() ? 64 : e->scalar_bits();
     bool lane = (e->is_integer() && (bits == 8 || bits == 16 || bits == 32 || bits == 64)) ||
                 (e->is_float() && (bits == 32 || bits == 64)) || e->is_pointer();
-    return lane && bits * t->count() == 128;
+    return lane && (bits * t->count() == 128 || (avx2 && bits * t->count() == 256));
 }
 
-bool selects_natively(const lil::instruction& i) {
+bool selects_natively(const lil::instruction& i, bool avx2) {
     bool vectors = i.ty()->is_vector();
     for (usize n = 0; n < i.operand_count(); ++n) {
         vectors = vectors || i.operand(n)->ty()->is_vector();
@@ -216,7 +231,7 @@ bool selects_natively(const lil::instruction& i) {
     if (!vectors) {
         return true;
     }
-    if (!legal_types(i)) {
+    if (!legal_types(i, avx2)) {
         return false;
     }
     switch (lil::category(i.op())) {
@@ -232,6 +247,8 @@ bool selects_natively(const lil::instruction& i) {
     case lil::opcode_category::cast:
         return native_cast(i);
     case lil::opcode_category::select:
+        // A mask has 128-bit lanes: it cannot pick between 256-bit vectors.
+        return !i.operand(0)->ty()->is_vector() || !ymm_vector(i.ty());
     case lil::opcode_category::freeze:
     case lil::opcode_category::vector:
         return true;
@@ -241,12 +258,13 @@ bool selects_natively(const lil::instruction& i) {
 }
 
 usize legalize_vectors(lil::module& m) {
+    bool avx2 = m.cpu().avx2();
     usize rewritten = 0;
     for (lil::function* f : m.functions()) {
         std::vector<lil::instruction*> work;
         for (lil::basic_block& b : f->blocks()) {
             for (lil::instruction& i : b.instructions()) {
-                if (scalarizable(i)) {
+                if (scalarizable(i, avx2)) {
                     work.push_back(&i);
                 }
             }

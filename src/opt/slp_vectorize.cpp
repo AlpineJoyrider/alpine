@@ -19,6 +19,9 @@
 // overlap the loads, no access in between may overlap the stores, every load of the tree
 // must stay ahead of the stores it now precedes, and no call may sit among them. The
 // operations are the ones SSE2 does in a few instructions, as for loop-vectorize.
+//
+// With AVX2 (the module's CPU is x86-64-v3 or later), seeds of 256 / W stores are tried first,
+// then seeds of 128 / W.
 
 #include "alpine/lil/builder.hpp"
 #include "alpine/opt/alias.hpp"
@@ -399,7 +402,8 @@ bool slp_tree::analyze() {
             vector += 2;
             break;
         case kind::gather:
-            vector += vf_;
+            // A lane is inserted into a 256-bit vector through memory.
+            vector += vf_ * width_ == 256 ? 3 * vf_ : vf_;
             break;
         case kind::constant:
             break;
@@ -529,9 +533,27 @@ private:
             }
             groups[it->second].second.emplace_back(a.offset, &i);
         }
-        for (auto& [group, stores] : groups) {
+        // 32-byte vectors first where the CPU has them, then 16-byte ones.
+        u32 widest = b.parent()->parent()->cpu().vector_bits() / 8;
+        for (u32 bytes = widest; bytes >= 16; bytes /= 2) {
+            if (vectorize_seeds(groups, bytes, b, aa, position)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    using store_groups =
+        std::vector<std::pair<std::tuple<lil::value*, std::vector<lil::value*>, const lil::type*>,
+                              std::vector<std::pair<i64, lil::instruction*>>>>;
+
+    /// Vectorizes the first seed of vectors of the given bytes that pays.
+    static bool
+    vectorize_seeds(const store_groups& groups, u32 bytes, lil::basic_block& b, alias_analysis& aa,
+                    const std::unordered_map<const lil::instruction*, usize>& position) {
+        for (const auto& [group, stores] : groups) {
             u64 size = lane_width(std::get<2>(group)) / 8;
-            u32 vf = static_cast<u32>(16 / size);
+            u32 vf = static_cast<u32>(bytes / size);
             if (stores.size() < vf) {
                 continue;
             }

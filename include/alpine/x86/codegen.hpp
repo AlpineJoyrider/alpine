@@ -25,17 +25,20 @@ struct compile_options {
 
 /// Whether t is a vector type the backend keeps in an xmm register: 128 bits of 8, 16, 32 or
 /// 64-bit integers, f32, f64 or pointers, or a mask of 2, 4, 8 or 16 i1 lanes (each lane
-/// 128/N bits wide, all ones or all zeros).
-[[nodiscard]] bool is_legal_vector(const lil::type* t);
+/// 128/N bits wide, all ones or all zeros). With avx2, also 256 bits of those lanes (not
+/// masks), in a ymm register.
+[[nodiscard]] bool is_legal_vector(const lil::type* t, bool avx2 = false);
 
 /// Whether instruction selection handles i directly. False for instructions on illegal vector
-/// types, and for element-wise operations on legal vectors that SSE2 has no instruction for.
-[[nodiscard]] bool selects_natively(const lil::instruction& i);
+/// types, and for element-wise operations on legal vectors that SSE2 (or AVX2, for 256-bit
+/// vectors) has no instruction for.
+[[nodiscard]] bool selects_natively(const lil::instruction& i, bool avx2 = false);
 
 /// Rewrites element-wise operations on legal vectors that SSE2 cannot do (division, 64-bit
 /// multiplication and ordering compares, shifts by varying amounts, most conversions) into one
-/// scalar operation per lane between extractelement and insertelement. Runs before instruction
-/// selection; returns the number of instructions rewritten.
+/// scalar operation per lane between extractelement and insertelement; with AVX2 (the module's
+/// CPU), also compares, selects by a mask and mask conversions on 256-bit vectors. Runs before
+/// instruction selection; returns the number of instructions rewritten.
 usize legalize_vectors(lil::module& m);
 
 /// Lowers a verified LIL module to x86-64 machine IR with virtual registers, using the fast

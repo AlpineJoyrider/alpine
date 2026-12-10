@@ -632,6 +632,19 @@ private:
                 module_->set_target(*target);
                 continue;
             }
+            if (accept_word("cpu")) {
+                if (!at(token_kind::string)) {
+                    return error("expected the CPU name as a string");
+                }
+                const token& t = advance();
+                std::optional<alpine::cpu> c =
+                    t.text == "native" ? std::nullopt : alpine::cpu::parse(t.text);
+                if (!c) {
+                    return error_at(t, "unknown CPU '" + t.text + "'");
+                }
+                module_->set_cpu(*c);
+                continue;
+            }
             const token& start = peek();
             bool is_export = accept_word("export");
             bool is_extern = !is_export && accept_word("extern");

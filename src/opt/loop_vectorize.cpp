@@ -10,8 +10,9 @@
 //       br %c, body(%i2, %acc2...), exit(...)
 //
 // Every value the vector loop computes has the same lane width W (compares give masks of W-bit
-// lanes), and VF = 128 / W lanes fit a register. Each instruction of the body takes one of
-// these forms in the vector loop:
+// lanes), and VF = 128 / W lanes fit a register; with AVX2 (the module's CPU is x86-64-v3 or
+// later), VF = 256 / W for loops without compares, whose masks the backend keeps at 128 bits.
+// Each instruction of the body takes one of these forms in the vector loop:
 //
 // - Addresses, and the integer arithmetic on the induction variable they come from, stay
 //   scalar: they are computed for the first lane of each vector trip.
@@ -24,9 +25,9 @@
 //   allowing reassociation) accumulate VF partial results in a vector, combined after the
 //   loop by halving shuffles.
 //
-// The cost model is SSE2's: operations SSE2 has no instruction for (64-bit multiplies, shifts
-// by varying amounts, divisions) leave the loop alone, since the backend would split them
-// into one scalar operation per lane anyway.
+// The cost model is SSE2's (AVX2 has the same operations at 256 bits): operations SSE2 has no
+// instruction for (64-bit multiplies, shifts by varying amounts, divisions) leave the loop
+// alone, since the backend would split them into one scalar operation per lane anyway.
 //
 // The vector loop runs in front of the original, which finishes the last trips:
 //
@@ -597,7 +598,15 @@ bool vectorizer::analyze() {
     if (!any || width_ == 0) {
         return false;
     }
-    vf_ = 128 / width_;
+    // As many lanes as fit a register: 128 bits, or 256 with AVX2. Masks are 128 bits wide
+    // whatever the lanes they were made from, so loops that compare stay at 128 bits.
+    u32 bits = head_->parent()->parent()->cpu().vector_bits();
+    bool compares = std::ranges::any_of(can_vector_, [](const auto& entry) {
+        const lil::instruction* i = as_instruction(const_cast<lil::value*>(entry.first));
+        return entry.second && i != nullptr &&
+               (i->op() == lil::opcode::icmp || i->op() == lil::opcode::fcmp);
+    });
+    vf_ = (compares ? 128 : bits) / width_;
     // Reduction parameters are only read by their update.
     for (const auto& [v, ok] : can_vector_) {
         if (ok && reduction_param(v)) {
@@ -758,14 +767,16 @@ lil::value* vectorizer::identity(const reduction& r) {
 }
 
 /// Combines the lanes of v with the reduction's operation: halves the vector until one lane
-/// is left.
+/// is left. Each step moves the upper half of the lanes still in use down; the rest are
+/// poison.
 lil::value* vectorizer::reduce(const reduction& r, lil::value* v, lil::builder& b) {
     lil::type_table& types = m_->types();
     const lil::type* mask_type = types.vector(types.i32(), vf_);
     for (u32 half = vf_ / 2; half >= 1; half /= 2) {
         std::vector<lil::value*> lanes;
         for (u32 k = 0; k < vf_; ++k) {
-            lanes.push_back(m_->get_int(types.i32(), (k + half) % vf_));
+            lanes.push_back(k < half ? static_cast<lil::value*>(m_->get_int(types.i32(), k + half))
+                                     : m_->get_poison(types.i32()));
         }
         lil::value* moved =
             b.shuffle_vector(v, m_->get_poison(v->ty()), m_->get_vector(mask_type, lanes));
