@@ -816,13 +816,17 @@ void vectorizer::transform() {
         auto range = [&](const access* a) {
             lil::value* lo = scalar_at(a->pointer(), start, at_start, b, false);
             lil::value* hi = scalar_at(a->pointer(), bound_, at_end, b, false);
-            return std::pair{b.cast(lil::opcode::ptrtoint, lo, types.i64()),
-                             b.cast(lil::opcode::ptrtoint, hi, types.i64())};
+            // One statement each: the order of function arguments is unspecified, and the
+            // instructions must come out the same with every compiler.
+            lil::value* lo_int = b.cast(lil::opcode::ptrtoint, lo, types.i64());
+            lil::value* hi_int = b.cast(lil::opcode::ptrtoint, hi, types.i64());
+            return std::pair{lo_int, hi_int};
         };
         auto [xlo, xhi] = range(x);
         auto [ylo, yhi] = range(y);
-        lil::value* apart = b.binary(lil::opcode::or_, b.icmp(lil::int_predicate::ule, xhi, ylo),
-                                     b.icmp(lil::int_predicate::ule, yhi, xlo));
+        lil::value* below = b.icmp(lil::int_predicate::ule, xhi, ylo);
+        lil::value* above = b.icmp(lil::int_predicate::ule, yhi, xlo);
+        lil::value* apart = b.binary(lil::opcode::or_, below, above);
         ok = b.binary(lil::opcode::and_, ok, apart);
     }
     std::vector<lil::value*> scalar_args = inits;

@@ -174,9 +174,9 @@ exit:
 ; CHECK-NEXT:     %px.1 = ptradd %x, i64 %off.1
 ; CHECK-NEXT:     %6 = ptrtoint ptr %px to i64
 ; CHECK-NEXT:     %7 = ptrtoint ptr %px.1 to i64
-; CHECK-NEXT:     %8 = icmp.ule i64 %7, %4
-; CHECK-NEXT:     %9 = icmp.ule i64 %5, %6
-; CHECK-NEXT:     %10 = or i1 %9, %8
+; CHECK-NEXT:     %8 = icmp.ule i64 %5, %6
+; CHECK-NEXT:     %9 = icmp.ule i64 %7, %4
+; CHECK-NEXT:     %10 = or i1 %8, %9
 ; CHECK-NEXT:     %11 = and i1 %3, %10
 ; CHECK-NEXT:     br %11, body.vector.ph, body.scalar.ph(%i)
 ; CHECK-NEXT: body.vector.ph:
