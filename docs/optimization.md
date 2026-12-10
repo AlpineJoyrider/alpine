@@ -35,7 +35,7 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
 | `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes; more come in later parts of milestone 6 |
-| `O3` | the O2 pipeline with a larger inlining threshold and unrolling budget, and partial unrolling |
+| `O3` | the O2 pipeline with function specialization after `ipsccp`, a larger inlining threshold and unrolling budget, and partial unrolling |
 | `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, `loop-vectorize`, `loop-unroll` and `slp-vectorize`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
@@ -45,7 +45,8 @@ measured after they are simplified, and again after, so inlined code is simplifi
 context.
 
 From `O2` the interprocedural passes run between the two: `ipsccp` propagates constants into
-and out of functions, `globalopt` folds loads of globals that are never written and deletes
+and out of functions, at `O3` `function-specialize` copies functions for constants that only
+some calls pass, `globalopt` folds loads of globals that are never written and deletes
 globals that are never read, and `deadargelim` removes the parameters and results that this
 leaves unused. The inliner then measures callees that are already smaller.
 
@@ -310,6 +311,15 @@ call can come from elsewhere.
 
   A volatile access, or any other use of the address (passing it to a call, storing it,
   comparing it), counts as escaping.
+- **`function-specialize`** (`O3` only) copies a function for the constants that some of its
+  calls pass to parameters that decide something: an operand of a compare, the value a
+  `switch`, `br` or `select` tests, a shift or division amount, or a callee. The calls that
+  pass those constants call the copy, in which the parameters are replaced by them, and the
+  later simplification folds what they decide. Calls are grouped by the constants they pass;
+  the most common groups get copies, at most three per function of at most 300
+  instructions, and not when every call passes the same constants (`ipsccp` already handles
+  that). A recursive call in a copy that passes the copy's constants on calls the copy. The
+  parameters are then unused in the copies, and `deadargelim`, which runs next, removes them.
 - **`deadargelim`** removes parameters that the body never uses, from the function and from
   every call. When no call uses the result, the function returns `void` instead. A parameter
   that is only passed on to a recursive call still counts as used.
