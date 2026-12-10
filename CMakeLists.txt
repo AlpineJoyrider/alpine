@@ -82,6 +82,7 @@ add_library(alpine
   src/opt/loops.cpp
   src/opt/lsr.cpp
   src/opt/mem2reg.cpp
+  src/opt/memory_ssa.cpp
   src/opt/pass_manager.cpp
   src/opt/sccp.cpp
   src/opt/scev.cpp

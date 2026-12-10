@@ -1,15 +1,15 @@
-// Dead store elimination. A non-volatile store is deleted when nothing can read what it
-// wrote:
+// Dead store elimination, on memory SSA. A non-volatile store is deleted when nothing can
+// read what it wrote:
 //
-// - a later store in the same block overwrites every byte of it, and nothing in between may
-//   read those bytes;
-// - it writes to an alloca whose address does not escape, and no load from that alloca can
-//   run after it, on any path;
-// - it stores a value just loaded from the same address, with no write to it in between.
+// - on every path from it, a store that writes all of its bytes comes before anything that may
+//   read them, or the function returns and the bytes are in one of its allocas (which die on
+//   return). The paths are followed through the store's memory SSA users;
+// - it stores a value just loaded from the same address, with no write to it in between: the
+//   load and the store see the same version of those bytes.
 
 #include "memory.hpp"
 
-#include "alpine/lil/dominators.hpp"
+#include "alpine/opt/memory_ssa.hpp"
 #include "alpine/opt/passes.hpp"
 
 #include <algorithm>
@@ -45,10 +45,16 @@ public:
 
     preserved_analyses run(lil::function& f, analysis_manager& am) override {
         const alias_analysis& aa = am.get<aliases>(f);
+        const memory_ssa& mssa = am.get<memory_ssa_analysis>(f);
         std::unordered_set<lil::instruction*> dead;
-        overwritten(f, aa, dead);
-        unread_slots(f, aa, dead);
-        stores_of_loaded_values(f, aa, dead);
+        for (lil::basic_block& b : f.blocks()) {
+            for (lil::instruction& i : b.instructions()) {
+                if (plain_store(i) && mssa.access_of(&i) != nullptr && never_read(i, mssa, aa)) {
+                    dead.insert(&i);
+                }
+            }
+        }
+        stores_of_loaded_values(f, mssa, aa, dead);
         for (lil::instruction* s : dead) {
             s->erase_from_parent();
         }
@@ -56,98 +62,74 @@ public:
     }
 
 private:
-    /// Stores that a later store in the same block overwrites before anything reads them.
-    static void overwritten(lil::function& f, const alias_analysis& aa,
-                            std::unordered_set<lil::instruction*>& dead) {
-        for (lil::basic_block& b : f.blocks()) {
-            std::vector<memory_location> later;
-            for (lil::instruction* i = b.instructions().back(); i != nullptr; i = i->prev_node()) {
-                if (i->op() == lil::opcode::store) {
-                    memory_location loc = alias_analysis::location_of(*i);
-                    if (plain_store(*i) &&
-                        std::ranges::any_of(later, [&](const auto& o) { return covers(o, loc); })) {
-                        dead.insert(i);
-                        continue;
-                    }
-                    later.push_back(loc);
-                } else if (i->op() == lil::opcode::load || i->op() == lil::opcode::call) {
-                    std::erase_if(later, [&](const memory_location& o) {
-                        return detail::may_read(*i, o, aa);
-                    });
+    /// Most accesses a store's walk visits before giving up.
+    static constexpr usize walk_limit = 256;
+
+    /// Whether, on every path from s, its bytes are overwritten or die before anything may
+    /// read them.
+    static bool never_read(const lil::instruction& s, const memory_ssa& mssa,
+                           const alias_analysis& aa) {
+        memory_location loc = alias_analysis::location_of(s);
+        if (loc.size == 0) {
+            return false;
+        }
+        const lil::value* base = alias_analysis::decompose(loc.pointer).base;
+        bool local = base->kind() == lil::value_kind::instruction &&
+                     static_cast<const lil::instruction*>(base)->op() == lil::opcode::alloca;
+        memory_access* start = mssa.access_of(&s);
+        std::vector<memory_access*> work(start->users().begin(), start->users().end());
+        std::unordered_set<memory_access*> seen;
+        while (!work.empty()) {
+            memory_access* a = work.back();
+            work.pop_back();
+            if (!seen.insert(a).second) {
+                continue;
+            }
+            if (seen.size() > walk_limit) {
+                return false;
+            }
+            switch (a->which()) {
+            case memory_access::kind::entry:
+                break;
+            case memory_access::kind::use: {
+                const lil::instruction& i = *a->inst();
+                if (i.op() == lil::opcode::ret
+                        ? !local
+                        : aa.alias(alias_analysis::location_of(i), loc) != alias_result::no) {
+                    return false;
                 }
+                break;
+            }
+            case memory_access::kind::def: {
+                const lil::instruction& i = *a->inst();
+                if (a == start || (plain_store(i) && covers(alias_analysis::location_of(i), loc))) {
+                    break; // overwritten on this path
+                }
+                bool reads = i.op() == lil::opcode::load // volatile
+                                 ? aa.alias(alias_analysis::location_of(i), loc) != alias_result::no
+                                 : detail::may_read(i, loc, aa);
+                if (reads) {
+                    return false;
+                }
+                work.insert(work.end(), a->users().begin(), a->users().end());
+                break;
+            }
+            case memory_access::kind::phi:
+                // Past a merge the address must still name the same bytes.
+                if (!mssa.fixed_over(loc.pointer, a->block())) {
+                    return false;
+                }
+                work.insert(work.end(), a->users().begin(), a->users().end());
+                break;
             }
         }
+        return true;
     }
 
-    /// Stores to allocas that do not escape, when no load of the alloca can follow.
-    static void unread_slots(lil::function& f, const alias_analysis& aa,
-                             std::unordered_set<lil::instruction*>& dead) {
-        auto object_of = [&](const lil::value* pointer) -> const lil::value* {
-            const lil::value* base = alias_analysis::decompose(pointer).base;
-            bool slot = base->kind() == lil::value_kind::instruction &&
-                        static_cast<const lil::instruction*>(base)->op() == lil::opcode::alloca &&
-                        !aa.escapes(base);
-            return slot ? base : nullptr;
-        };
-        // Which slots each block reads, then which may be read after each block ends.
-        std::unordered_map<const lil::basic_block*, std::unordered_set<const lil::value*>> reads;
-        bool any = false;
-        for (lil::basic_block& b : f.blocks()) {
-            for (lil::instruction& i : b.instructions()) {
-                if (i.op() == lil::opcode::load) {
-                    if (const lil::value* o = object_of(i.operand(0))) {
-                        reads[&b].insert(o);
-                    }
-                } else if (i.op() == lil::opcode::store && object_of(i.operand(1)) != nullptr) {
-                    any = true;
-                }
-            }
-        }
-        if (!any) {
-            return;
-        }
-        std::unordered_map<const lil::basic_block*, std::unordered_set<const lil::value*>> live_in;
-        std::unordered_map<const lil::basic_block*, std::unordered_set<const lil::value*>> live_out;
-        std::vector<lil::basic_block*> backward;
-        for (lil::basic_block& b : f.blocks()) {
-            backward.insert(backward.begin(), &b);
-        }
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (lil::basic_block* bp : backward) {
-                lil::basic_block& b = *bp;
-                std::unordered_set<const lil::value*>& out = live_out[&b];
-                for (lil::basic_block* s : lil::successors(&b)) {
-                    for (const lil::value* o : live_in[s]) {
-                        out.insert(o);
-                    }
-                }
-                std::unordered_set<const lil::value*>& in = live_in[&b];
-                usize before = in.size();
-                in.insert(out.begin(), out.end());
-                in.insert(reads[&b].begin(), reads[&b].end());
-                changed |= in.size() != before;
-            }
-        }
-        for (lil::basic_block& b : f.blocks()) {
-            std::unordered_set<const lil::value*> live = live_out[&b];
-            for (lil::instruction* i = b.instructions().back(); i != nullptr; i = i->prev_node()) {
-                if (i->op() == lil::opcode::load) {
-                    if (const lil::value* o = object_of(i->operand(0))) {
-                        live.insert(o);
-                    }
-                } else if (plain_store(*i)) {
-                    const lil::value* o = object_of(i->operand(1));
-                    if (o != nullptr && !live.contains(o)) {
-                        dead.insert(i);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Stores of a value loaded from the same address, with no write to it in between.
-    static void stores_of_loaded_values(lil::function& f, const alias_analysis& aa,
+    /// Stores of a value loaded from the same address, with no write to it in between: the
+    /// nearest writes to those bytes above the load and above the store are the same.
+    static void stores_of_loaded_values(lil::function& f, const memory_ssa& mssa,
+                                        const alias_analysis& aa,
                                         std::unordered_set<lil::instruction*>& dead) {
         for (lil::basic_block& b : f.blocks()) {
             for (lil::instruction& s : b.instructions()) {
@@ -156,8 +138,10 @@ private:
                     continue;
                 }
                 auto* load = static_cast<lil::instruction*>(s.operand(0));
+                memory_access* load_access = mssa.access_of(load);
+                memory_access* store_access = mssa.access_of(&s);
                 if (load->op() != lil::opcode::load || load->has_flag(lil::flag::volatile_) ||
-                    load->parent() != &b) {
+                    load_access == nullptr || store_access == nullptr) {
                     continue;
                 }
                 memory_location from = alias_analysis::location_of(*load);
@@ -165,11 +149,8 @@ private:
                 if (aa.alias(from, to) != alias_result::must) {
                     continue;
                 }
-                bool written = false;
-                for (lil::instruction* x = load->next_node(); x != &s; x = x->next_node()) {
-                    written = written || (!dead.contains(x) && detail::may_write(*x, to, aa));
-                }
-                if (!written) {
+                if (mssa.clobbering(store_access->defining(), to, aa) ==
+                    mssa.clobbering(load_access->defining(), to, aa)) {
                     dead.insert(&s);
                 }
             }

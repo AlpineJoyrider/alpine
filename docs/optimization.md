@@ -106,6 +106,26 @@ Besides `opt::dominators`, passes can ask the analysis manager for:
     compared) aliases nothing that is not derived from it, and no call can access it.
 
   `gvn` and `dse` use it.
+- **`opt::memory_ssa_analysis`** (`opt::memory_ssa`, in `alpine/opt/memory_ssa.hpp`): memory
+  SSA. It treats memory as one SSA variable with versions:
+  - the entry version is memory as the function finds it;
+  - a *def* is an instruction that may change memory (a store, a call, or a volatile load) and
+    makes a new version;
+  - a *use* reads a version without changing it. That is a load, or a `ret`, which hands
+    memory back to the caller;
+  - a *phi* merges the versions that arrive at a block.
+
+  Phis go at the iterated dominance frontier of the blocks with defs. A walk over the
+  dominator tree then links each access to the version before it, and each version to its
+  users. `clobbering(version, location)` walks up from a version to the nearest def that may
+  write the location. It passes a phi only when every incoming path leads to the same def,
+  ignoring paths that only come back around to the phi. It also passes a phi only when the
+  location's pointer is defined in a block that strictly dominates the phi's block. Otherwise
+  the walk could cross a back edge and compare the address with the stores of an earlier
+  trip, where the same SSA pointer names other bytes. `print()` writes the function with each
+  version noted, as `; 3 = def(1)`, `; use(3)` and `; 1 = phi(entry: 2, loop: 3)`. It does not
+  follow changes to the function, so a pass that changes memory instructions rebuilds it. `dse`
+  and `licm` use it.
 
 Loop passes also use **`opt::scalar_evolution`** (in `alpine/opt/scev.hpp`), built for one
 loop with a preheader and a single latch rather than through the analysis manager:
@@ -234,15 +254,25 @@ At O2 and above, `gvn` replaces `cse`.
 
 ### `dse`: dead store elimination
 
-Deletes a non-volatile store when nothing can read what it wrote:
+Deletes a non-volatile store when nothing can read what it wrote. Both rules work on memory
+SSA, so they reach across blocks:
 
-1. A later store in the same block writes every byte it wrote, and nothing in between may read
-   them (a load that may overlap, or a call that may access them).
-2. It writes to an alloca whose address does not escape, and no load from that alloca can run
-   after it on any path. A backward data-flow analysis over the CFG finds which allocas may
-   still be read at the end of each block. Calls cannot read such allocas.
-3. It stores a value that was loaded from the same address in the same block, with nothing in
-   between that may write it.
+1. **On every path from the store, its bytes are overwritten or die before anything may read
+   them.** The pass follows the store's memory SSA users, and through defs and phis their
+   users in turn:
+   - a path ends at a store that writes every byte;
+   - a path also ends at the store itself, reached again around a loop;
+   - a return ends a path when the bytes are in one of the function's allocas, which die on
+     return. Otherwise a return reads them;
+   - a load that may overlap, a call that may access the bytes, or a volatile load keeps the
+     store;
+   - the walk crosses a phi only when the store's pointer is defined above it. Inside a loop,
+     the next trip's store through the same SSA pointer may write other bytes.
+
+   This covers a store overwritten later in its block, one overwritten on both sides of a
+   branch or after a loop that does not touch it, and a stack slot that is never read again.
+2. **It stores a value loaded from the same address, with no write to it in between.** The
+   nearest write to those bytes above the load and above the store is the same.
 
 LIL has no `memcpy` instruction: a copy of a struct is an aggregate load and store, so GVN and
 DSE together do the work of a memcpy optimizer. A load from a temporary that a struct was
@@ -412,13 +442,30 @@ Moves instructions whose operands are all defined outside the loop to the end of
 preheader, innermost loops first, so an instruction can leave several loops in one run:
 
 - pure instructions that cannot trap (divisions by a value that may be zero or -1 stay);
-- loads that nothing in the loop may write (no store that may overlap them, no call that may
-  access them), when running them in the preheader is safe: the load is in the header before
-  anything that may trap or call, so it runs whenever the preheader does, or it reads inside a
-  global or alloca at a constant offset, which always exists.
+- loads that nothing in the loop may write, when running them in the preheader is safe. On
+  memory SSA, the nearest write to their bytes above the load (`clobbering`) is outside the
+  loop. Running in the preheader is safe when the load is in the header before anything that
+  may trap or call, so it runs whenever the preheader does, or when it reads inside a global
+  or alloca at a constant offset, which always exists.
 
 A load inside a branch of the loop body may only run on some iterations, possibly none, and
 could fault where the original never did: it stays (but see `loop-rotate`).
+
+**Scalar promotion.** Then, for each loop with dedicated exits, LICM tries each invariant
+address the loop stores to. That works when every access to the address in the loop is a
+plain load or store of it, all of one type, and no other access or call in the loop may touch
+its bytes. The value is then loaded in the preheader and stored back at the start of every
+exit block. In between, the loop works on a new stack slot, which `mem2reg` (run right after)
+turns into block parameters, so a global counter lives in a register for the whole loop. The
+preheader's load and the exits' stores must be safe even on paths where the loop did not
+access the address. That holds when:
+
+- the address is inside a global (not `const`) or alloca at a constant offset; or
+- the loop makes no calls, the first instruction of the header that may trap is an access to
+  the address, and the header stores to it. Then entering the loop always reads the address,
+  and leaving it always comes after a store.
+
+Each loop promotes up to 8 addresses.
 
 ### `loop-rotate`: loop rotation
 

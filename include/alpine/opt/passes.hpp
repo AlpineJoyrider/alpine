@@ -3,6 +3,7 @@
 #include "alpine/lil/dominators.hpp"
 #include "alpine/opt/alias.hpp"
 #include "alpine/opt/loops.hpp"
+#include "alpine/opt/memory_ssa.hpp"
 #include "alpine/opt/pass.hpp"
 
 namespace alpine::opt {
@@ -32,12 +33,22 @@ struct aliases {
     static result run(lil::function& f, analysis_manager&) { return alias_analysis(f); }
 };
 
+/// Memory SSA, built over the cached dominator tree.
+struct memory_ssa_analysis {
+    using result = memory_ssa;
+    static constexpr bool cfg_only = false;
+    static result run(lil::function& f, analysis_manager& am) {
+        return memory_ssa(f, am.get<dominators>(f));
+    }
+};
+
 // Transformations. Each is also registered under its name for textual pipelines.
 
 /// "cse": reuses the result of an identical pure instruction that dominates.
 [[nodiscard]] std::unique_ptr<function_pass> create_cse();
-/// "dse": deletes stores that are overwritten before anything reads them, stores to allocas
-/// that are never read again, and stores of a value just loaded from the same address.
+/// "dse": on memory SSA, deletes stores whose bytes are overwritten (or die, for allocas) on
+/// every path before anything may read them, and stores of a value just loaded from the same
+/// address.
 [[nodiscard]] std::unique_ptr<function_pass> create_dse();
 /// "gvn": global value numbering. Replaces pure instructions and loads whose value a
 /// dominating instruction already computed, and values available in the predecessors of a
@@ -53,7 +64,8 @@ struct aliases {
 /// block to a copy of the block that jumps straight to the successor.
 [[nodiscard]] std::unique_ptr<function_pass> create_jump_threading();
 /// "licm": moves loop-invariant pure instructions, and loads nothing in the loop may change,
-/// to the loop's preheader (creating preheaders where needed).
+/// to the loop's preheader (creating preheaders where needed), and keeps addresses only the
+/// loop accesses in registers through the loop (scalar promotion).
 [[nodiscard]] std::unique_ptr<function_pass> create_licm();
 /// "loop-rotate": turns loops that test at the top into loops that test at the bottom, behind
 /// a copy of the test.
