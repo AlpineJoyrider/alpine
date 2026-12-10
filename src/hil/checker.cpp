@@ -803,6 +803,27 @@ private:
             }
             return t_.void_type();
         }
+        case intrinsic_kind::cpu_has: {
+            // The argument is a feature name, not an expression.
+            if (i.args.size() != 1 || i.args[0]->kind != expr_kind::name) {
+                error(i.location, "@cpu_has takes one feature name, as in @cpu_has(avx2)");
+                return t_.error();
+            }
+            std::string_view name = i.args[0]->as<name_expr>().name;
+            for (const cpu_feature& f : cpu_features()) {
+                if (f.name == name) {
+                    i.args[0]->ty = t_.boolean();
+                    return t_.boolean();
+                }
+            }
+            std::string known;
+            for (const cpu_feature& f : cpu_features()) {
+                known += (known.empty() ? "" : ", ") + std::string(f.name);
+            }
+            error(i.args[0]->location,
+                  "unknown CPU feature '" + std::string(name) + "'; @cpu_has knows " + known);
+            return t_.error();
+        }
         case intrinsic_kind::va_arg: {
             const type* t = resolve_value(i.type_arg, "@va_arg");
             if (!expect_args(i, 1)) {

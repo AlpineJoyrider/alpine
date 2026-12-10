@@ -90,6 +90,12 @@ reaches the first variadic argument; on x86-64 SysV that is the 24-byte
 arguments is ordinary code on that structure, as the C ABI describes. Passes treat the call like
 any call to an unknown function; the backend expands it in place and emits no symbol for it.
 
+Three more built-ins read the CPU, and passes may remove them when their result is unused:
+`i32 @alpine.cpuid(i32 leaf, i32 subleaf, i32 register)` (register a constant, 0 to 3 for eax,
+ebx, ecx, edx), `i64 @alpine.xgetbv(i32 index)` (only valid when cpuid reports OSXSAVE), and
+`i1 @alpine.cpu_at_least(i32 level)`, true when the module's `cpu` is at least that x86-64
+level; it folds to a constant.
+
 ## Constants
 
 Integer literals are decimal or `0x` hex and may be negative; they take the type the operand

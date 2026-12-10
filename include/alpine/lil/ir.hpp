@@ -361,6 +361,23 @@ private:
 /// { i32 gp_offset, i32 fp_offset, ptr overflow_arg_area, ptr reg_save_area }). Reading the
 /// arguments is ordinary code on that structure, as the C ABI describes.
 inline constexpr std::string_view va_start_name = "alpine.va_start";
+/// `i32 @alpine.cpuid(i32 leaf, i32 subleaf, i32 register)`: one register of the x86 cpuid
+/// instruction's result, where register is a constant: 0 for eax, 1 ebx, 2 ecx, 3 edx.
+inline constexpr std::string_view cpuid_name = "alpine.cpuid";
+/// `i64 @alpine.xgetbv(i32 index)`: the extended control register index (XCR0 for 0), which
+/// says which register state the operating system saves. Only valid when cpuid reports
+/// OSXSAVE.
+inline constexpr std::string_view xgetbv_name = "alpine.xgetbv";
+/// `i1 @alpine.cpu_at_least(i32 level)`: whether the module's CPU (see module::cpu) is at
+/// least the given x86-64 level, a constant. Folds to a constant once the CPU is known.
+inline constexpr std::string_view cpu_at_least_name = "alpine.cpu_at_least";
+
+/// Whether f is one of the built-in functions above, which the backends expand in place and
+/// emit no symbol for.
+[[nodiscard]] inline bool is_builtin_name(std::string_view name) {
+    return name == va_start_name || name == cpuid_name || name == xgetbv_name ||
+           name == cpu_at_least_name;
+}
 
 class function final : public global_value {
 public:
