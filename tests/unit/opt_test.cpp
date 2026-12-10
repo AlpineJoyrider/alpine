@@ -127,6 +127,7 @@ ALPINE_TEST(opt, parse_pipeline) {
                                                                      "loop-unswitch",
                                                                      "loop-vectorize",
                                                                      "mem2reg",
+                                                                     "partial-inline",
                                                                      "sccp",
                                                                      "simplify-cfg",
                                                                      "slp-vectorize",
@@ -176,6 +177,11 @@ ALPINE_TEST(opt, parse_pipeline) {
     REQUIRE(spec != o3.end());
     CHECK(*(spec - 1) == "ipsccp");
     CHECK(std::ranges::find(o2, "function-specialize") == o2.end());
+    // O3 also splits off early-return tests right before the inliner.
+    auto partial = std::ranges::find(o3, "partial-inline");
+    REQUIRE(partial != o3.end());
+    CHECK(*(partial + 1) == "inline-cost");
+    CHECK(std::ranges::find(o2, "partial-inline") == o2.end());
     CHECK(std::ranges::find(os, "licm") != os.end());
     CHECK(std::ranges::find(os, "indvars") != os.end());
 }

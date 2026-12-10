@@ -95,6 +95,12 @@ entry:
     ret %v
 }
 
+; Marked noinline: left alone, however small.
+noinline func @keep(i64 %x) -> i64 {
+entry:
+    ret %x
+}
+
 export func @main(i64 %x) -> i64 {
 entry:
     %a = call i64 @abs(i64 %x)
@@ -104,11 +110,13 @@ entry:
     %e = call i64 @twice(i64 %d)
     %f = call i64 @external(i64 %e)
     %p = call {i32, i32} @pair(i32 1)
+    %k = call i64 @keep(i64 %f)
     call void @print_i64(i64 %f)
     ret %f
 }
 
-; The internal callees that were inlined everywhere are gone; @count, @big and @pair stay.
+; The internal callees that were inlined everywhere are gone; @count, @big, @pair and @keep
+; stay.
 ; CHECK-NOT: func @abs
 ; CHECK-NOT: func @via_memory
 ; CHECK: func @count(i64 %n) -> i64 {
@@ -116,6 +124,7 @@ entry:
 ; CHECK: func @big(i64 %x) -> i64 {
 ; CHECK: export func @twice(i64 %x) -> i64 {
 ; CHECK: func @pair(i32 %a) -> {i32, i32} {
+; CHECK: noinline func @keep(i64 %x) -> i64 {
 ; CHECK: export func @main(i64 %x) -> i64 {
 ; CHECK-NEXT: entry:
 ; CHECK-NEXT:     %slot = alloca i64
@@ -145,3 +154,4 @@ entry:
 ; CHECK: twice.ret(i64 %e):
 ; CHECK-NEXT:     %f = call i64 @external(i64 %e)
 ; CHECK-NEXT:     %p = call {i32, i32} @pair(i32 1)
+; CHECK-NEXT:     %k = call i64 @keep(i64 %f)

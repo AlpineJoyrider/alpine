@@ -1,0 +1,5 @@
+; RUN: verify-fail
+
+noinline global @g : i32 = 0
+
+; CHECK: error: expected 'func' after 'noinline'

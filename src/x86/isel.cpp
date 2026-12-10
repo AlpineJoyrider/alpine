@@ -1,3 +1,4 @@
+#include "alpine/lil/dominators.hpp"
 #include "alpine/x86/codegen.hpp"
 #include "alpine/x86/x86.hpp"
 
@@ -531,11 +532,21 @@ private:
             values_[a] = v;
         }
 
+        // Blocks are selected in reverse post-order, so that each value is selected before its
+        // uses even when a block comes before its dominator in the layout (as the inliner can
+        // leave them); unreachable blocks follow in layout order. The machine blocks keep the
+        // layout order.
+        lil::dominator_tree dom(f);
+        std::vector<const lil::basic_block*> order(dom.reverse_post_order().begin(),
+                                                   dom.reverse_post_order().end());
         for (const lil::basic_block& b : f.blocks()) {
-            if (&b != f.entry()) {
-                block_ = blocks_.at(&b);
+            if (!dom.reachable(&b)) {
+                order.push_back(&b);
             }
-            for (const lil::instruction& i : b.instructions()) {
+        }
+        for (const lil::basic_block* b : order) {
+            block_ = blocks_.at(b);
+            for (const lil::instruction& i : b->instructions()) {
                 if (auto r = select(i); !r) {
                     return r;
                 }

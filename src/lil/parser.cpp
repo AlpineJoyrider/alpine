@@ -635,11 +635,15 @@ private:
             const token& start = peek();
             bool is_export = accept_word("export");
             bool is_extern = !is_export && accept_word("extern");
+            bool noinline = accept_word("noinline");
             if (at_word("func")) {
                 advance();
                 if (!parse_function_header(start, is_export, is_extern)) {
                     return false;
                 }
+                functions_.back().fn->set_noinline(noinline);
+            } else if (noinline) {
+                return error("expected 'func' after 'noinline'");
             } else if (at_word("global") || at_word("const")) {
                 bool is_const = advance().text == "const";
                 if (!parse_global_header(start, is_export, is_extern, is_const)) {

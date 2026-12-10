@@ -370,9 +370,14 @@ public:
     [[nodiscard]] source_location location() const { return location_; }
     void set_location(source_location l) { location_ = l; }
 
+    /// Whether the inliner must leave calls to this function alone (`noinline`).
+    [[nodiscard]] bool is_noinline() const { return noinline_; }
+    void set_noinline(bool v) { noinline_ = v; }
+
 private:
     friend class module;
 
+    bool noinline_ = false;
     const type* signature_;
     std::vector<argument*> args_;
     intrusive_list<basic_block> blocks_;
