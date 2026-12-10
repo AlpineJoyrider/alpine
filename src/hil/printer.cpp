@@ -137,6 +137,9 @@ private:
                 out_ += i == 0 ? "" : ", ";
                 print_type(t->params[i]);
             }
+            if (t->variadic) {
+                out_ += t->params.empty() ? "..." : ", ...";
+            }
             out_ += ")";
             if (t->element != nullptr) {
                 out_ += " -> ";
@@ -197,6 +200,9 @@ private:
                 if (!f->params[i]->name.empty()) {
                     out_ += " " + std::string(f->params[i]->name);
                 }
+            }
+            if (f->is_variadic) {
+                out_ += f->params.empty() ? "..." : ", ...";
             }
             out_ += ")";
             if (f->body == nullptr) {

@@ -1,0 +1,5 @@
+// RUN: fail
+// "..." must be the last parameter.
+
+extern void first(..., i32 n);
+// CHECK: 4:22: error: expected ')', found ','

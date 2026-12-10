@@ -28,11 +28,11 @@ struct token {
     source_location location;
 };
 
-constexpr std::array<std::string_view, 51> punctuators = {
-    "<<=", ">>=", "+%=", "-%=", "*%=", "+%", "-%", "*%", "->", "..", "<<", ">>", "<=",
-    ">=",  "==",  "!=",  "&&",  "||",  "+=", "-=", "*=", "/=", "%=", "&=", "|=", "~=",
-    "(",   ")",   "{",   "}",   "[",   "]",  ",",  ";",  ":",  ".",  "^",  "?",  "=",
-    "<",   ">",   "+",   "-",   "*",   "/",  "%",  "&",  "|",  "~",  "!",  "@"};
+constexpr std::array<std::string_view, 52> punctuators = {
+    "...", "<<=", ">>=", "+%=", "-%=", "*%=", "+%", "-%", "*%", "->", "..", "<<", ">>",
+    "<=",  ">=",  "==",  "!=",  "&&",  "||",  "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+    "~=",  "(",   ")",   "{",   "}",   "[",   "]",  ",",  ";",  ":",  ".",  "^",  "?",
+    "=",   "<",   ">",   "+",   "-",   "*",   "/",  "%",  "&",  "|",  "~",  "!",  "@"};
 
 constexpr std::array<std::string_view, 17> keywords = {
     "struct", "union", "enum",     "extern", "export", "const", "if",    "else", "while",
@@ -466,6 +466,10 @@ private:
         expect_punct("(");
         if (!is_punct(")")) {
             do {
+                if (accept_punct("...")) {
+                    f->is_variadic = true;
+                    break; // must be last
+                }
                 type_expr* t = parse_type();
                 if (t == nullptr) {
                     return false;
@@ -613,6 +617,10 @@ private:
         }
         if (!is_punct(")")) {
             do {
+                if (accept_punct("...")) {
+                    f->variadic = true;
+                    break; // must be last
+                }
                 type_expr* p = parse_type();
                 if (p == nullptr) {
                     return nullptr;

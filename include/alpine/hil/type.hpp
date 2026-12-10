@@ -91,6 +91,8 @@ public:
     // Functions.
     [[nodiscard]] const type* return_type() const { return element_; }
     [[nodiscard]] std::span<const type* const> params() const { return params_; }
+    /// A C variadic function, fun(A, ...): calls may pass more arguments after the params.
+    [[nodiscard]] bool is_variadic() const { return variadic_; }
 
     [[nodiscard]] std::string to_string() const;
 
@@ -110,6 +112,7 @@ private:
     struct_decl* decl_ = nullptr;
     enum_decl* enum_ = nullptr;
     std::vector<const type*> params_;
+    bool variadic_ = false;
 };
 
 /// Creates and uniques HIL types. Each hil::module has its own table.
@@ -136,8 +139,8 @@ public:
     [[nodiscard]] const type* structure(struct_decl* decl);
     /// An enum whose backing integer type is known.
     [[nodiscard]] const type* enumeration(enum_decl* decl, const type* backing);
-    [[nodiscard]] const type* function(const type* return_type,
-                                       std::span<const type* const> params);
+    [[nodiscard]] const type* function(const type* return_type, std::span<const type* const> params,
+                                       bool variadic = false);
 
     /// The width of usize and isize, from the module's target.
     [[nodiscard]] u32 pointer_bits() const { return pointer_bits_; }
@@ -161,7 +164,8 @@ private:
     std::map<std::pair<const type*, u64>, const type*> vectors_;
     std::map<struct_decl*, const type*> structs_;
     std::map<enum_decl*, const type*> enums_;
-    std::map<std::vector<const type*>, const type*> functions_; ///< Key: return type, then params.
+    std::map<std::vector<const type*>, const type*> functions_; ///< Key: return type, then params,
+                                                                ///< then null if variadic.
 };
 
 } // namespace alpine::hil
