@@ -325,6 +325,12 @@ private:
         if (accept_word("struct")) {
             return parse_struct(start, false);
         }
+        // 'packed' is not reserved: it only has a meaning before 'struct'.
+        if (is_word("packed") && is_word("struct", 1)) {
+            advance();
+            advance();
+            return parse_struct(start, false, true);
+        }
         if (accept_word("union")) {
             return parse_struct(start, true);
         }
@@ -374,7 +380,7 @@ private:
         return true;
     }
 
-    bool parse_struct(source_location start, bool is_union) {
+    bool parse_struct(source_location start, bool is_union, bool is_packed = false) {
         auto name = expect_name(is_union ? "a union name" : "a struct name");
         if (!name) {
             return false;
@@ -382,11 +388,13 @@ private:
         (void)start;
         auto* s = m_.make<struct_decl>(name->location, name->text);
         s->is_union = is_union;
+        s->is_packed = is_packed;
         if (!expect_punct("{")) {
             return false;
         }
-        if (is_union && is_punct("}")) {
-            return error(peek().location, "a union needs at least one field");
+        if ((is_union || is_packed) && is_punct("}")) {
+            return error(peek().location, is_union ? "a union needs at least one field"
+                                                   : "a packed struct needs at least one field");
         }
         while (!accept_punct("}")) {
             type_expr* t = parse_type();

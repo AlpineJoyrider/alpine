@@ -65,6 +65,10 @@ bool type::is_union() const {
     return kind_ == type_kind::structure && decl_->is_union;
 }
 
+bool type::is_packed() const {
+    return kind_ == type_kind::structure && decl_->is_packed;
+}
+
 type* type_table::make(type_kind kind) {
     type* t = arena_.make<type>(type());
     t->kind_ = kind;

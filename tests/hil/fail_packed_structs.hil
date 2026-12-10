@@ -1,0 +1,27 @@
+// RUN: fail
+// Packed struct errors.
+
+packed struct Bad { f32 x; ^u8 p; }
+packed struct Huge { u65535 a; u1 b; }
+packed struct P { u3 a; u5 b; }
+struct Plain { i32 n; }
+
+export i32 main() {
+    P p = P{a: 9};
+    ^u3 q = &p.a;
+    u16 wide = p as u16;
+    P r = 7 as u8 as P;
+    bool lt = p < r;
+    Plain s = Plain{1};
+    bool same = s == s;
+    return 0;
+}
+
+// CHECK: 4:21: error: a packed struct field must be an integer, bool, enum or packed struct, not 'f32'
+// CHECK: 4:28: error: a packed struct field must be an integer, bool, enum or packed struct, not '^u8'
+// CHECK: 5:15: error: packed struct 'Huge' has 65536 bits; the limit is 65535
+// CHECK: 10:16: error: the literal 9 does not fit in 'u3'
+// CHECK: 11:13: error: cannot take the address of a field of a packed struct
+// CHECK: 12:18: error: cannot cast 'P' to 'u16'; 'P' converts only to and from integers of its 8 bits
+// CHECK: 14:17: error: values of type 'P' cannot be compared with '<'
+// CHECK: 16:19: error: values of type 'Plain' cannot be compared with '=='

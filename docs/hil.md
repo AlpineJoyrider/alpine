@@ -35,6 +35,7 @@ export i32 main() {
 - String literals use the same escapes: `\n \t \r \0 \\ \' \" \xHH`.
 - Keywords: `struct union enum extern export const if else while for break continue return as
   true false null fun`. Type names such as `i32` and `bool` cannot be used as names either.
+  `packed` is a keyword only before `struct`.
 
 ## Types
 
@@ -53,7 +54,9 @@ export i32 main() {
 | `^fun(A, B) -> R` | A pointer to a function. `-> R` is left out for void. |
 | `Name` | A struct, union or enum declared with that name. |
 
-Structs are laid out like C structs: fields in order, each at its natural alignment. Unions
+Structs are laid out like C structs: fields in order, each at its natural alignment. Packed
+structs are bit fields of one integer: their fields follow each other bit by bit, the first in
+the lowest bits, and the struct is stored and passed like an integer of the total width. Unions
 put every field at offset 0; their size is the largest field's, rounded up to the largest
 alignment. Enums are stored as their integer type.
 
@@ -68,6 +71,13 @@ struct Node {                       // a struct
 union Number {                      // every field at offset 0
     i64 integer;
     f64 real;
+}
+
+packed struct Header {              // 16 bits, stored like a u16
+    u4 version;                     // bits 0 to 3
+    Color color;                    // bits 4 to 11
+    bool urgent;                    // bit 12
+    u3 spare;                       // bits 13 to 15
 }
 
 enum Color : u8 {                   // stored as a u8; i32 when ': T' is left out
@@ -159,6 +169,11 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   at most one field, `Number{real: 1.5}`; the other bytes are zero.
 - **Unions** are untagged: `u.real = 1.5` writes that field's bytes, and reading another field
   reads the bytes that are there, as with a bit cast. Copying a union copies all of its bytes.
+- **Packed structs** use the same literals and field syntax as structs. Their fields are
+  integers, `bool`s, enums or packed structs. Fields can be read and assigned, but their
+  address cannot be taken. Assigning a field reads the whole integer, replaces the field's bits
+  and writes it back. `==` and `!=` compare all the bits, and `as` converts to and from an
+  integer of exactly the struct's width.
 - **Enum members** are written `Color.red`. An enum is its own type: it is not an integer, and
   integers are not enums, without `as`.
 - **Strings** are `^const u8` pointers to the bytes followed by a zero byte. Equal strings
@@ -182,6 +197,7 @@ Everything else needs `as`:
 | pointer | pointer | The same address, with any pointee and qualifiers. |
 | enum | integer | The member's value, converted like an integer of the enum's type. |
 | integer | enum | Converted to the enum's integer type. Any value is allowed, not only members. |
+| packed struct | integer, integer | packed struct | The same bits; the integer must have the struct's width. |
 | pointer | integer, integer | pointer | The address as a number, and back. |
 
 ## Values in memory
@@ -193,7 +209,7 @@ values.
 
 ## Not yet supported
 
-Slices (`[]T`), packed structs, SIMD vectors, variadic functions, pointers
+Slices (`[]T`), SIMD vectors, variadic functions, pointers
 inside global aggregates, memory safety checks (`safety=checks`), and `@cpu_has`. They are part of the design and come in later
 milestones.
 

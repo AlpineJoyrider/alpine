@@ -18,6 +18,7 @@ union U3 { [3]f32 v; i64 n; }          // INTEGER, then SSE (only v reaches the 
 struct SU { i32 tag; UF u; }           // INTEGER, SSE
 union UBig { [5]i32 v; i64 n; }        // 24 bytes: MEMORY
 enum Mode : u8 { off, on = 7 }
+packed struct PK { u4 lo; u12 hi; }    // passed like a u16
 
 export I2 swap_i2(I2 s) { return I2{s.b, s.a}; }
 export D2 scale_d2(D2 s, f64 k) { return D2{s.x * k, s.y * k}; }
@@ -35,6 +36,7 @@ export UI ui(UI u) { return UI{n: u.n + 1}; }
 export U3 rev_u3(U3 u) { return U3{v: [3]f32{u.v[2], u.v[1], u.v[0]}}; }
 export SU su(SU s) { return SU{s.tag + 1, UF{a: s.u.a + 1.0}}; }
 export UBig ubig(UBig u) { return UBig{v: [5]i32{u.v[4], u.v[3], u.v[2], u.v[1], u.v[0]}}; }
+export PK pk(PK p, i32 k) { return PK{lo: p.lo + 1, hi: p.hi + k as u12}; }
 export Mode flip(Mode m) { if (m == Mode.on) { return Mode.off; } return Mode.on; }
 
 // Six I2 fill rdi..r9, so the seventh goes on the stack, and Mixed, which needs an integer
