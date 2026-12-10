@@ -36,7 +36,7 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | `O1` | simplification, `inline`, simplification |
 | `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes; more come in later parts of milestone 6 |
 | `O3` | the O2 pipeline with a larger inlining threshold and unrolling budget, and partial unrolling |
-| `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, `loop-vectorize` and `loop-unroll`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
+| `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, `loop-vectorize`, `loop-unroll` and `slp-vectorize`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
 `simplify-cfg`. From `O2` it also has `sroa` in front of `mem2reg`, `tailcallelim` after
@@ -52,12 +52,14 @@ leaves unused. The inliner then measures callees that are already smaller.
 The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, `indvars`, `loop-vectorize`,
 `loop-unroll`, then a
 cleanup: `sccp`, `simplify-cfg`, `instcombine`, `jump-threading`, `simplify-cfg`, `gvn`, `dse`,
-and finally `loop-strength-reduce`, `dce`, `simplify-cfg`. Rotation comes first so that the
+then `slp-vectorize`, and finally `loop-strength-reduce`, `dce`, `simplify-cfg`. Rotation comes first so that the
 first block of each loop runs whenever the loop does, which lets LICM move its loads out;
 unswitching comes after LICM, which may have made a condition invariant. `indvars` runs before
 unrolling so that loops it deletes are not unrolled, and the cleanup folds the unrolled copies.
-The vectorizer comes before unrolling, which would otherwise copy the body it needs to see as
-one trip; the vector loop it makes can then be unrolled.
+The loop vectorizer comes before unrolling, which would otherwise copy the body it needs to
+see as one trip; the vector loop it makes can then be unrolled. The SLP vectorizer comes after
+the cleanup, when unrolled copies and inlined code have been simplified and stores that are
+overwritten have been removed.
 Strength reduction comes last, because the multiplications it replaces are what GVN and
 instcombine simplify best.
 
@@ -467,6 +469,33 @@ scalar.ph(...): the original loop from there
 Values the loop passes out (the induction variable before or after its step, reductions and
 invariants) are computed in `middle` for the exit. The pass runs at `O2` and `O3`, not when
 optimizing for size.
+
+### `slp-vectorize`: straight-line vectorization
+
+Turns groups of scalar operations in one block that do the same thing to neighboring memory
+into vector operations. Seeds are VF stores (VF = 128 / W for W-bit integers, `f32` or `f64`)
+to consecutive addresses: the same base and non-constant offsets, with constant offsets one
+element apart. Each store of a block starts a seed with the nearest stores to the next
+elements.
+
+From the stored values a tree of bundles grows through the operands, one value per lane:
+
+- Instructions of the same block with the same opcode, type and flags, each used only by its
+  own lane of the bundle above, become one vector instruction. The operations are those of
+  `loop-vectorize` without compares, selects and casts. For commutative operations, the
+  operands of each lane are swapped if that lines them up better with the previous lane's (a
+  load of the next element counts most).
+- Loads from consecutive addresses become one vector load.
+- Constants become a vector constant, one value in every lane is splatted, and anything else
+  is gathered with `insertelement`, one per lane. Bundles deeper than 12 are gathered.
+
+The tree is vectorized when it has fewer instructions than the scalar code it replaces.
+Each vector instruction goes where the last scalar of its bundle was, and the vector store
+where the last store of the seed was. That moves loads down to the last load of their bundle
+and the seed's stores down to the last of them, so the pass checks with alias analysis that
+no store in between overlaps a moved load, no access in between overlaps a moved store, and
+every load of the tree that came after one of the seed's stores does not overlap it. It also
+refuses a seed with a call anywhere among them. The scalar code left unused is deleted.
 
 ### `loop-strength-reduce`: strength reduction
 

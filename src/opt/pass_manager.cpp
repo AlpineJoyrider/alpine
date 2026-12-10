@@ -92,6 +92,7 @@ const std::map<std::string_view, factory>& registry() {
         {"mem2reg", function_pass_factory<create_mem2reg>()},
         {"sccp", function_pass_factory<create_sccp>()},
         {"simplify-cfg", function_pass_factory<create_simplify_cfg>()},
+        {"slp-vectorize", function_pass_factory<create_slp_vectorize>()},
         {"sroa", function_pass_factory<create_sroa>()},
         {"tailcallelim", function_pass_factory<create_tailcallelim>()},
     };
@@ -123,7 +124,8 @@ void add_simplification(pass_manager& pm, level l) {
 /// The loop pipeline of O2 and above, after inlining: rotate loops so their first block always
 /// runs, move invariant code out, unswitch (not when optimizing for size), simplify induction
 /// variables and delete dead loops, vectorize and unroll (not for size; unroll partially too at
-/// O3), clean up, and finally strength-reduce what is left in the loops.
+/// O3), clean up, vectorize straight-line code (not for size), and finally strength-reduce what is
+/// left in the loops.
 void add_loop_passes(pass_manager& pm, level l) {
     bool size = l == level::os || l == level::oz;
     pm.add(create_loop_rotate());
@@ -144,6 +146,9 @@ void add_loop_passes(pass_manager& pm, level l) {
     pm.add(create_simplify_cfg());
     pm.add(create_gvn());
     pm.add(create_dse());
+    if (!size) {
+        pm.add(create_slp_vectorize());
+    }
     pm.add(create_lsr());
     pm.add(create_dce());
     pm.add(create_simplify_cfg());

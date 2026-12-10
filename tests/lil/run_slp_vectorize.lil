@@ -1,0 +1,772 @@
+; RUN: run @main 6
+; The SLP vectorizer, checked at every level against the interpreter at O0. Each kernel does
+; the same thing to every element of a small group in straight-line code: element-wise
+; arithmetic of two arrays (operands in either order), with a constant per lane, with one
+; value for every lane, with values that are not in memory (gathered), shifts, and stores
+; written in reverse order. main runs each kernel on overlapping and separate parts of one
+; buffer, so the vectorizer must leave the overlapping cases alone or get them right.
+
+extern func @print_i64(i64)
+
+global @buf : [1024 x i8] = zeroinit
+
+export func @add32(ptr %d, ptr %a, ptr %b, i32 %x, i32 %y) {
+entry:
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load i32, %a0
+    %b0 = ptradd %b, i64 0
+    %vb0 = load i32, %b0
+    %r0 = add i32 %va0, %vb0
+    store i32 %r0, %d0
+    %d1 = ptradd %d, i64 4
+    %a1 = ptradd %a, i64 4
+    %va1 = load i32, %a1
+    %b1 = ptradd %b, i64 4
+    %vb1 = load i32, %b1
+    %r1 = add i32 %vb1, %va1
+    store i32 %r1, %d1
+    %d2 = ptradd %d, i64 8
+    %a2 = ptradd %a, i64 8
+    %va2 = load i32, %a2
+    %b2 = ptradd %b, i64 8
+    %vb2 = load i32, %b2
+    %r2 = add i32 %va2, %vb2
+    store i32 %r2, %d2
+    %d3 = ptradd %d, i64 12
+    %a3 = ptradd %a, i64 12
+    %va3 = load i32, %a3
+    %b3 = ptradd %b, i64 12
+    %vb3 = load i32, %b3
+    %r3 = add i32 %vb3, %va3
+    store i32 %r3, %d3
+    ret
+}
+
+export func @sub16(ptr %d, ptr %a, ptr %b, i16 %x, i16 %y) {
+entry:
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load i16, %a0
+    %b0 = ptradd %b, i64 0
+    %vb0 = load i16, %b0
+    %r0 = sub i16 %va0, %vb0
+    store i16 %r0, %d0
+    %d1 = ptradd %d, i64 2
+    %a1 = ptradd %a, i64 2
+    %va1 = load i16, %a1
+    %b1 = ptradd %b, i64 2
+    %vb1 = load i16, %b1
+    %r1 = sub i16 %va1, %vb1
+    store i16 %r1, %d1
+    %d2 = ptradd %d, i64 4
+    %a2 = ptradd %a, i64 4
+    %va2 = load i16, %a2
+    %b2 = ptradd %b, i64 4
+    %vb2 = load i16, %b2
+    %r2 = sub i16 %va2, %vb2
+    store i16 %r2, %d2
+    %d3 = ptradd %d, i64 6
+    %a3 = ptradd %a, i64 6
+    %va3 = load i16, %a3
+    %b3 = ptradd %b, i64 6
+    %vb3 = load i16, %b3
+    %r3 = sub i16 %va3, %vb3
+    store i16 %r3, %d3
+    %d4 = ptradd %d, i64 8
+    %a4 = ptradd %a, i64 8
+    %va4 = load i16, %a4
+    %b4 = ptradd %b, i64 8
+    %vb4 = load i16, %b4
+    %r4 = sub i16 %va4, %vb4
+    store i16 %r4, %d4
+    %d5 = ptradd %d, i64 10
+    %a5 = ptradd %a, i64 10
+    %va5 = load i16, %a5
+    %b5 = ptradd %b, i64 10
+    %vb5 = load i16, %b5
+    %r5 = sub i16 %va5, %vb5
+    store i16 %r5, %d5
+    %d6 = ptradd %d, i64 12
+    %a6 = ptradd %a, i64 12
+    %va6 = load i16, %a6
+    %b6 = ptradd %b, i64 12
+    %vb6 = load i16, %b6
+    %r6 = sub i16 %va6, %vb6
+    store i16 %r6, %d6
+    %d7 = ptradd %d, i64 14
+    %a7 = ptradd %a, i64 14
+    %va7 = load i16, %a7
+    %b7 = ptradd %b, i64 14
+    %vb7 = load i16, %b7
+    %r7 = sub i16 %va7, %vb7
+    store i16 %r7, %d7
+    ret
+}
+
+export func @xor8(ptr %d, ptr %a, ptr %b, i8 %x, i8 %y) {
+entry:
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load i8, %a0
+    %r0 = xor i8 %va0, -117
+    store i8 %r0, %d0
+    %d1 = ptradd %d, i64 1
+    %a1 = ptradd %a, i64 1
+    %va1 = load i8, %a1
+    %r1 = xor i8 %va1, -80
+    store i8 %r1, %d1
+    %d2 = ptradd %d, i64 2
+    %a2 = ptradd %a, i64 2
+    %va2 = load i8, %a2
+    %r2 = xor i8 %va2, -43
+    store i8 %r2, %d2
+    %d3 = ptradd %d, i64 3
+    %a3 = ptradd %a, i64 3
+    %va3 = load i8, %a3
+    %r3 = xor i8 %va3, -6
+    store i8 %r3, %d3
+    %d4 = ptradd %d, i64 4
+    %a4 = ptradd %a, i64 4
+    %va4 = load i8, %a4
+    %r4 = xor i8 %va4, 31
+    store i8 %r4, %d4
+    %d5 = ptradd %d, i64 5
+    %a5 = ptradd %a, i64 5
+    %va5 = load i8, %a5
+    %r5 = xor i8 %va5, 68
+    store i8 %r5, %d5
+    %d6 = ptradd %d, i64 6
+    %a6 = ptradd %a, i64 6
+    %va6 = load i8, %a6
+    %r6 = xor i8 %va6, 105
+    store i8 %r6, %d6
+    %d7 = ptradd %d, i64 7
+    %a7 = ptradd %a, i64 7
+    %va7 = load i8, %a7
+    %r7 = xor i8 %va7, -114
+    store i8 %r7, %d7
+    %d8 = ptradd %d, i64 8
+    %a8 = ptradd %a, i64 8
+    %va8 = load i8, %a8
+    %r8 = xor i8 %va8, -77
+    store i8 %r8, %d8
+    %d9 = ptradd %d, i64 9
+    %a9 = ptradd %a, i64 9
+    %va9 = load i8, %a9
+    %r9 = xor i8 %va9, -40
+    store i8 %r9, %d9
+    %d10 = ptradd %d, i64 10
+    %a10 = ptradd %a, i64 10
+    %va10 = load i8, %a10
+    %r10 = xor i8 %va10, -3
+    store i8 %r10, %d10
+    %d11 = ptradd %d, i64 11
+    %a11 = ptradd %a, i64 11
+    %va11 = load i8, %a11
+    %r11 = xor i8 %va11, 34
+    store i8 %r11, %d11
+    %d12 = ptradd %d, i64 12
+    %a12 = ptradd %a, i64 12
+    %va12 = load i8, %a12
+    %r12 = xor i8 %va12, 71
+    store i8 %r12, %d12
+    %d13 = ptradd %d, i64 13
+    %a13 = ptradd %a, i64 13
+    %va13 = load i8, %a13
+    %r13 = xor i8 %va13, 108
+    store i8 %r13, %d13
+    %d14 = ptradd %d, i64 14
+    %a14 = ptradd %a, i64 14
+    %va14 = load i8, %a14
+    %r14 = xor i8 %va14, -111
+    store i8 %r14, %d14
+    %d15 = ptradd %d, i64 15
+    %a15 = ptradd %a, i64 15
+    %va15 = load i8, %a15
+    %r15 = xor i8 %va15, -74
+    store i8 %r15, %d15
+    ret
+}
+
+export func @mul32(ptr %d, ptr %a, ptr %b, i32 %x, i32 %y) {
+entry:
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load i32, %a0
+    %r0 = mul i32 %va0, %x
+    store i32 %r0, %d0
+    %d1 = ptradd %d, i64 4
+    %a1 = ptradd %a, i64 4
+    %va1 = load i32, %a1
+    %r1 = mul i32 %va1, %x
+    store i32 %r1, %d1
+    %d2 = ptradd %d, i64 8
+    %a2 = ptradd %a, i64 8
+    %va2 = load i32, %a2
+    %r2 = mul i32 %va2, %x
+    store i32 %r2, %d2
+    %d3 = ptradd %d, i64 12
+    %a3 = ptradd %a, i64 12
+    %va3 = load i32, %a3
+    %r3 = mul i32 %va3, %x
+    store i32 %r3, %d3
+    ret
+}
+
+export func @sub64(ptr %d, ptr %a, ptr %b, i64 %x, i64 %y) {
+entry:
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load i64, %a0
+    %r0 = sub i64 %va0, %x
+    store i64 %r0, %d0
+    %d1 = ptradd %d, i64 8
+    %a1 = ptradd %a, i64 8
+    %va1 = load i64, %a1
+    %r1 = sub i64 %va1, %y
+    store i64 %r1, %d1
+    ret
+}
+
+export func @shl16(ptr %d, ptr %a, ptr %b, i16 %x, i16 %y) {
+entry:
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load i16, %a0
+    %r0 = shl i16 %va0, 3
+    store i16 %r0, %d0
+    %d1 = ptradd %d, i64 2
+    %a1 = ptradd %a, i64 2
+    %va1 = load i16, %a1
+    %r1 = shl i16 %va1, 3
+    store i16 %r1, %d1
+    %d2 = ptradd %d, i64 4
+    %a2 = ptradd %a, i64 4
+    %va2 = load i16, %a2
+    %r2 = shl i16 %va2, 3
+    store i16 %r2, %d2
+    %d3 = ptradd %d, i64 6
+    %a3 = ptradd %a, i64 6
+    %va3 = load i16, %a3
+    %r3 = shl i16 %va3, 3
+    store i16 %r3, %d3
+    %d4 = ptradd %d, i64 8
+    %a4 = ptradd %a, i64 8
+    %va4 = load i16, %a4
+    %r4 = shl i16 %va4, 3
+    store i16 %r4, %d4
+    %d5 = ptradd %d, i64 10
+    %a5 = ptradd %a, i64 10
+    %va5 = load i16, %a5
+    %r5 = shl i16 %va5, 3
+    store i16 %r5, %d5
+    %d6 = ptradd %d, i64 12
+    %a6 = ptradd %a, i64 12
+    %va6 = load i16, %a6
+    %r6 = shl i16 %va6, 3
+    store i16 %r6, %d6
+    %d7 = ptradd %d, i64 14
+    %a7 = ptradd %a, i64 14
+    %va7 = load i16, %a7
+    %r7 = shl i16 %va7, 3
+    store i16 %r7, %d7
+    ret
+}
+
+export func @lshr32(ptr %d, ptr %a, ptr %b, i32 %x, i32 %y) {
+entry:
+    %d3 = ptradd %d, i64 12
+    %a3 = ptradd %a, i64 12
+    %va3 = load i32, %a3
+    %r3 = lshr i32 %va3, 7
+    store i32 %r3, %d3
+    %d2 = ptradd %d, i64 8
+    %a2 = ptradd %a, i64 8
+    %va2 = load i32, %a2
+    %r2 = lshr i32 %va2, 7
+    store i32 %r2, %d2
+    %d1 = ptradd %d, i64 4
+    %a1 = ptradd %a, i64 4
+    %va1 = load i32, %a1
+    %r1 = lshr i32 %va1, 7
+    store i32 %r1, %d1
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load i32, %a0
+    %r0 = lshr i32 %va0, 7
+    store i32 %r0, %d0
+    ret
+}
+
+export func @and64(ptr %d, ptr %a, ptr %b, i64 %x, i64 %y) {
+entry:
+    %d1 = ptradd %d, i64 8
+    %a1 = ptradd %a, i64 8
+    %va1 = load i64, %a1
+    %b1 = ptradd %b, i64 8
+    %vb1 = load i64, %b1
+    %r1 = and i64 %va1, %vb1
+    store i64 %r1, %d1
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load i64, %a0
+    %b0 = ptradd %b, i64 0
+    %vb0 = load i64, %b0
+    %r0 = and i64 %va0, %vb0
+    store i64 %r0, %d0
+    ret
+}
+
+export func @fmul32(ptr %d, ptr %a, ptr %b, f32 %x, f32 %y) {
+entry:
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load f32, %a0
+    %r0 = fmul f32 %va0, %x
+    store f32 %r0, %d0
+    %d1 = ptradd %d, i64 4
+    %a1 = ptradd %a, i64 4
+    %va1 = load f32, %a1
+    %r1 = fmul f32 %va1, %x
+    store f32 %r1, %d1
+    %d2 = ptradd %d, i64 8
+    %a2 = ptradd %a, i64 8
+    %va2 = load f32, %a2
+    %r2 = fmul f32 %va2, %x
+    store f32 %r2, %d2
+    %d3 = ptradd %d, i64 12
+    %a3 = ptradd %a, i64 12
+    %va3 = load f32, %a3
+    %r3 = fmul f32 %va3, %x
+    store f32 %r3, %d3
+    ret
+}
+
+export func @fadd64(ptr %d, ptr %a, ptr %b, f64 %x, f64 %y) {
+entry:
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load f64, %a0
+    %b0 = ptradd %b, i64 0
+    %vb0 = load f64, %b0
+    %r0 = fadd f64 %va0, %vb0
+    store f64 %r0, %d0
+    %d1 = ptradd %d, i64 8
+    %a1 = ptradd %a, i64 8
+    %va1 = load f64, %a1
+    %b1 = ptradd %b, i64 8
+    %vb1 = load f64, %b1
+    %r1 = fadd f64 %vb1, %va1
+    store f64 %r1, %d1
+    ret
+}
+
+export func @fsub32(ptr %d, ptr %a, ptr %b, f32 %x, f32 %y) {
+entry:
+    %d3 = ptradd %d, i64 12
+    %a3 = ptradd %a, i64 12
+    %va3 = load f32, %a3
+    %b3 = ptradd %b, i64 12
+    %vb3 = load f32, %b3
+    %r3 = fsub f32 %va3, %vb3
+    store f32 %r3, %d3
+    %d2 = ptradd %d, i64 8
+    %a2 = ptradd %a, i64 8
+    %va2 = load f32, %a2
+    %b2 = ptradd %b, i64 8
+    %vb2 = load f32, %b2
+    %r2 = fsub f32 %va2, %vb2
+    store f32 %r2, %d2
+    %d1 = ptradd %d, i64 4
+    %a1 = ptradd %a, i64 4
+    %va1 = load f32, %a1
+    %b1 = ptradd %b, i64 4
+    %vb1 = load f32, %b1
+    %r1 = fsub f32 %va1, %vb1
+    store f32 %r1, %d1
+    %d0 = ptradd %d, i64 0
+    %a0 = ptradd %a, i64 0
+    %va0 = load f32, %a0
+    %b0 = ptradd %b, i64 0
+    %vb0 = load f32, %b0
+    %r0 = fsub f32 %va0, %vb0
+    store f32 %r0, %d0
+    ret
+}
+
+export func @clobber(ptr %d, ptr %a, ptr %c) {
+entry:
+    %a0 = load i32, %a
+    %r0 = add i32 %a0, 1
+    store i32 %r0, %d
+    %a1p = ptradd %a, i64 4
+    %a1 = load i32, %a1p
+    %r1 = add i32 %a1, 2
+    %d1 = ptradd %d, i64 4
+    store i32 %r1, %d1
+    store i32 77, %c
+    %a2p = ptradd %a, i64 8
+    %a2 = load i32, %a2p
+    %r2 = add i32 %a2, 3
+    %d2 = ptradd %d, i64 8
+    store i32 %r2, %d2
+    %a3p = ptradd %a, i64 12
+    %a3 = load i32, %a3p
+    %r3 = add i32 %a3, 4
+    %d3 = ptradd %d, i64 12
+    store i32 %r3, %d3
+    ret
+}
+
+; Fills the buffer with pseudo-random bytes.
+func @fill(i64 %seed) {
+entry:
+    jmp head(0, %seed)
+head(i64 %i, i64 %s):
+    %c = icmp.ult i64 %i, 1024
+    br %c, body, exit
+body:
+    %s1 = mul i64 %s, 6364136223846793005
+    %s2 = add i64 %s1, 1442695040888963407
+    %b = lshr i64 %s2, 33
+    %t = trunc i64 %b to i8
+    %p = ptradd @buf, i64 %i
+    store i8 %t, %p
+    %i2 = add i64 %i, 1
+    jmp head(%i2, %s2)
+exit:
+    ret
+}
+
+func @hash() -> i64 {
+entry:
+    jmp head(0, 17)
+head(i64 %i, i64 %h):
+    %c = icmp.ult i64 %i, 128
+    br %c, body, exit
+body:
+    %o = shl i64 %i, 3
+    %p = ptradd @buf, i64 %o
+    %x = load i64, %p
+    %h1 = mul i64 %h, 1099511628211
+    %h2 = xor i64 %h1, %x
+    %i2 = add i64 %i, 1
+    jmp head(%i2, %h2)
+exit:
+    ret %h
+}
+
+export func @main(i64 %rounds) -> i32 {
+entry:
+    call void @fill(i64 3)
+    jmp head(0)
+head(i64 %r):
+    %go = icmp.ult i64 %r, %rounds
+    br %go, body, done
+body:
+    %d0_0 = ptradd @buf, i64 0
+    %a0_0 = ptradd @buf, i64 256
+    %b0_0 = ptradd @buf, i64 512
+    call void @add32(ptr %d0_0, ptr %a0_0, ptr %b0_0, i32 5, i32 6)
+    %d0_1 = ptradd @buf, i64 16
+    %a0_1 = ptradd @buf, i64 272
+    %b0_1 = ptradd @buf, i64 528
+    call void @sub16(ptr %d0_1, ptr %a0_1, ptr %b0_1, i16 5, i16 6)
+    %d0_2 = ptradd @buf, i64 32
+    %a0_2 = ptradd @buf, i64 288
+    %b0_2 = ptradd @buf, i64 544
+    call void @xor8(ptr %d0_2, ptr %a0_2, ptr %b0_2, i8 5, i8 6)
+    %d0_3 = ptradd @buf, i64 48
+    %a0_3 = ptradd @buf, i64 304
+    %b0_3 = ptradd @buf, i64 560
+    call void @mul32(ptr %d0_3, ptr %a0_3, ptr %b0_3, i32 -7, i32 6)
+    %d0_4 = ptradd @buf, i64 64
+    %a0_4 = ptradd @buf, i64 320
+    %b0_4 = ptradd @buf, i64 576
+    call void @sub64(ptr %d0_4, ptr %a0_4, ptr %b0_4, i64 1234567, i64 -99)
+    %d0_5 = ptradd @buf, i64 80
+    %a0_5 = ptradd @buf, i64 336
+    %b0_5 = ptradd @buf, i64 592
+    call void @shl16(ptr %d0_5, ptr %a0_5, ptr %b0_5, i16 0, i16 0)
+    %d0_6 = ptradd @buf, i64 96
+    %a0_6 = ptradd @buf, i64 352
+    %b0_6 = ptradd @buf, i64 608
+    call void @lshr32(ptr %d0_6, ptr %a0_6, ptr %b0_6, i32 0, i32 0)
+    %d0_7 = ptradd @buf, i64 112
+    %a0_7 = ptradd @buf, i64 368
+    %b0_7 = ptradd @buf, i64 624
+    call void @and64(ptr %d0_7, ptr %a0_7, ptr %b0_7, i64 0, i64 0)
+    %d0_8 = ptradd @buf, i64 128
+    %a0_8 = ptradd @buf, i64 384
+    %b0_8 = ptradd @buf, i64 640
+    call void @fmul32(ptr %d0_8, ptr %a0_8, ptr %b0_8, f32 1.5, f32 0.0)
+    %d0_9 = ptradd @buf, i64 144
+    %a0_9 = ptradd @buf, i64 400
+    %b0_9 = ptradd @buf, i64 656
+    call void @fadd64(ptr %d0_9, ptr %a0_9, ptr %b0_9, f64 0.0, f64 0.0)
+    %d0_10 = ptradd @buf, i64 160
+    %a0_10 = ptradd @buf, i64 416
+    %b0_10 = ptradd @buf, i64 672
+    call void @fsub32(ptr %d0_10, ptr %a0_10, ptr %b0_10, f32 0.0, f32 0.0)
+    %h0 = call i64 @hash()
+    call void @print_i64(i64 %h0)
+    %c0 = ptradd @buf, i64 4
+    call void @clobber(ptr %d0_0, ptr %a0_0, ptr %c0)
+    %k0 = call i64 @hash()
+    call void @print_i64(i64 %k0)
+    %d1_0 = ptradd @buf, i64 256
+    %a1_0 = ptradd @buf, i64 256
+    %b1_0 = ptradd @buf, i64 512
+    call void @add32(ptr %d1_0, ptr %a1_0, ptr %b1_0, i32 5, i32 6)
+    %d1_1 = ptradd @buf, i64 272
+    %a1_1 = ptradd @buf, i64 272
+    %b1_1 = ptradd @buf, i64 528
+    call void @sub16(ptr %d1_1, ptr %a1_1, ptr %b1_1, i16 5, i16 6)
+    %d1_2 = ptradd @buf, i64 288
+    %a1_2 = ptradd @buf, i64 288
+    %b1_2 = ptradd @buf, i64 544
+    call void @xor8(ptr %d1_2, ptr %a1_2, ptr %b1_2, i8 5, i8 6)
+    %d1_3 = ptradd @buf, i64 304
+    %a1_3 = ptradd @buf, i64 304
+    %b1_3 = ptradd @buf, i64 560
+    call void @mul32(ptr %d1_3, ptr %a1_3, ptr %b1_3, i32 -7, i32 6)
+    %d1_4 = ptradd @buf, i64 320
+    %a1_4 = ptradd @buf, i64 320
+    %b1_4 = ptradd @buf, i64 576
+    call void @sub64(ptr %d1_4, ptr %a1_4, ptr %b1_4, i64 1234567, i64 -99)
+    %d1_5 = ptradd @buf, i64 336
+    %a1_5 = ptradd @buf, i64 336
+    %b1_5 = ptradd @buf, i64 592
+    call void @shl16(ptr %d1_5, ptr %a1_5, ptr %b1_5, i16 0, i16 0)
+    %d1_6 = ptradd @buf, i64 352
+    %a1_6 = ptradd @buf, i64 352
+    %b1_6 = ptradd @buf, i64 608
+    call void @lshr32(ptr %d1_6, ptr %a1_6, ptr %b1_6, i32 0, i32 0)
+    %d1_7 = ptradd @buf, i64 368
+    %a1_7 = ptradd @buf, i64 368
+    %b1_7 = ptradd @buf, i64 624
+    call void @and64(ptr %d1_7, ptr %a1_7, ptr %b1_7, i64 0, i64 0)
+    %d1_8 = ptradd @buf, i64 384
+    %a1_8 = ptradd @buf, i64 384
+    %b1_8 = ptradd @buf, i64 640
+    call void @fmul32(ptr %d1_8, ptr %a1_8, ptr %b1_8, f32 1.5, f32 0.0)
+    %d1_9 = ptradd @buf, i64 400
+    %a1_9 = ptradd @buf, i64 400
+    %b1_9 = ptradd @buf, i64 656
+    call void @fadd64(ptr %d1_9, ptr %a1_9, ptr %b1_9, f64 0.0, f64 0.0)
+    %d1_10 = ptradd @buf, i64 416
+    %a1_10 = ptradd @buf, i64 416
+    %b1_10 = ptradd @buf, i64 672
+    call void @fsub32(ptr %d1_10, ptr %a1_10, ptr %b1_10, f32 0.0, f32 0.0)
+    %h1 = call i64 @hash()
+    call void @print_i64(i64 %h1)
+    %c1 = ptradd @buf, i64 264
+    call void @clobber(ptr %d1_0, ptr %a1_0, ptr %c1)
+    %k1 = call i64 @hash()
+    call void @print_i64(i64 %k1)
+    %d2_0 = ptradd @buf, i64 264
+    %a2_0 = ptradd @buf, i64 256
+    %b2_0 = ptradd @buf, i64 512
+    call void @add32(ptr %d2_0, ptr %a2_0, ptr %b2_0, i32 5, i32 6)
+    %d2_1 = ptradd @buf, i64 280
+    %a2_1 = ptradd @buf, i64 272
+    %b2_1 = ptradd @buf, i64 528
+    call void @sub16(ptr %d2_1, ptr %a2_1, ptr %b2_1, i16 5, i16 6)
+    %d2_2 = ptradd @buf, i64 296
+    %a2_2 = ptradd @buf, i64 288
+    %b2_2 = ptradd @buf, i64 544
+    call void @xor8(ptr %d2_2, ptr %a2_2, ptr %b2_2, i8 5, i8 6)
+    %d2_3 = ptradd @buf, i64 312
+    %a2_3 = ptradd @buf, i64 304
+    %b2_3 = ptradd @buf, i64 560
+    call void @mul32(ptr %d2_3, ptr %a2_3, ptr %b2_3, i32 -7, i32 6)
+    %d2_4 = ptradd @buf, i64 328
+    %a2_4 = ptradd @buf, i64 320
+    %b2_4 = ptradd @buf, i64 576
+    call void @sub64(ptr %d2_4, ptr %a2_4, ptr %b2_4, i64 1234567, i64 -99)
+    %d2_5 = ptradd @buf, i64 344
+    %a2_5 = ptradd @buf, i64 336
+    %b2_5 = ptradd @buf, i64 592
+    call void @shl16(ptr %d2_5, ptr %a2_5, ptr %b2_5, i16 0, i16 0)
+    %d2_6 = ptradd @buf, i64 360
+    %a2_6 = ptradd @buf, i64 352
+    %b2_6 = ptradd @buf, i64 608
+    call void @lshr32(ptr %d2_6, ptr %a2_6, ptr %b2_6, i32 0, i32 0)
+    %d2_7 = ptradd @buf, i64 376
+    %a2_7 = ptradd @buf, i64 368
+    %b2_7 = ptradd @buf, i64 624
+    call void @and64(ptr %d2_7, ptr %a2_7, ptr %b2_7, i64 0, i64 0)
+    %d2_8 = ptradd @buf, i64 392
+    %a2_8 = ptradd @buf, i64 384
+    %b2_8 = ptradd @buf, i64 640
+    call void @fmul32(ptr %d2_8, ptr %a2_8, ptr %b2_8, f32 1.5, f32 0.0)
+    %d2_9 = ptradd @buf, i64 408
+    %a2_9 = ptradd @buf, i64 400
+    %b2_9 = ptradd @buf, i64 656
+    call void @fadd64(ptr %d2_9, ptr %a2_9, ptr %b2_9, f64 0.0, f64 0.0)
+    %d2_10 = ptradd @buf, i64 424
+    %a2_10 = ptradd @buf, i64 416
+    %b2_10 = ptradd @buf, i64 672
+    call void @fsub32(ptr %d2_10, ptr %a2_10, ptr %b2_10, f32 0.0, f32 0.0)
+    %h2 = call i64 @hash()
+    call void @print_i64(i64 %h2)
+    %c2 = ptradd @buf, i64 268
+    call void @clobber(ptr %d2_0, ptr %a2_0, ptr %c2)
+    %k2 = call i64 @hash()
+    call void @print_i64(i64 %k2)
+    %d3_0 = ptradd @buf, i64 256
+    %a3_0 = ptradd @buf, i64 264
+    %b3_0 = ptradd @buf, i64 520
+    call void @add32(ptr %d3_0, ptr %a3_0, ptr %b3_0, i32 5, i32 6)
+    %d3_1 = ptradd @buf, i64 272
+    %a3_1 = ptradd @buf, i64 280
+    %b3_1 = ptradd @buf, i64 536
+    call void @sub16(ptr %d3_1, ptr %a3_1, ptr %b3_1, i16 5, i16 6)
+    %d3_2 = ptradd @buf, i64 288
+    %a3_2 = ptradd @buf, i64 296
+    %b3_2 = ptradd @buf, i64 552
+    call void @xor8(ptr %d3_2, ptr %a3_2, ptr %b3_2, i8 5, i8 6)
+    %d3_3 = ptradd @buf, i64 304
+    %a3_3 = ptradd @buf, i64 312
+    %b3_3 = ptradd @buf, i64 568
+    call void @mul32(ptr %d3_3, ptr %a3_3, ptr %b3_3, i32 -7, i32 6)
+    %d3_4 = ptradd @buf, i64 320
+    %a3_4 = ptradd @buf, i64 328
+    %b3_4 = ptradd @buf, i64 584
+    call void @sub64(ptr %d3_4, ptr %a3_4, ptr %b3_4, i64 1234567, i64 -99)
+    %d3_5 = ptradd @buf, i64 336
+    %a3_5 = ptradd @buf, i64 344
+    %b3_5 = ptradd @buf, i64 600
+    call void @shl16(ptr %d3_5, ptr %a3_5, ptr %b3_5, i16 0, i16 0)
+    %d3_6 = ptradd @buf, i64 352
+    %a3_6 = ptradd @buf, i64 360
+    %b3_6 = ptradd @buf, i64 616
+    call void @lshr32(ptr %d3_6, ptr %a3_6, ptr %b3_6, i32 0, i32 0)
+    %d3_7 = ptradd @buf, i64 368
+    %a3_7 = ptradd @buf, i64 376
+    %b3_7 = ptradd @buf, i64 632
+    call void @and64(ptr %d3_7, ptr %a3_7, ptr %b3_7, i64 0, i64 0)
+    %d3_8 = ptradd @buf, i64 384
+    %a3_8 = ptradd @buf, i64 392
+    %b3_8 = ptradd @buf, i64 648
+    call void @fmul32(ptr %d3_8, ptr %a3_8, ptr %b3_8, f32 1.5, f32 0.0)
+    %d3_9 = ptradd @buf, i64 400
+    %a3_9 = ptradd @buf, i64 408
+    %b3_9 = ptradd @buf, i64 664
+    call void @fadd64(ptr %d3_9, ptr %a3_9, ptr %b3_9, f64 0.0, f64 0.0)
+    %d3_10 = ptradd @buf, i64 416
+    %a3_10 = ptradd @buf, i64 424
+    %b3_10 = ptradd @buf, i64 680
+    call void @fsub32(ptr %d3_10, ptr %a3_10, ptr %b3_10, f32 0.0, f32 0.0)
+    %h3 = call i64 @hash()
+    call void @print_i64(i64 %h3)
+    %c3 = ptradd @buf, i64 272
+    call void @clobber(ptr %d3_0, ptr %a3_0, ptr %c3)
+    %k3 = call i64 @hash()
+    call void @print_i64(i64 %k3)
+    %d4_0 = ptradd @buf, i64 512
+    %a4_0 = ptradd @buf, i64 512
+    %b4_0 = ptradd @buf, i64 512
+    call void @add32(ptr %d4_0, ptr %a4_0, ptr %b4_0, i32 5, i32 6)
+    %d4_1 = ptradd @buf, i64 528
+    %a4_1 = ptradd @buf, i64 528
+    %b4_1 = ptradd @buf, i64 528
+    call void @sub16(ptr %d4_1, ptr %a4_1, ptr %b4_1, i16 5, i16 6)
+    %d4_2 = ptradd @buf, i64 544
+    %a4_2 = ptradd @buf, i64 544
+    %b4_2 = ptradd @buf, i64 544
+    call void @xor8(ptr %d4_2, ptr %a4_2, ptr %b4_2, i8 5, i8 6)
+    %d4_3 = ptradd @buf, i64 560
+    %a4_3 = ptradd @buf, i64 560
+    %b4_3 = ptradd @buf, i64 560
+    call void @mul32(ptr %d4_3, ptr %a4_3, ptr %b4_3, i32 -7, i32 6)
+    %d4_4 = ptradd @buf, i64 576
+    %a4_4 = ptradd @buf, i64 576
+    %b4_4 = ptradd @buf, i64 576
+    call void @sub64(ptr %d4_4, ptr %a4_4, ptr %b4_4, i64 1234567, i64 -99)
+    %d4_5 = ptradd @buf, i64 592
+    %a4_5 = ptradd @buf, i64 592
+    %b4_5 = ptradd @buf, i64 592
+    call void @shl16(ptr %d4_5, ptr %a4_5, ptr %b4_5, i16 0, i16 0)
+    %d4_6 = ptradd @buf, i64 608
+    %a4_6 = ptradd @buf, i64 608
+    %b4_6 = ptradd @buf, i64 608
+    call void @lshr32(ptr %d4_6, ptr %a4_6, ptr %b4_6, i32 0, i32 0)
+    %d4_7 = ptradd @buf, i64 624
+    %a4_7 = ptradd @buf, i64 624
+    %b4_7 = ptradd @buf, i64 624
+    call void @and64(ptr %d4_7, ptr %a4_7, ptr %b4_7, i64 0, i64 0)
+    %d4_8 = ptradd @buf, i64 640
+    %a4_8 = ptradd @buf, i64 640
+    %b4_8 = ptradd @buf, i64 640
+    call void @fmul32(ptr %d4_8, ptr %a4_8, ptr %b4_8, f32 1.5, f32 0.0)
+    %d4_9 = ptradd @buf, i64 656
+    %a4_9 = ptradd @buf, i64 656
+    %b4_9 = ptradd @buf, i64 656
+    call void @fadd64(ptr %d4_9, ptr %a4_9, ptr %b4_9, f64 0.0, f64 0.0)
+    %d4_10 = ptradd @buf, i64 672
+    %a4_10 = ptradd @buf, i64 672
+    %b4_10 = ptradd @buf, i64 672
+    call void @fsub32(ptr %d4_10, ptr %a4_10, ptr %b4_10, f32 0.0, f32 0.0)
+    %h4 = call i64 @hash()
+    call void @print_i64(i64 %h4)
+    %c4 = ptradd @buf, i64 516
+    call void @clobber(ptr %d4_0, ptr %a4_0, ptr %c4)
+    %k4 = call i64 @hash()
+    call void @print_i64(i64 %k4)
+    %d5_0 = ptradd @buf, i64 40
+    %a5_0 = ptradd @buf, i64 32
+    %b5_0 = ptradd @buf, i64 48
+    call void @add32(ptr %d5_0, ptr %a5_0, ptr %b5_0, i32 5, i32 6)
+    %d5_1 = ptradd @buf, i64 56
+    %a5_1 = ptradd @buf, i64 48
+    %b5_1 = ptradd @buf, i64 64
+    call void @sub16(ptr %d5_1, ptr %a5_1, ptr %b5_1, i16 5, i16 6)
+    %d5_2 = ptradd @buf, i64 72
+    %a5_2 = ptradd @buf, i64 64
+    %b5_2 = ptradd @buf, i64 80
+    call void @xor8(ptr %d5_2, ptr %a5_2, ptr %b5_2, i8 5, i8 6)
+    %d5_3 = ptradd @buf, i64 88
+    %a5_3 = ptradd @buf, i64 80
+    %b5_3 = ptradd @buf, i64 96
+    call void @mul32(ptr %d5_3, ptr %a5_3, ptr %b5_3, i32 -7, i32 6)
+    %d5_4 = ptradd @buf, i64 104
+    %a5_4 = ptradd @buf, i64 96
+    %b5_4 = ptradd @buf, i64 112
+    call void @sub64(ptr %d5_4, ptr %a5_4, ptr %b5_4, i64 1234567, i64 -99)
+    %d5_5 = ptradd @buf, i64 120
+    %a5_5 = ptradd @buf, i64 112
+    %b5_5 = ptradd @buf, i64 128
+    call void @shl16(ptr %d5_5, ptr %a5_5, ptr %b5_5, i16 0, i16 0)
+    %d5_6 = ptradd @buf, i64 136
+    %a5_6 = ptradd @buf, i64 128
+    %b5_6 = ptradd @buf, i64 144
+    call void @lshr32(ptr %d5_6, ptr %a5_6, ptr %b5_6, i32 0, i32 0)
+    %d5_7 = ptradd @buf, i64 152
+    %a5_7 = ptradd @buf, i64 144
+    %b5_7 = ptradd @buf, i64 160
+    call void @and64(ptr %d5_7, ptr %a5_7, ptr %b5_7, i64 0, i64 0)
+    %d5_8 = ptradd @buf, i64 168
+    %a5_8 = ptradd @buf, i64 160
+    %b5_8 = ptradd @buf, i64 176
+    call void @fmul32(ptr %d5_8, ptr %a5_8, ptr %b5_8, f32 1.5, f32 0.0)
+    %d5_9 = ptradd @buf, i64 184
+    %a5_9 = ptradd @buf, i64 176
+    %b5_9 = ptradd @buf, i64 192
+    call void @fadd64(ptr %d5_9, ptr %a5_9, ptr %b5_9, f64 0.0, f64 0.0)
+    %d5_10 = ptradd @buf, i64 200
+    %a5_10 = ptradd @buf, i64 192
+    %b5_10 = ptradd @buf, i64 208
+    call void @fsub32(ptr %d5_10, ptr %a5_10, ptr %b5_10, f32 0.0, f32 0.0)
+    %h5 = call i64 @hash()
+    call void @print_i64(i64 %h5)
+    %c5 = ptradd @buf, i64 40
+    call void @clobber(ptr %d5_0, ptr %a5_0, ptr %c5)
+    %k5 = call i64 @hash()
+    call void @print_i64(i64 %k5)
+    %r2 = add i64 %r, 1
+    jmp head(%r2)
+done:
+    ret 0
+}

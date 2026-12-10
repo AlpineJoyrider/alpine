@@ -77,6 +77,9 @@ inline constexpr usize unroll_budget_large = 400;
 /// VF trips at a time in 128-bit vectors, with reductions, behind run-time checks of the trip
 /// count and of overlapping memory; the original loop finishes the remaining trips.
 [[nodiscard]] std::unique_ptr<function_pass> create_loop_vectorize();
+/// "slp-vectorize": turns runs of stores to consecutive addresses in one block, and the
+/// isomorphic computations of their values, into vector instructions when that costs less.
+[[nodiscard]] std::unique_ptr<function_pass> create_slp_vectorize();
 /// "mem2reg": promotes entry-block allocas that are only loaded and stored to SSA values.
 [[nodiscard]] std::unique_ptr<function_pass> create_mem2reg();
 
