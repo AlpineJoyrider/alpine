@@ -84,6 +84,8 @@ const std::map<std::string_view, factory>& registry() {
         {"ipsccp", [](pass_manager& pm) { pm.add(create_ipsccp()); }},
         {"jump-threading", function_pass_factory<create_jump_threading>()},
         {"licm", function_pass_factory<create_licm>()},
+        {"loop-distribute", function_pass_factory<create_loop_distribute>()},
+        {"loop-fusion", function_pass_factory<create_loop_fusion>()},
         {"loop-rotate", function_pass_factory<create_loop_rotate>()},
         {"loop-simplify", function_pass_factory<create_loop_simplify>()},
         {"loop-strength-reduce", function_pass_factory<create_lsr>()},
@@ -130,6 +132,12 @@ void add_simplification(pass_manager& pm, level l) {
 /// left in the loops.
 void add_loop_passes(pass_manager& pm, level l) {
     bool size = l == level::os || l == level::oz;
+    if (l == level::o3) {
+        // Before rotation, while loops still test at the top: split recurrences off loops
+        // for the vectorizer, then merge neighboring loops over the same range.
+        pm.add(create_loop_distribute());
+        pm.add(create_loop_fusion());
+    }
     pm.add(create_loop_rotate());
     pm.add(create_licm());
     if (!size) {

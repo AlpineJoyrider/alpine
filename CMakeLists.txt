@@ -73,6 +73,7 @@ add_library(alpine
   src/opt/instcombine.cpp
   src/opt/jump_threading.cpp
   src/opt/licm.cpp
+  src/opt/loop_fusion.cpp
   src/opt/loop_rotate.cpp
   src/opt/loop_unroll.cpp
   src/opt/loop_unswitch.cpp

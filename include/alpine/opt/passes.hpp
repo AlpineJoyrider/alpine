@@ -76,6 +76,12 @@ inline constexpr usize unroll_budget_large = 400;
 /// "loop-vectorize": runs single-block innermost loops with a step-by-one induction variable
 /// VF trips at a time in 128-bit vectors, with reductions, behind run-time checks of the trip
 /// count and of overlapping memory; the original loop finishes the remaining trips.
+/// "loop-distribute": splits a loop into loops over the same range, separating stores that
+/// depend on earlier trips from those that do not, so the loop vectorizer can take the latter.
+[[nodiscard]] std::unique_ptr<function_pass> create_loop_distribute();
+/// "loop-fusion": merges two loops over the same range that run one after the other into one,
+/// when the order of their memory accesses allows it.
+[[nodiscard]] std::unique_ptr<function_pass> create_loop_fusion();
 [[nodiscard]] std::unique_ptr<function_pass> create_loop_vectorize();
 /// "slp-vectorize": turns runs of stores to consecutive addresses in one block, and the
 /// isomorphic computations of their values, into vector instructions when that costs less.

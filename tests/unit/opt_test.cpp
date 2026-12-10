@@ -120,6 +120,8 @@ ALPINE_TEST(opt, parse_pipeline) {
                                                                      "ipsccp",
                                                                      "jump-threading",
                                                                      "licm",
+                                                                     "loop-distribute",
+                                                                     "loop-fusion",
                                                                      "loop-rotate",
                                                                      "loop-simplify",
                                                                      "loop-strength-reduce",
@@ -182,6 +184,12 @@ ALPINE_TEST(opt, parse_pipeline) {
     REQUIRE(partial != o3.end());
     CHECK(*(partial + 1) == "inline-cost");
     CHECK(std::ranges::find(o2, "partial-inline") == o2.end());
+    // O3 distributes and fuses loops right before rotation.
+    auto fusion = std::ranges::find(o3, "loop-fusion");
+    REQUIRE(fusion != o3.end());
+    CHECK(*(fusion - 1) == "loop-distribute");
+    CHECK(*(fusion + 1) == "loop-rotate");
+    CHECK(std::ranges::find(o2, "loop-fusion") == o2.end());
     CHECK(std::ranges::find(os, "licm") != os.end());
     CHECK(std::ranges::find(os, "indvars") != os.end());
 }

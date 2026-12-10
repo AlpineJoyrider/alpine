@@ -35,7 +35,7 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
 | `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes; more come in later parts of milestone 6 |
-| `O3` | the O2 pipeline with function specialization after `ipsccp`, partial inlining before the inliner, a larger inlining threshold and unrolling budget, and partial unrolling |
+| `O3` | the O2 pipeline with function specialization after `ipsccp`, partial inlining before the inliner, loop distribution and fusion before rotation, a larger inlining threshold and unrolling budget, and partial unrolling |
 | `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, `loop-vectorize`, `loop-unroll` and `slp-vectorize`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
@@ -51,7 +51,7 @@ globals that are never read, and `deadargelim` removes the parameters and result
 leaves unused. At `O3`, `partial-inline` then splits the early-return test off functions too big
 to inline. The inliner then measures callees that are already smaller.
 
-The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, `indvars`, `loop-vectorize`,
+The loop passes are (at `O3`, `loop-distribute` and `loop-fusion`, then) `loop-rotate`, `licm`, `loop-unswitch`, `indvars`, `loop-vectorize`,
 `loop-unroll`, then a
 cleanup: `sccp`, `simplify-cfg`, `instcombine`, `jump-threading`, `simplify-cfg`, `gvn`, `dse`,
 then `slp-vectorize`, and finally `loop-strength-reduce`, `dce`, `simplify-cfg`. Rotation comes first so that the
@@ -472,6 +472,51 @@ Copies the body of a loop with a constant trip count:
 Innermost loops go first, so an inner loop unrolled fully can make its outer loop small enough
 to unroll. The loop is put in loop-closed SSA form first so that each copy passes its own
 values to the exit.
+
+### `loop-distribute` and `loop-fusion`: loop distribution and fusion
+
+Two function passes, at `O3` only, that run before rotation, while loops still test at the
+top. They work on innermost loops of this shape: a header whose only parameter is an induction
+variable `i` and whose only instructions are `icmp.<p> i, %n` against a loop-invariant bound and
+a `br` to the body or out of the loop; one latch that jumps back with the next value; memory
+accessed only by non-volatile loads and stores (no calls); and no value used after the loop.
+
+Both change the order of memory accesses across trips. Running all of loop A before loop B,
+instead of one trip of each in turn, moves A's accesses in later trips ahead of B's in earlier
+trips. That is allowed for each pair of accesses, one of them a store, when:
+
+- alias analysis says they never overlap; or
+- both addresses are `base + stride * i + offset` with the same base, stride and invariant
+  terms, and the offsets keep A's later trips clear of B's bytes. With a positive stride that
+  means `offset_A + stride >= offset_B + size_B`, which allows the same element in the same
+  trip and anything behind it.
+
+Two arguments may point into the same array, so accesses through different pointer arguments
+never pass. Accesses to different globals or allocas, or to the same pointer at different
+offsets, can.
+
+**`loop-distribute`** splits a loop whose body is one block. Each store starts a partition
+with the instructions it needs. Pure instructions may end up in several partitions, while
+stores that use the same load share one. Partitions are ordered by their first access. Any
+two that may not run in that order are merged; in the same trip this includes a load of the
+later partition that comes before a store of the earlier one. A partition is *recurrent* when
+one of its stores may touch bytes that another of its accesses touches in a different trip,
+like `a[i + 1] = a[i] + b[i]`. Neighboring partitions of the same kind are merged. If more
+than one partition is left, each partition after the first gets a copy of the loop, from which
+everything else is deleted, chained after the previous one on the exit. That way the
+vectorizer can take the partitions without a recurrence:
+
+```
+for i: a[i+1] = a[i] + b[i]        for i: a[i+1] = a[i] + b[i]
+       c[i] = d[i] * 3              for i: c[i] = d[i] * 3     (vectorizes)
+```
+
+**`loop-fusion`** merges two such loops when the first one's exit leads straight to the
+second one's header, through blocks that only jump. The loops must have the same start value,
+step, compare and bound, and either both are recurrent or neither is. Distribution has just
+separated loops of different kinds, and fusing them would undo it. The second body runs after
+the first in each trip. Its induction variable is replaced by the first one's, the first latch
+jumps to the second body, and the second latch jumps back to the first header.
 
 ### `loop-vectorize`: loop vectorization
 

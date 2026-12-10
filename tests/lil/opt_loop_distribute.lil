@@ -1,0 +1,203 @@
+; RUN: opt loop-distribute
+; Loop distribution. In @split, a[i + 1] = a[i] + b[i] carries a value from trip to trip and
+; c[i] = d[i] * 3 does not: the second statement gets a loop of its own (after the first, as
+; in the body), which the loop vectorizer can then take. In @early the loads all come first,
+; so the second statement reads b[i] before the first writes it in the same trip: running
+; the first statement's loop before would change what it reads, so the loop stays whole. In
+; @shared both statements use the same load and stay together, and in @plain no statement
+; carries anything, so there is nothing to separate.
+
+global @a : [65 x i32] = zeroinit
+global @b : [64 x i32] = zeroinit
+global @c : [64 x i32] = zeroinit
+global @d : [64 x i32] = zeroinit
+
+func @split(i64 %n) {
+entry:
+    jmp h(0)
+h(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, body, done
+body:
+    %o = shl i64 %i, 2
+    %pa = ptradd @a, i64 %o
+    %x = load i32, %pa
+    %pb = ptradd @b, i64 %o
+    %y = load i32, %pb
+    %s = add i32 %x, %y
+    %o4 = add i64 %o, 4
+    %pa1 = ptradd @a, i64 %o4
+    store i32 %s, %pa1
+    %pd = ptradd @d, i64 %o
+    %z = load i32, %pd
+    %z3 = mul i32 %z, 3
+    %pc = ptradd @c, i64 %o
+    store i32 %z3, %pc
+    %i1 = add i64 %i, 1
+    jmp h(%i1)
+done:
+    ret
+}
+
+func @early(i64 %n) {
+entry:
+    jmp h(0)
+h(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, body, done
+body:
+    %o = shl i64 %i, 2
+    %pa = ptradd @a, i64 %o
+    %x = load i32, %pa
+    %pb = ptradd @b, i64 %o
+    %y = load i32, %pb
+    %o4 = add i64 %o, 4
+    %pa1 = ptradd @a, i64 %o4
+    store i32 %x, %pa1
+    %pc = ptradd @c, i64 %o
+    store i32 %y, %pc
+    store i32 %x, %pb
+    %i1 = add i64 %i, 1
+    jmp h(%i1)
+done:
+    ret
+}
+
+func @shared(i64 %n) {
+entry:
+    jmp h(0)
+h(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, body, done
+body:
+    %o = shl i64 %i, 2
+    %pa = ptradd @a, i64 %o
+    %x = load i32, %pa
+    %o4 = add i64 %o, 4
+    %pa1 = ptradd @a, i64 %o4
+    store i32 %x, %pa1
+    %pc = ptradd @c, i64 %o
+    store i32 %x, %pc
+    %i1 = add i64 %i, 1
+    jmp h(%i1)
+done:
+    ret
+}
+
+func @plain(i64 %n) {
+entry:
+    jmp h(0)
+h(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, body, done
+body:
+    %o = shl i64 %i, 2
+    %pb = ptradd @b, i64 %o
+    %y = load i32, %pb
+    %pc = ptradd @c, i64 %o
+    store i32 %y, %pc
+    %pd = ptradd @d, i64 %o
+    store i32 %y, %pd
+    %i1 = add i64 %i, 1
+    jmp h(%i1)
+done:
+    ret
+}
+
+; CHECK: func @split(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h(0)
+; CHECK-NEXT: h(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, body, h.d1.exit(0)
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd @a, i64 %o
+; CHECK-NEXT:     %x = load i32, %pa
+; CHECK-NEXT:     %pb = ptradd @b, i64 %o
+; CHECK-NEXT:     %y = load i32, %pb
+; CHECK-NEXT:     %s = add i32 %x, %y
+; CHECK-NEXT:     %o4 = add i64 %o, 4
+; CHECK-NEXT:     %pa1 = ptradd @a, i64 %o4
+; CHECK-NEXT:     store i32 %s, %pa1
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h(%i1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: h.d1.exit(i64 %i.1):
+; CHECK-NEXT:     jmp h.d1(%i.1)
+; CHECK-NEXT: h.d1(i64 %i.2):
+; CHECK-NEXT:     %t.1 = icmp.slt i64 %i.2, %n
+; CHECK-NEXT:     br %t.1, body.d1, done
+; CHECK-NEXT: body.d1:
+; CHECK-NEXT:     %o.1 = shl i64 %i.2, 2
+; CHECK-NEXT:     %pd = ptradd @d, i64 %o.1
+; CHECK-NEXT:     %z = load i32, %pd
+; CHECK-NEXT:     %z3 = mul i32 %z, 3
+; CHECK-NEXT:     %pc = ptradd @c, i64 %o.1
+; CHECK-NEXT:     store i32 %z3, %pc
+; CHECK-NEXT:     %i1.1 = add i64 %i.2, 1
+; CHECK-NEXT:     jmp h.d1(%i1.1)
+; CHECK-NEXT: }
+; CHECK: func @early(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h(0)
+; CHECK-NEXT: h(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, body, done
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd @a, i64 %o
+; CHECK-NEXT:     %x = load i32, %pa
+; CHECK-NEXT:     %pb = ptradd @b, i64 %o
+; CHECK-NEXT:     %y = load i32, %pb
+; CHECK-NEXT:     %o4 = add i64 %o, 4
+; CHECK-NEXT:     %pa1 = ptradd @a, i64 %o4
+; CHECK-NEXT:     store i32 %x, %pa1
+; CHECK-NEXT:     %pc = ptradd @c, i64 %o
+; CHECK-NEXT:     store i32 %y, %pc
+; CHECK-NEXT:     store i32 %x, %pb
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h(%i1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @shared(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h(0)
+; CHECK-NEXT: h(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, body, done
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd @a, i64 %o
+; CHECK-NEXT:     %x = load i32, %pa
+; CHECK-NEXT:     %o4 = add i64 %o, 4
+; CHECK-NEXT:     %pa1 = ptradd @a, i64 %o4
+; CHECK-NEXT:     store i32 %x, %pa1
+; CHECK-NEXT:     %pc = ptradd @c, i64 %o
+; CHECK-NEXT:     store i32 %x, %pc
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h(%i1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @plain(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h(0)
+; CHECK-NEXT: h(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, body, done
+; CHECK-NEXT: body:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pb = ptradd @b, i64 %o
+; CHECK-NEXT:     %y = load i32, %pb
+; CHECK-NEXT:     %pc = ptradd @c, i64 %o
+; CHECK-NEXT:     store i32 %y, %pc
+; CHECK-NEXT:     %pd = ptradd @d, i64 %o
+; CHECK-NEXT:     store i32 %y, %pd
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h(%i1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
