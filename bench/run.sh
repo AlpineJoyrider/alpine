@@ -17,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 
 alpine_levels=(O0 O1 O2 O3)
 c_levels=(O0 O1 O2)
-benchmarks=(fib collatz sieve matmul particles)
+benchmarks=(fib collatz sieve matmul particles arrays)
 
 "$alpine" build "$here/support.hil" --emit=obj -O1 -o "$work/support.o"
 

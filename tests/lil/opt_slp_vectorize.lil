@@ -1,0 +1,218 @@
+; RUN: opt slp-vectorize
+; The SLP vectorizer on straight-line code over two distinct globals. Four i32 additions
+; with their operands in either order become one vector addition of two vector loads, with
+; the vector code where the last scalar of each group was. Left alone: a store to the loaded
+; array between the loads of a group, which the vector load would move past; a load of the
+; stored array between the stores, which the vector store would move past; values that would
+; all have to be gathered (no cheaper than scalar stores); and a group whose stores may
+; overlap a load through a pointer argument. Two i64 shifts by the same constant from a
+; pointer argument, with every load ahead of the stores, are vectorized.
+
+global @g : [16 x i32] = zeroinit
+global @h : [16 x i32] = zeroinit
+
+func @add() {
+entry:
+    %h0 = load i32, @h
+    %g0 = load i32, @g
+    %s0 = add i32 %h0, %g0
+    store i32 %s0, @g
+    %h1p = ptradd @h, i64 4
+    %g1p = ptradd @g, i64 4
+    %h1 = load i32, %h1p
+    %g1 = load i32, %g1p
+    %s1 = add i32 %g1, %h1
+    store i32 %s1, %g1p
+    %h2p = ptradd @h, i64 8
+    %g2p = ptradd @g, i64 8
+    %h2 = load i32, %h2p
+    %g2 = load i32, %g2p
+    %s2 = add i32 %g2, %h2
+    store i32 %s2, %g2p
+    %h3p = ptradd @h, i64 12
+    %g3p = ptradd @g, i64 12
+    %h3 = load i32, %h3p
+    %g3 = load i32, %g3p
+    %s3 = add i32 %h3, %g3
+    store i32 %s3, %g3p
+    ret
+}
+
+func @store_between_loads(i32 %x) {
+entry:
+    %h0 = load i32, @h
+    %s0 = add i32 %h0, 1
+    store i32 %s0, @g
+    %h1p = ptradd @h, i64 4
+    %g1p = ptradd @g, i64 4
+    %h1 = load i32, %h1p
+    %s1 = add i32 %h1, 2
+    store i32 %s1, %g1p
+    store i32 %x, @h
+    %h2p = ptradd @h, i64 8
+    %g2p = ptradd @g, i64 8
+    %h2 = load i32, %h2p
+    %s2 = add i32 %h2, 3
+    store i32 %s2, %g2p
+    %h3p = ptradd @h, i64 12
+    %g3p = ptradd @g, i64 12
+    %h3 = load i32, %h3p
+    %s3 = add i32 %h3, 4
+    store i32 %s3, %g3p
+    ret
+}
+
+func @load_between_stores() -> i32 {
+entry:
+    %h0 = load i32, @h
+    %s0 = add i32 %h0, 1
+    store i32 %s0, @g
+    %h1p = ptradd @h, i64 4
+    %g1p = ptradd @g, i64 4
+    %h1 = load i32, %h1p
+    %s1 = add i32 %h1, 2
+    store i32 %s1, %g1p
+    %seen = load i32, @g
+    %h2p = ptradd @h, i64 8
+    %g2p = ptradd @g, i64 8
+    %h2 = load i32, %h2p
+    %s2 = add i32 %h2, 3
+    store i32 %s2, %g2p
+    %h3p = ptradd @h, i64 12
+    %g3p = ptradd @g, i64 12
+    %h3 = load i32, %h3p
+    %s3 = add i32 %h3, 4
+    store i32 %s3, %g3p
+    ret %seen
+}
+
+func @gathered(i32 %a, i32 %b, i32 %c, i32 %d) {
+entry:
+    store i32 %a, @g
+    %g1p = ptradd @g, i64 4
+    store i32 %b, %g1p
+    %g2p = ptradd @g, i64 8
+    store i32 %c, %g2p
+    %g3p = ptradd @g, i64 12
+    store i32 %d, %g3p
+    ret
+}
+
+func @may_overlap(ptr %p) {
+entry:
+    %x0 = load i64, %p
+    %s0 = add i64 %x0, 1
+    store i64 %s0, @g
+    %p1 = ptradd %p, i64 8
+    %x1 = load i64, %p1
+    %s1 = add i64 %x1, 2
+    %g1p = ptradd @g, i64 8
+    store i64 %s1, %g1p
+    ret
+}
+
+func @pairs(ptr %p) {
+entry:
+    %x0 = load i64, %p
+    %p1 = ptradd %p, i64 8
+    %x1 = load i64, %p1
+    %y0 = shl i64 %x0, 3
+    %y1 = shl i64 %x1, 3
+    store i64 %y0, @g
+    %g1p = ptradd @g, i64 8
+    store i64 %y1, %g1p
+    ret
+}
+
+; CHECK: func @add() {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %h1p = ptradd @h, i64 4
+; CHECK-NEXT:     %g1p = ptradd @g, i64 4
+; CHECK-NEXT:     %h2p = ptradd @h, i64 8
+; CHECK-NEXT:     %g2p = ptradd @g, i64 8
+; CHECK-NEXT:     %h3p = ptradd @h, i64 12
+; CHECK-NEXT:     %g3p = ptradd @g, i64 12
+; CHECK-NEXT:     %0 = load <4 x i32>, @h, align 4
+; CHECK-NEXT:     %1 = load <4 x i32>, @g, align 4
+; CHECK-NEXT:     %2 = add <4 x i32> %0, %1
+; CHECK-NEXT:     store <4 x i32> %2, @g, align 4
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @store_between_loads(i32 %x) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %h0 = load i32, @h
+; CHECK-NEXT:     %s0 = add i32 %h0, 1
+; CHECK-NEXT:     store i32 %s0, @g
+; CHECK-NEXT:     %h1p = ptradd @h, i64 4
+; CHECK-NEXT:     %g1p = ptradd @g, i64 4
+; CHECK-NEXT:     %h1 = load i32, %h1p
+; CHECK-NEXT:     %s1 = add i32 %h1, 2
+; CHECK-NEXT:     store i32 %s1, %g1p
+; CHECK-NEXT:     store i32 %x, @h
+; CHECK-NEXT:     %h2p = ptradd @h, i64 8
+; CHECK-NEXT:     %g2p = ptradd @g, i64 8
+; CHECK-NEXT:     %h2 = load i32, %h2p
+; CHECK-NEXT:     %s2 = add i32 %h2, 3
+; CHECK-NEXT:     store i32 %s2, %g2p
+; CHECK-NEXT:     %h3p = ptradd @h, i64 12
+; CHECK-NEXT:     %g3p = ptradd @g, i64 12
+; CHECK-NEXT:     %h3 = load i32, %h3p
+; CHECK-NEXT:     %s3 = add i32 %h3, 4
+; CHECK-NEXT:     store i32 %s3, %g3p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @load_between_stores() -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %h0 = load i32, @h
+; CHECK-NEXT:     %s0 = add i32 %h0, 1
+; CHECK-NEXT:     store i32 %s0, @g
+; CHECK-NEXT:     %h1p = ptradd @h, i64 4
+; CHECK-NEXT:     %g1p = ptradd @g, i64 4
+; CHECK-NEXT:     %h1 = load i32, %h1p
+; CHECK-NEXT:     %s1 = add i32 %h1, 2
+; CHECK-NEXT:     store i32 %s1, %g1p
+; CHECK-NEXT:     %seen = load i32, @g
+; CHECK-NEXT:     %h2p = ptradd @h, i64 8
+; CHECK-NEXT:     %g2p = ptradd @g, i64 8
+; CHECK-NEXT:     %h2 = load i32, %h2p
+; CHECK-NEXT:     %s2 = add i32 %h2, 3
+; CHECK-NEXT:     store i32 %s2, %g2p
+; CHECK-NEXT:     %h3p = ptradd @h, i64 12
+; CHECK-NEXT:     %g3p = ptradd @g, i64 12
+; CHECK-NEXT:     %h3 = load i32, %h3p
+; CHECK-NEXT:     %s3 = add i32 %h3, 4
+; CHECK-NEXT:     store i32 %s3, %g3p
+; CHECK-NEXT:     ret %seen
+; CHECK-NEXT: }
+; CHECK: func @gathered(i32 %a, i32 %b, i32 %c, i32 %d) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     store i32 %a, @g
+; CHECK-NEXT:     %g1p = ptradd @g, i64 4
+; CHECK-NEXT:     store i32 %b, %g1p
+; CHECK-NEXT:     %g2p = ptradd @g, i64 8
+; CHECK-NEXT:     store i32 %c, %g2p
+; CHECK-NEXT:     %g3p = ptradd @g, i64 12
+; CHECK-NEXT:     store i32 %d, %g3p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @may_overlap(ptr %p) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %x0 = load i64, %p
+; CHECK-NEXT:     %s0 = add i64 %x0, 1
+; CHECK-NEXT:     store i64 %s0, @g
+; CHECK-NEXT:     %p1 = ptradd %p, i64 8
+; CHECK-NEXT:     %x1 = load i64, %p1
+; CHECK-NEXT:     %s1 = add i64 %x1, 2
+; CHECK-NEXT:     %g1p = ptradd @g, i64 8
+; CHECK-NEXT:     store i64 %s1, %g1p
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @pairs(ptr %p) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %p1 = ptradd %p, i64 8
+; CHECK-NEXT:     %0 = load <2 x i64>, %p, align 8
+; CHECK-NEXT:     %1 = shl <2 x i64> %0, <3, 3>
+; CHECK-NEXT:     %g1p = ptradd @g, i64 8
+; CHECK-NEXT:     store <2 x i64> %1, @g, align 8
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
