@@ -1,5 +1,6 @@
 // The C side of variadic.hil: implements its variadic extern functions and checks its calls.
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -46,6 +47,8 @@ double c_mixed(const char *format, ...) {
 
 int check_variadic(void);
 const char *formatted(void);
+double hil_sum(int count, ...);
+int hil_format(char *buffer, size_t size, const char *format, ...);
 
 int main(void) {
     int failed = check_variadic();
@@ -55,6 +58,17 @@ int main(void) {
     }
     if (strcmp(formatted(), "-7 ab 1.25 x 4000000000") != 0) {
         printf("snprintf wrote '%s'\n", formatted());
+        return 1;
+    }
+    double sum = hil_sum(12, 1, 0.5, 2, 0.25, 3, 0.125, 4, 1.0, 5, 2.0, 6, 4.0);
+    if (sum != 28.875) {
+        printf("hil_sum returned %f\n", sum);
+        return 1;
+    }
+    char buffer[64];
+    int n = hil_format(buffer, sizeof buffer, "%s=%d %.1f %llx", "x", -3, 2.5, 0xabcdefULL);
+    if (n != 15 || strcmp(buffer, "x=-3 2.5 abcdef") != 0) {
+        printf("hil_format wrote %d '%s'\n", n, buffer);
         return 1;
     }
     printf("ok\n");

@@ -132,6 +132,9 @@ private:
         if (name == "bool") {
             return t_.boolean();
         }
+        if (name == "va_list") {
+            return t_.va_list();
+        }
         if (name == "usize") {
             return t_.usize();
         }
@@ -433,10 +436,6 @@ private:
             bad = true;
         }
         if (!bad && result->is_aggregate() && !complete(result, f->return_syntax->location)) {
-            bad = true;
-        }
-        if (f->is_variadic && !f->is_extern) {
-            error(f->location, "only extern functions can end with '...' for now");
             bad = true;
         }
         std::vector<const type*> params;
@@ -792,6 +791,34 @@ private:
             }
             return ok ? t_.vector(a->element(), i.args.size() - 2) : t_.error();
         }
+        case intrinsic_kind::va_start:
+        case intrinsic_kind::va_end: {
+            if (!expect_args(i, 1)) {
+                return t_.error();
+            }
+            va_list_arg(i);
+            if (i.which == intrinsic_kind::va_start &&
+                (current_ == nullptr || !current_->is_variadic)) {
+                error(i.location, "@va_start can only be used in a function that ends with '...'");
+            }
+            return t_.void_type();
+        }
+        case intrinsic_kind::va_arg: {
+            const type* t = resolve_value(i.type_arg, "@va_arg");
+            if (!expect_args(i, 1)) {
+                return t_.error();
+            }
+            va_list_arg(i);
+            if (t->is_error()) {
+                return t;
+            }
+            if (!passes_to_variadic(t)) {
+                error(i.type_arg->location,
+                      "@va_arg cannot read " + quote(t) + "; " + std::string(variadic_types));
+                return t_.error();
+            }
+            return t;
+        }
         case intrinsic_kind::reduce_add:
         case intrinsic_kind::reduce_mul:
         case intrinsic_kind::reduce_min:
@@ -1100,6 +1127,34 @@ private:
         return f->return_type();
     }
 
+    static constexpr std::string_view variadic_types =
+        "variadic arguments are integers up to 64 bits, f32, f64, bools, enums or pointers";
+
+    /// Whether values of type t can be passed to '...' and read with @va_arg.
+    static bool passes_to_variadic(const type* t) {
+        const type* r = t->is_enum() ? t->backing() : t;
+        return r->is_bool() || r->is_pointer() || (r->is_integer() && r->width() <= 64) ||
+               (r->is_float() &&
+                (r->format() == float_format::f32 || r->format() == float_format::f64));
+    }
+
+    /// The va_list argument of @va_start, @va_arg or @va_end: a variable (or other writable
+    /// place) of type va_list.
+    void va_list_arg(intrinsic_expr& i) {
+        expr* a = i.args[0];
+        const type* t = check_expr(a, nullptr);
+        if (t->is_error()) {
+            return;
+        }
+        if (!t->is_va_list()) {
+            error(a->location,
+                  "@" + std::string(intrinsic_name(i.which)) + " needs a va_list, not " + quote(t));
+        } else if (!place_of(a).writable) {
+            error(a->location, "@" + std::string(intrinsic_name(i.which)) +
+                                   " needs a va_list variable it can update");
+        }
+    }
+
     /// An argument passed to '...'. Literals get their default types (i32 and f64), and
     /// lowering applies C's default argument promotions.
     void check_variadic_arg(expr* a) {
@@ -1107,14 +1162,9 @@ private:
         if (t->is_error() || t->is_never()) {
             return;
         }
-        const type* r = t->is_enum() ? t->backing() : t;
-        bool ok = r->is_bool() || r->is_pointer() || (r->is_integer() && r->width() <= 64) ||
-                  (r->is_float() &&
-                   (r->format() == float_format::f32 || r->format() == float_format::f64));
-        if (!ok) {
-            error(a->location, "cannot pass " + quote(t) +
-                                   " to '...'; pass integers up to 64 bits, f32, f64, bools, "
-                                   "enums or pointers");
+        if (!passes_to_variadic(t)) {
+            error(a->location,
+                  "cannot pass " + quote(t) + " to '...'; " + std::string(variadic_types));
         }
     }
 
@@ -1326,7 +1376,7 @@ private:
             }
             return t;
         }
-        if (!t->is_aggregate() && !t->is_packed()) {
+        if ((!t->is_aggregate() && !t->is_packed()) || t->is_va_list() || t->is_slice()) {
             error(a.location, "only structs, unions and arrays can be written as literals with "
                               "'{', not " +
                                   quote(t));
@@ -1457,7 +1507,10 @@ private:
             const type* t = check_expr(e, nullptr);
             bool effect = e->kind == expr_kind::call ||
                           (e->kind == expr_kind::intrinsic &&
-                           e->as<intrinsic_expr>().which == intrinsic_kind::trap);
+                           (e->as<intrinsic_expr>().which == intrinsic_kind::trap ||
+                            e->as<intrinsic_expr>().which == intrinsic_kind::va_start ||
+                            e->as<intrinsic_expr>().which == intrinsic_kind::va_arg ||
+                            e->as<intrinsic_expr>().which == intrinsic_kind::va_end));
             if (!effect && !t->is_error()) {
                 error(e->location, "this expression has no effect");
             }

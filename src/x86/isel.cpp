@@ -490,6 +490,10 @@ private:
         usize next_float = 0;
         usize next_stack = 0;
         result_address_ = mir::no_reg;
+        va_save_area_ = -1;
+        if (f.signature()->is_variadic()) {
+            save_argument_registers();
+        }
         const lil::type* result = f.return_type();
         if (result->is_aggregate()) {
             if (auto r = check_type(result); !r) {
@@ -543,6 +547,10 @@ private:
             }
             values_[a] = v;
         }
+        // Where va_start finds the variadic arguments: after the named ones.
+        va_named_int_ = next_int;
+        va_named_float_ = next_float;
+        va_named_stack_ = next_stack;
 
         // Blocks are selected in reverse post-order, so that each value is selected before its
         // uses even when a block comes before its dominator in the layout (as the inliner can
@@ -2054,7 +2062,56 @@ private:
         }
     }
 
+    /// The SysV register save area of a variadic function: the six integer argument registers,
+    /// then the eight float ones, stored on entry for va_start and the va_arg code to read.
+    void save_argument_registers() {
+        va_save_area_ = fn_->add_frame_object(176, 16);
+        mir::memory m;
+        m.frame = va_save_area_;
+        for (usize n = 0; n < std::size(argument_registers); ++n) {
+            m.disp = static_cast<i32>(8 * n);
+            emit(make(op::mov, {operand::mem_ref(m, 8), use(argument_registers[n])}));
+        }
+        for (usize n = 0; n < std::size(float_argument_registers); ++n) {
+            m.disp = static_cast<i32>(48 + 16 * n);
+            emit(make(op::movups, {operand::mem_ref(m, 16),
+                                   operand::use_reg(float_argument_registers[n], 16)}));
+        }
+    }
+
+    /// va_start: fills the SysV va_list { u32 gp_offset; u32 fp_offset; void*
+    /// overflow_arg_area; void* reg_save_area; } at the argument's address.
+    std::expected<void, std::string> select_va_start(const lil::instruction& i) {
+        if (va_save_area_ < 0) {
+            return fail("va_start outside a variadic function");
+        }
+        auto list = value_reg(i.call_arg(0));
+        if (!list) {
+            return std::unexpected(list.error());
+        }
+        reg gp = fresh();
+        emit(make(op::mov, {def(gp, 4), imm(static_cast<i64>(8 * va_named_int_), 4)}));
+        emit(make(op::mov, {mem(*list, 0, 4), use(gp, 4)}));
+        reg fp = fresh();
+        emit(make(op::mov, {def(fp, 4), imm(static_cast<i64>(48 + 16 * va_named_float_), 4)}));
+        emit(make(op::mov, {mem(*list, 4, 4), use(fp, 4)}));
+        reg overflow = fresh();
+        emit(make(op::lea,
+                  {def(overflow), mem(rbp, static_cast<i32>(16 + 8 * va_named_stack_), 8)}));
+        emit(make(op::mov, {mem(*list, 8, 8), use(overflow)}));
+        mir::memory save;
+        save.frame = va_save_area_;
+        reg area = fresh();
+        emit(make(op::lea, {def(area), operand::mem_ref(save, 8)}));
+        emit(make(op::mov, {mem(*list, 16, 8), use(area)}));
+        return {};
+    }
+
     std::expected<void, std::string> select_call(const lil::instruction& i) {
+        if (i.callee()->kind() == lil::value_kind::function &&
+            i.callee()->name() == lil::va_start_name) {
+            return select_va_start(i);
+        }
         std::vector<reg> args;
         std::vector<reg> highs; // the high halves of wide arguments, or no_reg
         if (ymm_type(i.ty())) {
@@ -2948,6 +3005,10 @@ private:
     const lil::instruction* fused_branch_ = nullptr;
     cond fused_condition_ = cond::ne;
     reg result_address_ = mir::no_reg; ///< Where an aggregate result in memory goes.
+    i32 va_save_area_ = -1;            ///< The register save area of a variadic function.
+    usize va_named_int_ = 0;           ///< Integer argument registers the named parameters use.
+    usize va_named_float_ = 0;         ///< Float argument registers the named parameters use.
+    usize va_named_stack_ = 0;         ///< Stack eightbytes the named parameters use.
     std::unordered_map<const lil::basic_block*, u32> blocks_;
 };
 
@@ -2964,7 +3025,9 @@ std::expected<mir::module, std::string> select_instructions(const lil::module& m
         return std::unexpected(r.error());
     }
     for (const lil::function* f : m.functions()) {
-        out.symbol(f->name());
+        if (f->name() != lil::va_start_name) { // built in: no symbol
+            out.symbol(f->name());
+        }
     }
     return out;
 }

@@ -11,6 +11,7 @@ extern i32 printf(^const u8 format, ...);
 export const u32 flags = 0xff;
 ^fun(i32, i32) -> i32 op = null_op;
 i32 null_op(i32 a, i32 b) { return a; }
+i32 first(i32 n, ...) { va_list a; @va_start(a); i32 x = @va_arg(i32, a); @va_end(a); return x; }
 export i32 main() {
     i32 x = (1 + 2) * 3 - (4 - 5) - 6 / (7 % 2);
     bool b = (x < 3) == (x > 1) || !(x == 2) && x != 0;
@@ -52,6 +53,13 @@ export i32 main() {
 // CHECK: ^fun(i32, i32) -> i32 op = null_op;
 // CHECK: i32 null_op(i32 a, i32 b) {
 // CHECK-NEXT:     return a;
+// CHECK-NEXT: }
+// CHECK: i32 first(i32 n, ...) {
+// CHECK-NEXT:     va_list a;
+// CHECK-NEXT:     @va_start(a);
+// CHECK-NEXT:     i32 x = @va_arg(i32, a);
+// CHECK-NEXT:     @va_end(a);
+// CHECK-NEXT:     return x;
 // CHECK-NEXT: }
 // CHECK: export i32 main() {
 // CHECK-NEXT:     i32 x = (1 + 2) * 3 - (4 - 5) - 6 / (7 % 2);

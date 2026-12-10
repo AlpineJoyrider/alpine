@@ -65,8 +65,13 @@ private:
     struct allocation;
     struct frame;
 
+    /// call_signature: the call site's signature, which gives the types of a variadic
+    /// function's extra arguments.
     std::expected<rt_value, std::string> run(const function& f, std::span<const rt_value> args,
-                                             u32 depth);
+                                             u32 depth, const type* call_signature = nullptr);
+    /// @alpine.va_start: lays out the frame's variadic arguments as the SysV x86-64 C ABI
+    /// does and fills the va_list at list.
+    std::expected<rt_value, std::string> va_start(frame& fr, const rt_value& list);
     std::expected<rt_value, std::string> evaluate(frame& fr, const value* v);
     std::expected<rt_value, std::string> execute(frame& fr, const instruction& i, u32 depth);
     /// An element-wise operation on scalars: t is the result type, from the first operand's.

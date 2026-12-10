@@ -1,11 +1,13 @@
-// Calls to C variadic functions under the SysV x86-64 C ABI, checked against the system C
-// compiler: variadic_main.c implements the extern functions and calls check_variadic.
+// Variadic functions under the SysV x86-64 C ABI, checked against the system C compiler:
+// variadic_main.c implements the extern functions, calls check_variadic, and calls the
+// variadic functions defined here.
 
 enum Color : u8 { red = 1, green, blue }
 
 extern i64 c_sum(i32 count, ...);
 extern f64 c_mixed(^const u8 format, ...);
 extern i32 snprintf(^u8 buffer, usize size, ^const u8 format, ...);
+extern i32 vsnprintf(^u8 buffer, usize size, ^const u8 format, ^va_list args);
 
 [64]u8 text;
 
@@ -43,3 +45,29 @@ export i32 check_variadic() {
 }
 
 export ^const u8 formatted() { return &text[0]; }
+
+// Called from C.
+export f64 hil_sum(i32 count, ...) {
+    va_list args;
+    @va_start(args);
+    f64 total = 0.0;
+    for (i32 i = 0; i < count; i += 1) {
+        // Odd arguments are ints, even ones doubles.
+        if (i % 2 == 0) {
+            total += @va_arg(i32, args) as f64;
+        } else {
+            total += @va_arg(f64, args);
+        }
+    }
+    @va_end(args);
+    return total;
+}
+
+// Hands its arguments on to C through a va_list.
+export i32 hil_format(^u8 buffer, usize size, ^const u8 format, ...) {
+    va_list args;
+    @va_start(args);
+    i32 n = vsnprintf(buffer, size, format, &args);
+    @va_end(args);
+    return n;
+}

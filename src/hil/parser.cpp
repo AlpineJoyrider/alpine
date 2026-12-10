@@ -1122,7 +1122,7 @@ private:
         const token& t = advance();
         std::string_view name = t.text.substr(1);
         std::optional<intrinsic_kind> kind;
-        for (u8 k = 0; k <= static_cast<u8>(intrinsic_kind::all); ++k) {
+        for (u8 k = 0; k <= static_cast<u8>(intrinsic_kind::va_end); ++k) {
             if (intrinsic_name(static_cast<intrinsic_kind>(k)) == name) {
                 kind = static_cast<intrinsic_kind>(k);
             }
@@ -1238,7 +1238,8 @@ bool is_keyword(std::string_view name) {
 
 bool is_primitive_type_name(std::string_view name) {
     if (name == "void" || name == "never" || name == "bool" || name == "usize" || name == "isize" ||
-        name == "f16" || name == "bf16" || name == "f32" || name == "f64" || name == "f128") {
+        name == "f16" || name == "bf16" || name == "f32" || name == "f64" || name == "f128" ||
+        name == "va_list") {
         return true;
     }
     if (name.size() < 2 || (name[0] != 'i' && name[0] != 'u') || name[1] == '0') {

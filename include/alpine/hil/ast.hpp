@@ -250,8 +250,11 @@ enum class intrinsic_kind : u8 {
     reduce_and,
     reduce_or,
     reduce_xor,
-    any, ///< @any(mask): some lane is true
-    all, ///< @all(mask): every lane is true
+    any,      ///< @any(mask): some lane is true
+    all,      ///< @all(mask): every lane is true
+    va_start, ///< @va_start(list): list reaches the first variadic argument
+    va_arg,   ///< @va_arg(T, list): the next variadic argument, as a T
+    va_end,   ///< @va_end(list): done with list
 };
 
 /// The name after '@'.

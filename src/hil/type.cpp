@@ -10,6 +10,8 @@ std::string type::to_string() const {
         return "<error>";
     case type_kind::void_type:
         return "void";
+    case type_kind::va_list:
+        return "va_list";
     case type_kind::never:
         return "never";
     case type_kind::boolean:
@@ -87,6 +89,7 @@ type_table::type_table(u32 pointer_bits) : pointer_bits_(pointer_bits) {
     void_ = make(type_kind::void_type);
     never_ = make(type_kind::never);
     bool_ = make(type_kind::boolean);
+    va_list_ = make(type_kind::va_list);
     auto pointer_sized = [&](bool is_signed) {
         type* t = make(type_kind::integer);
         t->width_ = pointer_bits;
@@ -240,13 +243,19 @@ std::string_view intrinsic_name(intrinsic_kind k) {
         return "any";
     case intrinsic_kind::all:
         return "all";
+    case intrinsic_kind::va_start:
+        return "va_start";
+    case intrinsic_kind::va_arg:
+        return "va_arg";
+    case intrinsic_kind::va_end:
+        return "va_end";
     }
     ALPINE_UNREACHABLE("bad intrinsic");
 }
 
 bool intrinsic_takes_type(intrinsic_kind k) {
     return k == intrinsic_kind::size_of || k == intrinsic_kind::align_of ||
-           k == intrinsic_kind::splat;
+           k == intrinsic_kind::splat || k == intrinsic_kind::va_arg;
 }
 
 std::string_view spelling(binary_op op) {

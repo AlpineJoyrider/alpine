@@ -4,7 +4,22 @@
 struct Pair { i32 a; i32 b; }
 enum Big : u128 { one = 1 }
 extern i32 log(^const u8 format, ...);
-i32 defined(i32 n, ...) { return n; }
+i32 defined(i32 n, ...) {
+    va_list args;
+    @va_start(args);
+    i32 a = @va_arg(i128, args);
+    Pair p = @va_arg(Pair, args);
+    i32 b = @va_arg(i32, n);
+    ^const va_list fixed = &args;
+    @va_end(fixed^);
+    @va_arg(i32);
+    return n;
+}
+i32 not_variadic(i32 n) {
+    va_list args;
+    @va_start(args);
+    return n;
+}
 
 export i32 main() {
     log();
@@ -20,13 +35,18 @@ export i32 main() {
     ^fun(^const u8) -> i32 g = log;
     return f(1);
 }
-// CHECK: 7:5: error: only extern functions can end with '...' for now
-// CHECK: 10:8: error: the call passes 0 arguments, but the function takes at least 1
-// CHECK: 12:15: error: cannot pass 'Pair' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
-// CHECK: 13:17: error: cannot pass 'i128' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
-// CHECK: 14:17: error: cannot pass 'f16' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
-// CHECK: 15:15: error: cannot pass '<4>i32' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
-// CHECK: 16:15: error: null needs a nullable pointer type from its context
-// CHECK: 17:19: error: cannot pass 'Big' to '...'; pass integers up to 64 bits, f32, f64, bools, enums or pointers
-// CHECK: 20:32: error: the initializer has type '^fun(^const u8, ...) -> i32', but '^fun(^const u8) -> i32' is expected
-// CHECK: 21:14: error: argument 1 has type 'i32', but '^const u8' is expected
+// CHECK: 10:21: error: @va_arg cannot read 'i128'; variadic arguments are integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 11:22: error: @va_arg cannot read 'Pair'; variadic arguments are integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 12:26: error: @va_arg needs a va_list, not 'i32'
+// CHECK: 14:18: error: @va_end needs a va_list variable it can update
+// CHECK: 15:5: error: @va_arg takes 1 argument after the type
+// CHECK: 20:5: error: @va_start can only be used in a function that ends with '...'
+// CHECK: 25:8: error: the call passes 0 arguments, but the function takes at least 1
+// CHECK: 27:15: error: cannot pass 'Pair' to '...'; variadic arguments are integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 28:17: error: cannot pass 'i128' to '...'; variadic arguments are integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 29:17: error: cannot pass 'f16' to '...'; variadic arguments are integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 30:15: error: cannot pass '<4>i32' to '...'; variadic arguments are integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 31:15: error: null needs a nullable pointer type from its context
+// CHECK: 32:19: error: cannot pass 'Big' to '...'; variadic arguments are integers up to 64 bits, f32, f64, bools, enums or pointers
+// CHECK: 35:32: error: the initializer has type '^fun(^const u8, ...) -> i32', but '^fun(^const u8) -> i32' is expected
+// CHECK: 36:14: error: argument 1 has type 'i32', but '^const u8' is expected

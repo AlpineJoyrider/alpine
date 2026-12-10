@@ -125,9 +125,6 @@ private:
             function_ = nullptr;
             return;
         }
-        if (sig->is_variadic()) {
-            fail(f.location(), "variadic function definitions are not supported yet");
-        }
         if (!f.entry()->params().empty()) {
             fail(f.entry()->location(), "the entry block cannot have parameters");
         }
@@ -369,6 +366,17 @@ private:
         }
         for (usize a = 0; a < i.call_arg_count(); ++a) {
             expect_type(i, i.call_arg(a), sig->params()[a], "argument " + std::to_string(a));
+        }
+        if (i.callee() != nullptr && i.callee()->kind() == value_kind::function &&
+            i.callee()->name() == va_start_name) {
+            if (!f.signature()->is_variadic()) {
+                fail(i, "'@" + std::string(va_start_name) +
+                            "' can only be called in a variadic function");
+            }
+            if (sig->params().size() != 1 || !sig->params()[0]->is_pointer() ||
+                !sig->return_type()->is_void()) {
+                fail(i, "'@" + std::string(va_start_name) + "' takes one ptr and returns void");
+            }
         }
         if (i.callee() != nullptr && i.callee()->kind() == value_kind::function) {
             const type* declared = static_cast<const function*>(i.callee())->signature();

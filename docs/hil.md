@@ -45,6 +45,7 @@ export i32 main() {
 | `usize`, `isize` | Pointer-sized integers; distinct from `u64` and `i64`. |
 | `f16`, `bf16`, `f32`, `f64`, `f128` | Floats. |
 | `bool` | `true` or `false`; one byte in memory. |
+| `va_list` | The C `va_list` of the target, for reading the arguments of a variadic function. |
 | `void` | No value; only as a return type or a pointee (`^void`). |
 | `never` | The return type of functions that never return. |
 | `^T` | A pointer that is never null. |
@@ -170,13 +171,32 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
 - **`p^`** is the value `p` points to. **`p.field`** reaches through a pointer to a struct, so
   `p.x` means `p^.x`. **`p[i]`** is the i-th element after `p`; **`a[i]`** indexes an array.
 - **Calls** work on functions and on function pointers.
-- **Variadic functions** end their parameters with `...`, in `extern` declarations and in
+- **Variadic functions** end their parameters with `...`, in declarations, definitions and
   function types (`^fun(^const u8, ...) -> i32`). A call passes the named parameters, then
   any number of arguments, which must be integers up to 64 bits, `bool`s, enums, `f32`,
   `f64` or pointers. These follow C's default argument promotions: integers narrower than
   32 bits and `bool`s become `i32` (keeping their value), and `f32` becomes `f64`. Literals
-  passed to `...` have their default types, `i32` and `f64`. Defining variadic functions is
-  not supported yet.
+  passed to `...` have their default types, `i32` and `f64`. A variadic function reads its
+  extra arguments through a `va_list` variable, the C type of the target:
+
+  ```
+  i64 sum(i32 count, ...) {
+      va_list args;
+      @va_start(args);              // args reaches the first argument after count
+      i64 total = 0;
+      for (i32 i = 0; i < count; i += 1) {
+          total += @va_arg(i64, args); // the next argument, as an i64
+      }
+      @va_end(args);
+      return total;
+  }
+  ```
+
+  `@va_arg(T, list)` takes the same types that can be passed, and undoes the promotions (an
+  `i8` reads the `i32` it was passed as). Reading more arguments than were passed, or with a
+  different type, has no defined result, as in C. Copying a `va_list` (`va_list b = a;`) makes
+  a second cursor that reads on independently; `&list` is a `^va_list`, which C functions
+  such as `vprintf` take as their `va_list` parameter.
 - **Literals** have no type of their own: they take the type their context needs, so in
   `u8 b = x + 1` the `1` is a `u8`. A literal that does not fit is an error. Without context, an
   integer literal is an `i32` and a float literal an `f64`. Integer literals can also be used
@@ -282,7 +302,7 @@ values.
 
 ## Not yet supported
 
-Defining variadic functions (`@va_start`, `@va_arg`, `@va_end`), the shadow-memory checks of `safety=full`, and `@cpu_has`.
+The shadow-memory checks of `safety=full`, and `@cpu_has`.
 They are part of the design and come in later milestones.
 
 ## Tools

@@ -355,6 +355,13 @@ private:
     source_location location_;
 };
 
+/// The name of the built-in function `void @alpine.va_start(ptr list)`, declared like any
+/// external function. Called in a variadic function, it fills the target's C va_list at list
+/// so that it reaches the first variadic argument (on x86-64 SysV, the 24-byte
+/// { i32 gp_offset, i32 fp_offset, ptr overflow_arg_area, ptr reg_save_area }). Reading the
+/// arguments is ordinary code on that structure, as the C ABI describes.
+inline constexpr std::string_view va_start_name = "alpine.va_start";
+
 class function final : public global_value {
 public:
     function(const type* ptr_type, module* parent, lil::linkage l, const type* signature);
