@@ -2,7 +2,8 @@
 ; Function specialization at O3, checked at every level against the interpreter at O0: a
 ; function that switches on an operation code called with several constant codes and with
 ; unknown ones, a recursive function whose constant step passes down the recursion, and
-; a function called through a pointer parameter with constant callees.
+; a function called through a pointer parameter with constant callees. The recursion stays
+; shallow (under 30 calls), since the interpreter recurses on the host's stack.
 
 extern func @print_i64(i64)
 
@@ -71,11 +72,11 @@ body:
     %s1 = add i64 %a, %b
     %s2 = add i64 %s1, %c
     %s3 = add i64 %s2, %d
-    %w1 = call i64 @walk(i64 %b, i64 3)
-    %w2 = call i64 @walk(i64 %b, i64 7)
+    %w1 = call i64 @walk(i64 %i, i64 3)
+    %w2 = call i64 @walk(i64 %i, i64 7)
     %stp = and i64 %i, 3
     %stp1 = add i64 %stp, 1
-    %w3 = call i64 @walk(i64 %b, i64 %stp1)
+    %w3 = call i64 @walk(i64 %i, i64 %stp1)
     %t1 = call i64 @twice(ptr @inc, i64 %i)
     %t2 = call i64 @twice(ptr @dec, i64 %i)
     %t3 = call i64 @twice(ptr @inc, i64 %w3)
