@@ -152,3 +152,24 @@ settled while implementing milestone 3 and then agreed.
     eightbyte, or memory over 16 bytes, with a hidden result pointer returned in `rax`). HIL
     lowers every function this way. This replaces lowering the ABI in HIL (decision 16) and
     internal by-address passing (decision 35).
+
+## Round 8: The rest of HIL (agreed 2026-12-10)
+
+These complete the HIL feature list: slices, unions, enums, packed structs, SIMD vectors,
+variadic functions, pointers inside global aggregates, `safety=checks` and `@cpu_has`. Each
+lands as its own PR.
+
+37. **Packed structs are bit-packed:** fields follow each other bit by bit with no padding, and
+    the struct is stored like one integer of the total width (`u3` + `u5` is one byte). Field
+    addresses cannot be taken. C's byte-packed layout can come with the C header importer.
+38. **Overflow under `safety=checks`:** `+ - *` trap on overflow; under `safety=none` they wrap,
+    so release builds never have undefined behavior. `+% -% *%` always wrap. This revises
+    decision 34 for the checked mode and matches Blitz's operators one to one.
+39. **Variadic functions:** HIL calls C variadic functions and defines its own with
+    `@va_start`, `@va_arg` and `@va_end`, following each target's C ABI. Calls come first.
+40. **Unions are a LIL type**, `union {T, U}`, so each backend classifies them by its C ABI
+    (on x86-64, every member's classes merge per eightbyte). HIL unions are untagged and lay out
+    every field at offset 0; reading a field reads the bytes the last write left.
+41. **Enums are distinct types** stored as their integer type (`i32` unless given). Members are
+    written `Color.red`; any value of the integer type is allowed (C-compatible), and `as`
+    converts between enums and integers.

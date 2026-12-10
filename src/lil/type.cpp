@@ -30,7 +30,7 @@ u64 type::count() const {
 }
 
 std::span<const type* const> type::fields() const {
-    ALPINE_ASSERT(is_struct());
+    ALPINE_ASSERT(is_struct() || is_union());
     return members_;
 }
 
@@ -84,6 +84,16 @@ void type::print(std::string& out) const {
             members_[i]->print(out);
         }
         out += packed_ ? "}>" : "}";
+        return;
+    case type_kind::union_type:
+        out += "union {";
+        for (usize i = 0; i < members_.size(); ++i) {
+            if (i != 0) {
+                out += ", ";
+            }
+            members_[i]->print(out);
+        }
+        out += "}";
         return;
     case type_kind::function:
         out += "fun(";
@@ -176,6 +186,11 @@ const type* type_table::array(const type* element, u64 count) {
 
 const type* type_table::structure(std::span<const type* const> fields, bool packed) {
     return intern({type_kind::structure, packed, 0, nullptr, {fields.begin(), fields.end()}}, 0);
+}
+
+const type* type_table::union_(std::span<const type* const> members) {
+    ALPINE_ASSERT(!members.empty());
+    return intern({type_kind::union_type, false, 0, nullptr, {members.begin(), members.end()}}, 0);
 }
 
 const type* type_table::function(const type* return_type, std::span<const type* const> params,

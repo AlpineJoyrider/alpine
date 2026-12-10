@@ -14,6 +14,12 @@ typedef struct { double d; int32_t i; float f; } DIF;
 typedef struct { int16_t v[3]; } Arr;
 typedef struct { __int128 v; } Wide;
 typedef struct { bool on; int32_t n; } Flag;
+typedef union { float a; double b; } UF;
+typedef union { double d; int64_t n; } UI;
+typedef union { float v[3]; int64_t n; } U3;
+typedef struct { int32_t tag; UF u; } SU;
+typedef union { int32_t v[5]; int64_t n; } UBig;
+typedef uint8_t Mode;
 
 I2 swap_i2(I2 s);
 D2 scale_d2(D2 s, double k);
@@ -26,6 +32,12 @@ DIF dif(DIF s);
 Arr shift(Arr s);
 Wide negate(Wide s);
 Flag toggle(Flag s);
+UF uf(UF u);
+UI ui(UI u);
+U3 rev_u3(U3 u);
+SU su(SU s);
+UBig ubig(UBig u);
+Mode flip(Mode m);
 int64_t many(I2 a, I2 b, I2 c, I2 d, I2 e, I2 f, I2 g, Mixed h);
 double many_d(D2 a, D2 b, D2 c, D2 d, D2 e, double x);
 int32_t call_c(void);
@@ -39,6 +51,8 @@ F3 c_rotate(F3 s) { return (F3){s.c, s.a, s.b}; }
 Big c_add_big(Big s, int64_t k) { return (Big){s.a + k, s.b + k, s.c + k}; }
 DIF c_dif(DIF s) { return (DIF){s.d + 0.5, s.i * 2, s.f * 2}; }
 Wide c_negate(Wide s) { return (Wide){-s.v}; }
+U3 c_u3(U3 u) { return (U3){.v = {u.v[2], u.v[1], u.v[0]}}; }
+UI c_ui(UI u) { return (UI){.n = u.n + 1}; }
 int64_t c_many(I2 a, I2 b, I2 c, I2 d, I2 e, I2 f, I2 g, Mixed h) {
     return (int64_t)(a.a + b.a + c.a + d.a + e.a + f.a + g.a) * 1000 + h.n + (int64_t)h.d;
 }
@@ -75,6 +89,17 @@ int main(void) {
     CHECK(10, w.v == -(((__int128)1 << 100) + 7));
     Flag t = toggle((Flag){true, 9});
     CHECK(11, !t.on && t.n == 9);
+    UF uf_r = uf((UF){.b = 1.25});
+    CHECK(15, uf_r.b == 2.5);
+    UI ui_r = ui((UI){.n = 41});
+    CHECK(16, ui_r.n == 42);
+    U3 u3_r = rev_u3((U3){.v = {1, 2, 3}});
+    CHECK(17, u3_r.v[0] == 3 && u3_r.v[1] == 2 && u3_r.v[2] == 1);
+    SU su_r = su((SU){4, {.a = 0.5f}});
+    CHECK(18, su_r.tag == 5 && su_r.u.a == 1.5f);
+    UBig ub = ubig((UBig){.v = {1, 2, 3, 4, 5}});
+    CHECK(19, ub.v[0] == 5 && ub.v[2] == 3 && ub.v[4] == 1);
+    CHECK(20, flip(7) == 0 && flip(0) == 7);
     I2 z = {0, 0};
     CHECK(12, many(z, z, z, z, z, z, (I2){3, 0}, (Mixed){100, 2.5}) == 3102);
     D2 one = {1, 0};

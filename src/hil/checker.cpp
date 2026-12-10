@@ -49,6 +49,11 @@ public:
     bool run() {
         collect();
         for (decl* d : m_.decls) {
+            if (d->kind == decl_kind::enumeration) {
+                resolve_enum(static_cast<enum_decl*>(d));
+            }
+        }
+        for (decl* d : m_.decls) {
             if (d->kind == decl_kind::structure) {
                 resolve_struct(static_cast<struct_decl*>(d));
             }
@@ -168,6 +173,11 @@ private:
                 error(te->location, "unknown type '" + std::string(te->name) + "'");
                 return t_.error();
             }
+            if (found->second->kind == decl_kind::enumeration) {
+                auto* e = static_cast<enum_decl*>(found->second);
+                resolve_enum(e);
+                return e->ty;
+            }
             if (found->second->kind != decl_kind::structure) {
                 error(te->location, "'" + std::string(te->name) + "' is not a type");
                 return t_.error();
@@ -272,6 +282,74 @@ private:
         s->ty = ok ? t_.structure(s) : t_.error();
     }
 
+    /// Resolves an enum's backing type and the values of its members.
+    void resolve_enum(enum_decl* e) {
+        if (e->ty != nullptr) {
+            return;
+        }
+        e->ty = t_.error(); // until resolved; an enum cannot refer to itself
+        const type* backing = t_.integer(32, true);
+        if (e->backing_syntax != nullptr) {
+            backing = resolve(e->backing_syntax);
+            if (backing->is_error()) {
+                return;
+            }
+            if (!backing->is_integer()) {
+                error(e->backing_syntax->location,
+                      "an enum is stored as an integer type, not " + quote(backing));
+                return;
+            }
+        }
+        u32 width = backing->width();
+        bool ok = true;
+        for (usize i = 0; i < e->members.size(); ++i) {
+            enum_member& m = e->members[i];
+            for (usize j = 0; j < i; ++j) {
+                if (e->members[j].name == m.name) {
+                    error(m.location, "member '" + std::string(m.name) + "' is already declared");
+                    ok = false;
+                }
+            }
+            if (m.value != nullptr) {
+                const expr* v = m.value;
+                bool negative = false;
+                if (v->kind == expr_kind::unary && v->as<unary_expr>().op == unary_op::neg) {
+                    negative = true;
+                    v = v->as<unary_expr>().operand;
+                }
+                if (v->kind != expr_kind::int_literal) {
+                    error(m.value->location, "an enum member's value must be an integer literal");
+                    ok = false;
+                    continue;
+                }
+                auto& lit = const_cast<int_literal_expr&>(v->as<int_literal_expr>());
+                lit.negative = negative;
+                const type* t = check_int_literal(lit, backing);
+                m.value->ty = t;
+                lit.ty = t;
+                apint value = lit.value.zext_or_trunc(width);
+                m.resolved = negative ? value.neg() : value;
+                continue;
+            }
+            if (i == 0) {
+                m.resolved = apint(width, 0);
+                continue;
+            }
+            const apint& previous = e->members[i - 1].resolved;
+            bool at_max = backing->is_signed() ? previous.is_signed_max() : previous.is_all_ones();
+            if (at_max) {
+                error(m.location, "member '" + std::string(m.name) +
+                                      "' is one more than the largest " + quote(backing));
+                ok = false;
+                continue;
+            }
+            m.resolved = previous.add(apint(width, 1));
+        }
+        if (ok) {
+            e->ty = t_.enumeration(e, backing);
+        }
+    }
+
     void check_signature(function_decl* f) {
         const type* result = resolve(f->return_syntax);
         bool bad = result->is_error();
@@ -353,6 +431,11 @@ private:
             }
             break;
         }
+        case expr_kind::field:
+            if (e->as<field_expr>().enum_member) {
+                return;
+            }
+            break;
         case expr_kind::name:
             if (e->as<name_expr>().target != nullptr &&
                 e->as<name_expr>().target->kind == decl_kind::function) {
@@ -510,6 +593,7 @@ private:
             return f == nullptr || f->is_error() ? t_.error() : t_.pointer(f);
         }
         case decl_kind::structure:
+        case decl_kind::enumeration:
             error(n.location, "'" + std::string(n.name) + "' is a type, not a value");
             return t_.error();
         }
@@ -659,7 +743,8 @@ private:
         }
         if (comparison) {
             bool ordered = b.op != binary_op::eq && b.op != binary_op::ne;
-            if (common->is_numeric() || common->is_pointer() || (!ordered && common->is_bool())) {
+            if (common->is_numeric() || common->is_pointer() || common->is_enum() ||
+                (!ordered && common->is_bool())) {
                 return t_.boolean();
             }
             error(b.location, "values of type " + quote(common) + " cannot be compared with '" +
@@ -728,7 +813,39 @@ private:
         return t_.error();
     }
 
+    /// Name.member, where Name is an enum: the member's constant value.
+    std::optional<const type*> check_enum_member(field_expr& f) {
+        if (f.base->kind != expr_kind::name) {
+            return std::nullopt;
+        }
+        auto& n = f.base->as<name_expr>();
+        decl* d = lookup(n.name);
+        if (d == nullptr || d->kind != decl_kind::enumeration) {
+            return std::nullopt;
+        }
+        auto* e = static_cast<enum_decl*>(d);
+        n.target = d;
+        resolve_enum(e);
+        n.ty = e->ty;
+        if (e->ty->is_error()) {
+            return e->ty;
+        }
+        for (u32 i = 0; i < e->members.size(); ++i) {
+            if (e->members[i].name == f.name) {
+                f.enum_member = true;
+                f.field_index = i;
+                return e->ty;
+            }
+        }
+        error(f.location,
+              "enum '" + std::string(e->name) + "' has no member '" + std::string(f.name) + "'");
+        return t_.error();
+    }
+
     const type* check_field(field_expr& f) {
+        if (auto member = check_enum_member(f)) {
+            return *member;
+        }
         const type* base = check_expr(f.base, nullptr);
         if (base->is_error()) {
             return base;
@@ -749,8 +866,8 @@ private:
                 return d->fields[i].ty == nullptr ? t_.error() : d->fields[i].ty;
             }
         }
-        error(f.location,
-              "struct '" + std::string(d->name) + "' has no field '" + std::string(f.name) + "'");
+        error(f.location, std::string(d->is_union ? "union '" : "struct '") + std::string(d->name) +
+                              "' has no field '" + std::string(f.name) + "'");
         return t_.error();
     }
 
@@ -764,7 +881,10 @@ private:
         if (from == to) {
             ok = true;
         } else if (to->is_integer()) {
-            ok = from->is_integer() || from->is_bool() || from->is_float() || from->is_pointer();
+            ok = from->is_integer() || from->is_bool() || from->is_float() || from->is_pointer() ||
+                 from->is_enum();
+        } else if (to->is_enum()) {
+            ok = from->is_integer();
         } else if (to->is_float()) {
             ok = from->is_integer() || from->is_float();
         } else if (to->is_pointer()) {
@@ -786,9 +906,15 @@ private:
             return t;
         }
         if (!t->is_aggregate()) {
-            error(a.location,
-                  "only structs and arrays can be written as literals with '{', not " + quote(t));
+            error(a.location, "only structs, unions and arrays can be written as literals with "
+                              "'{', not " +
+                                  quote(t));
             return t_.error();
+        }
+        if (t->is_union() && a.elements.size() > 1) {
+            error(a.elements[1].location, "a union literal sets one field, as in " +
+                                              t->to_string() + "{" +
+                                              std::string(t->decl()->fields[0].name) + ": ...}");
         }
         std::vector<bool> seen;
         if (t->is_array()) {

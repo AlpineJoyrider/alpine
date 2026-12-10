@@ -22,9 +22,10 @@ usually produce HIL, which lowers to LIL, but LIL can also be built directly wit
 | `<N x T>` | A SIMD vector of integers, floats or pointers. |
 | `[N x T]` | An array. |
 | `{T, U}` / `<{T, U}>` | A struct, laid out with padding / packed. |
+| `union {T, U}` | A union: every member at offset 0; as large as the largest, aligned like the most aligned. |
 | `void` | No value, only as a return type. |
 
-Structs and arrays can also be values, but only to move between memory, calls and returns:
+Structs, unions and arrays can also be values, but only to move between memory, calls and returns:
 `load`, `store`, function parameters and results, call arguments and results, and `ret` accept
 them, and nothing else does. Each backend passes them as its target's C ABI says, so
 `func @f({i32, f32} %s) -> {f64, f64}` is the C function `struct B f(struct A s)`.

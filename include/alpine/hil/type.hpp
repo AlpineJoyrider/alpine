@@ -13,6 +13,7 @@
 namespace alpine::hil {
 
 struct struct_decl;
+struct enum_decl;
 
 enum class type_kind : u8 {
     error, ///< The type of an expression that already has an error; suppresses follow-on errors.
@@ -21,10 +22,11 @@ enum class type_kind : u8 {
     boolean,
     integer,
     floating,
-    pointer, ///< ^T, ?^T, ^const T; the pointee may be a function type.
-    array,   ///< [N]T
-    structure,
-    function, ///< Only as the pointee of a pointer: ^fun(A, B) -> R.
+    pointer,     ///< ^T, ?^T, ^const T; the pointee may be a function type.
+    array,       ///< [N]T
+    structure,   ///< A struct or a union; see is_union().
+    enumeration, ///< enum Name : T { ... }: a distinct type stored as its integer type T.
+    function,    ///< Only as the pointee of a pointer: ^fun(A, B) -> R.
 };
 
 /// A HIL type. Types are uniqued by their type_table, so they compare by address.
@@ -39,7 +41,11 @@ public:
     [[nodiscard]] bool is_float() const { return kind_ == type_kind::floating; }
     [[nodiscard]] bool is_pointer() const { return kind_ == type_kind::pointer; }
     [[nodiscard]] bool is_array() const { return kind_ == type_kind::array; }
+    /// Structs and unions: types with named fields.
     [[nodiscard]] bool is_struct() const { return kind_ == type_kind::structure; }
+    /// A union: every field starts at offset 0.
+    [[nodiscard]] bool is_union() const;
+    [[nodiscard]] bool is_enum() const { return kind_ == type_kind::enumeration; }
     [[nodiscard]] bool is_function() const { return kind_ == type_kind::function; }
     [[nodiscard]] bool is_numeric() const { return is_integer() || is_float(); }
     /// Arrays and structs: values that live in memory and are copied as a whole.
@@ -65,8 +71,13 @@ public:
     [[nodiscard]] bool is_const() const { return const_; }
     [[nodiscard]] u64 count() const { return count_; }
 
-    // Structs.
+    // Structs and unions.
     [[nodiscard]] struct_decl* decl() const { return decl_; }
+
+    // Enums.
+    [[nodiscard]] enum_decl* enumeration() const { return enum_; }
+    /// The integer type an enum is stored as.
+    [[nodiscard]] const type* backing() const { return element_; }
 
     // Functions.
     [[nodiscard]] const type* return_type() const { return element_; }
@@ -88,6 +99,7 @@ private:
     const type* element_ = nullptr;
     u64 count_ = 0;
     struct_decl* decl_ = nullptr;
+    enum_decl* enum_ = nullptr;
     std::vector<const type*> params_;
 };
 
@@ -111,6 +123,8 @@ public:
                                       bool is_const = false);
     [[nodiscard]] const type* array(const type* element, u64 count);
     [[nodiscard]] const type* structure(struct_decl* decl);
+    /// An enum whose backing integer type is known.
+    [[nodiscard]] const type* enumeration(enum_decl* decl, const type* backing);
     [[nodiscard]] const type* function(const type* return_type,
                                        std::span<const type* const> params);
 
@@ -133,6 +147,7 @@ private:
     std::map<std::tuple<const type*, bool, bool>, const type*> pointers_;
     std::map<std::pair<const type*, u64>, const type*> arrays_;
     std::map<struct_decl*, const type*> structs_;
+    std::map<enum_decl*, const type*> enums_;
     std::map<std::vector<const type*>, const type*> functions_; ///< Key: return type, then params.
 };
 

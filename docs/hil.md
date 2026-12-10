@@ -33,8 +33,8 @@ export i32 main() {
 - Float literals have a `.` or an exponent: `1.5`, `2.0e-3`, `1e9`.
 - Character literals are one byte: `'a'`, `'\n'`, `'\x7f'`. They are integers.
 - String literals use the same escapes: `\n \t \r \0 \\ \' \" \xHH`.
-- Keywords: `struct extern export const if else while for break continue return as true false
-  null fun`. Type names such as `i32` and `bool` cannot be used as names either.
+- Keywords: `struct union enum extern export const if else while for break continue return as
+  true false null fun`. Type names such as `i32` and `bool` cannot be used as names either.
 
 ## Types
 
@@ -51,9 +51,11 @@ export i32 main() {
 | `^const T`, `?^const T` | Pointers that cannot be used to write. |
 | `[N]T` | An array of N elements. |
 | `^fun(A, B) -> R` | A pointer to a function. `-> R` is left out for void. |
-| `Name` | A struct declared with `struct Name { ... }`. |
+| `Name` | A struct, union or enum declared with that name. |
 
-Structs are laid out like C structs: fields in order, each at its natural alignment.
+Structs are laid out like C structs: fields in order, each at its natural alignment. Unions
+put every field at offset 0; their size is the largest field's, rounded up to the largest
+alignment. Enums are stored as their integer type.
 
 ## Declarations
 
@@ -61,6 +63,17 @@ Structs are laid out like C structs: fields in order, each at its natural alignm
 struct Node {                       // a struct
     i64 value;
     ?^Node next;
+}
+
+union Number {                      // every field at offset 0
+    i64 integer;
+    f64 real;
+}
+
+enum Color : u8 {                   // stored as a u8; i32 when ': T' is left out
+    red,                            // 0
+    green = 5,
+    blue,                           // 6: one more than the member before
 }
 
 i32 counter = 0;                    // a global; internal to the module
@@ -74,7 +87,7 @@ extern i32 puts(^const u8 s);       // defined elsewhere; parameter names are op
 
 Declarations can appear in any order; everything at the top level is visible everywhere.
 Globals without an initializer start as zero. A global's initializer must be a constant: a
-literal, `null`, a string, a function, `&other_global`, `@sizeof(T)`, or a struct or array
+literal, `null`, a string, a function, an enum member, `&other_global`, `@sizeof(T)`, or a struct or array
 literal of these. Pointers inside global structs and arrays are not supported yet.
 
 Every function follows the target's C calling convention, so `extern` and `export` functions
@@ -128,7 +141,8 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
 - **Bitwise** `& | ~` (`~` between two operands is xor) and prefix `~` (not) work on integers.
 - **Shifts** `<< >>` take any integer type on the right. `>>` is arithmetic for signed types and
   logical for unsigned ones. Shifting by the width of the type or more traps.
-- **Comparisons** work on numbers and pointers; `==` and `!=` also on `bool`.
+- **Comparisons** work on numbers, pointers and enums (by their values); `==` and `!=` also on
+  `bool`.
 - **Logic** `&& || !` work on `bool`; `&&` and `||` evaluate the right side only when needed.
 - **`&x`** takes the address of a variable, field, element or `p^`: `^T`, or `^const T` when
   the place cannot be written.
@@ -141,7 +155,12 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   where a float is expected.
 - **`null`** needs a nullable pointer type from its context.
 - **Struct literals** are `Point{x: 1, y: 2}` (named) or `Point{1, 2}` (in order). **Array
-  literals** are `[3]i32{1, 2, 3}`. Missing fields and elements are zero.
+  literals** are `[3]i32{1, 2, 3}`. Missing fields and elements are zero. **Union literals** set
+  at most one field, `Number{real: 1.5}`; the other bytes are zero.
+- **Unions** are untagged: `u.real = 1.5` writes that field's bytes, and reading another field
+  reads the bytes that are there, as with a bit cast. Copying a union copies all of its bytes.
+- **Enum members** are written `Color.red`. An enum is its own type: it is not an integer, and
+  integers are not enums, without `as`.
 - **Strings** are `^const u8` pointers to the bytes followed by a zero byte. Equal strings
   share their storage.
 - **Intrinsics**: `@sizeof(T)` and `@alignof(T)` are `usize` constants; `@trap()` stops the
@@ -161,6 +180,8 @@ Everything else needs `as`:
 | float | integer | Truncates toward zero and saturates: NaN is 0, values out of range become the smallest or largest value. |
 | float | float | Rounds to the nearest representable value. |
 | pointer | pointer | The same address, with any pointee and qualifiers. |
+| enum | integer | The member's value, converted like an integer of the enum's type. |
+| integer | enum | Converted to the enum's integer type. Any value is allowed, not only members. |
 | pointer | integer, integer | pointer | The address as a number, and back. |
 
 ## Values in memory
@@ -172,7 +193,7 @@ values.
 
 ## Not yet supported
 
-Slices (`[]T`), unions, enums, packed structs, SIMD vectors, variadic functions, pointers
+Slices (`[]T`), packed structs, SIMD vectors, variadic functions, pointers
 inside global aggregates, memory safety checks (`safety=checks`), and `@cpu_has`. They are part of the design and come in later
 milestones.
 

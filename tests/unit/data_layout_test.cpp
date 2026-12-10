@@ -54,3 +54,20 @@ ALPINE_TEST(types, uniquing_and_printing) {
     const type* params[] = {t.ptr()};
     CHECK_EQ(t.function(t.i32(), params, true)->to_string(), std::string("fun(ptr, ...) -> i32"));
 }
+
+ALPINE_TEST(data_layout, unions) {
+    context ctx;
+    type_table& t = ctx.lil_types();
+    data_layout layout;
+    const type* members[] = {t.i8(), t.array(t.i8(), 5), t.i32()};
+    const type* u = t.union_(members);
+    CHECK(u->is_union());
+    CHECK(u->is_aggregate());
+    CHECK_EQ(layout.alignment(u), u64{4});
+    CHECK_EQ(layout.alloc_size(u), u64{8}); // 5 bytes, rounded up to the alignment
+    CHECK_EQ(layout.store_size(u), u64{8});
+    for (u64 offset : layout.field_offsets(u)) {
+        CHECK_EQ(offset, u64{0});
+    }
+    CHECK_EQ(u->to_string(), std::string("union {i8, [5 x i8], i32}"));
+}

@@ -511,6 +511,14 @@ private:
                 advance();
                 return parse_function_type();
             }
+            if (word == "union") {
+                advance();
+                if (!at(token_kind::lbrace)) {
+                    error("expected '{' after 'union'");
+                    return nullptr;
+                }
+                return parse_struct_type(false, true);
+            }
             error("unknown type '" + t.text + "'");
             return nullptr;
         }
@@ -552,7 +560,7 @@ private:
         return nullptr;
     }
 
-    const type* parse_struct_type(bool packed) {
+    const type* parse_struct_type(bool packed, bool is_union = false) {
         expect(token_kind::lbrace);
         std::vector<const type*> fields;
         if (!at(token_kind::rbrace)) {
@@ -562,7 +570,7 @@ private:
                     return nullptr;
                 }
                 if (!field->is_sized()) {
-                    error("struct fields must be sized");
+                    error(is_union ? "union members must be sized" : "struct fields must be sized");
                     return nullptr;
                 }
                 fields.push_back(field);
@@ -573,6 +581,13 @@ private:
         }
         if (packed && !expect(token_kind::rangle)) {
             return nullptr;
+        }
+        if (is_union) {
+            if (fields.empty()) {
+                error("a union needs at least one member");
+                return nullptr;
+            }
+            return module_->types().union_(fields);
         }
         return module_->types().structure(fields, packed);
     }

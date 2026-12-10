@@ -184,8 +184,9 @@ struct field_expr final : expr {
         : expr(static_kind, l), base(b), name(n) {}
     expr* base;
     std::string_view name;
-    u32 field_index = 0;          ///< Set by the checker.
+    u32 field_index = 0;          ///< Set by the checker; for enum members, the member index.
     bool through_pointer = false; ///< Set by the checker: base is a pointer to the struct.
+    bool enum_member = false;     ///< Set by the checker: Name.member names an enum constant.
 };
 
 /// p^: the value p points to.
@@ -232,7 +233,7 @@ struct intrinsic_expr final : expr {
 // ---------------------------------------------------------------------------------------------
 // Declarations
 
-enum class decl_kind : u8 { variable, function, structure };
+enum class decl_kind : u8 { variable, function, structure, enumeration };
 
 struct decl {
     decl_kind kind;
@@ -278,12 +279,30 @@ struct field_decl {
     const type* ty = nullptr; ///< Set by the checker.
 };
 
+/// A struct, or a union when is_union is set.
 struct struct_decl final : decl {
     struct_decl(source_location l, std::string_view n) : decl(decl_kind::structure, l, n) {}
     std::vector<field_decl> fields;
+    bool is_union = false;
     const type* ty = nullptr; ///< Set by the checker.
     /// Set by the checker once the field types are known; used to find recursive structs.
     enum class state : u8 { unresolved, resolving, resolved } status = state::unresolved;
+};
+
+struct enum_member {
+    std::string_view name;
+    source_location location;
+    expr* value = nullptr; ///< Optional: an integer literal, possibly negated.
+    apint resolved;        ///< Set by the checker: the value, in the backing type's width.
+};
+
+/// enum Name : T { a, b = 5, c }. Without '= value' a member is one more than the one before,
+/// and the first is 0.
+struct enum_decl final : decl {
+    enum_decl(source_location l, std::string_view n) : decl(decl_kind::enumeration, l, n) {}
+    type_expr* backing_syntax = nullptr; ///< Optional; i32 when left out.
+    std::vector<enum_member> members;
+    const type* ty = nullptr; ///< Set by the checker.
 };
 
 // ---------------------------------------------------------------------------------------------

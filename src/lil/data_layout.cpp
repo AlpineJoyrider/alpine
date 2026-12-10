@@ -31,6 +31,7 @@ u64 data_layout::store_size(const type* t) const {
         return store_size(t->element()) * t->count();
     case type_kind::array:
     case type_kind::structure:
+    case type_kind::union_type:
         return alloc_size(t);
     case type_kind::void_type:
     case type_kind::function:
@@ -57,6 +58,13 @@ u64 data_layout::alloc_size(const type* t) const {
             offset += alloc_size(field);
         }
         return align_to(offset, alignment(t));
+    }
+    case type_kind::union_type: {
+        u64 size = 0;
+        for (const type* member : t->fields()) {
+            size = std::max(size, alloc_size(member));
+        }
+        return align_to(size, alignment(t));
     }
     case type_kind::void_type:
     case type_kind::function:
@@ -86,6 +94,13 @@ u64 data_layout::alignment(const type* t) const {
         }
         return result;
     }
+    case type_kind::union_type: {
+        u64 result = 1;
+        for (const type* member : t->fields()) {
+            result = std::max(result, alignment(member));
+        }
+        return result;
+    }
     case type_kind::void_type:
     case type_kind::function:
         break;
@@ -95,6 +110,10 @@ u64 data_layout::alignment(const type* t) const {
 
 std::vector<u64> data_layout::field_offsets(const type* t) const {
     std::vector<u64> offsets;
+    if (t->is_union()) {
+        offsets.assign(t->fields().size(), 0);
+        return offsets;
+    }
     u64 offset = 0;
     for (const type* field : t->fields()) {
         if (!t->is_packed()) {
