@@ -1,0 +1,299 @@
+; RUN: opt loop-fusion
+; Loop fusion. @fuse has two loops over the same range: the second reads b[i], which the
+; first wrote in the same trip, so they fuse. In @later the second loop reads b[i + 1], which
+; the first loop writes one trip later, so fusing would read it too early. @bounds and
+; @starts have loops over different ranges, and in @kinds the first loop carries a value
+; from trip to trip through memory and the second does not.
+
+global @a : [64 x i32] = zeroinit
+global @b : [64 x i32] = zeroinit
+global @c : [64 x i32] = zeroinit
+
+func @fuse(i64 %n) {
+entry:
+    jmp h0(0)
+h0(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, b0, x0
+b0:
+    %o = shl i64 %i, 2
+    %pa = ptradd @a, i64 %o
+    %x = load i32, %pa
+    %y = add i32 %x, 1
+    %pb = ptradd @b, i64 %o
+    store i32 %y, %pb
+    %i1 = add i64 %i, 1
+    jmp h0(%i1)
+x0:
+    jmp h1(0)
+h1(i64 %j):
+    %u = icmp.slt i64 %j, %n
+    br %u, b1, done
+b1:
+    %p = shl i64 %j, 2
+    %qb = ptradd @b, i64 %p
+    %v = load i32, %qb
+    %w = mul i32 %v, 3
+    %qc = ptradd @c, i64 %p
+    store i32 %w, %qc
+    %j1 = add i64 %j, 1
+    jmp h1(%j1)
+done:
+    ret
+}
+
+func @later(i64 %n) {
+entry:
+    jmp h0(0)
+h0(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, b0, x0
+b0:
+    %o = shl i64 %i, 2
+    %pa = ptradd @a, i64 %o
+    %x = load i32, %pa
+    %pb = ptradd @b, i64 %o
+    store i32 %x, %pb
+    %i1 = add i64 %i, 1
+    jmp h0(%i1)
+x0:
+    jmp h1(0)
+h1(i64 %j):
+    %u = icmp.slt i64 %j, %n
+    br %u, b1, done
+b1:
+    %p = shl i64 %j, 2
+    %p4 = add i64 %p, 4
+    %qb = ptradd @b, i64 %p4
+    %v = load i32, %qb
+    %qc = ptradd @c, i64 %p
+    store i32 %v, %qc
+    %j1 = add i64 %j, 1
+    jmp h1(%j1)
+done:
+    ret
+}
+
+func @bounds(i64 %n, i64 %m) {
+entry:
+    jmp h0(0)
+h0(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, b0, x0
+b0:
+    %o = shl i64 %i, 2
+    %pa = ptradd @a, i64 %o
+    store i32 1, %pa
+    %i1 = add i64 %i, 1
+    jmp h0(%i1)
+x0:
+    jmp h1(0)
+h1(i64 %j):
+    %u = icmp.slt i64 %j, %m
+    br %u, b1, done
+b1:
+    %p = shl i64 %j, 2
+    %qc = ptradd @c, i64 %p
+    store i32 2, %qc
+    %j1 = add i64 %j, 1
+    jmp h1(%j1)
+done:
+    ret
+}
+
+func @starts(i64 %n, i64 %s) {
+entry:
+    jmp h0(0)
+h0(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, b0, x0
+b0:
+    %o = shl i64 %i, 2
+    %pa = ptradd @a, i64 %o
+    store i32 1, %pa
+    %i1 = add i64 %i, 1
+    jmp h0(%i1)
+x0:
+    jmp h1(%s)
+h1(i64 %j):
+    %u = icmp.slt i64 %j, %n
+    br %u, b1, done
+b1:
+    %p = shl i64 %j, 2
+    %qc = ptradd @c, i64 %p
+    store i32 2, %qc
+    %j1 = add i64 %j, 1
+    jmp h1(%j1)
+done:
+    ret
+}
+
+func @kinds(i64 %n) {
+entry:
+    jmp h0(0)
+h0(i64 %i):
+    %t = icmp.slt i64 %i, %n
+    br %t, b0, x0
+b0:
+    %o = shl i64 %i, 2
+    %pa = ptradd @a, i64 %o
+    %x = load i32, %pa
+    %o4 = add i64 %o, 4
+    %pa1 = ptradd @a, i64 %o4
+    store i32 %x, %pa1
+    %i1 = add i64 %i, 1
+    jmp h0(%i1)
+x0:
+    jmp h1(0)
+h1(i64 %j):
+    %u = icmp.slt i64 %j, %n
+    br %u, b1, done
+b1:
+    %p = shl i64 %j, 2
+    %qc = ptradd @c, i64 %p
+    store i32 2, %qc
+    %j1 = add i64 %j, 1
+    jmp h1(%j1)
+done:
+    ret
+}
+
+; CHECK: func @fuse(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h0(0)
+; CHECK-NEXT: h0(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, b0, done
+; CHECK-NEXT: b0:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd @a, i64 %o
+; CHECK-NEXT:     %x = load i32, %pa
+; CHECK-NEXT:     %y = add i32 %x, 1
+; CHECK-NEXT:     %pb = ptradd @b, i64 %o
+; CHECK-NEXT:     store i32 %y, %pb
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp b1
+; CHECK-NEXT: b1:
+; CHECK-NEXT:     %p = shl i64 %i, 2
+; CHECK-NEXT:     %qb = ptradd @b, i64 %p
+; CHECK-NEXT:     %v = load i32, %qb
+; CHECK-NEXT:     %w = mul i32 %v, 3
+; CHECK-NEXT:     %qc = ptradd @c, i64 %p
+; CHECK-NEXT:     store i32 %w, %qc
+; CHECK-NEXT:     %j1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h0(%j1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @later(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h0(0)
+; CHECK-NEXT: h0(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, b0, x0
+; CHECK-NEXT: b0:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd @a, i64 %o
+; CHECK-NEXT:     %x = load i32, %pa
+; CHECK-NEXT:     %pb = ptradd @b, i64 %o
+; CHECK-NEXT:     store i32 %x, %pb
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h0(%i1)
+; CHECK-NEXT: x0:
+; CHECK-NEXT:     jmp h1(0)
+; CHECK-NEXT: h1(i64 %j):
+; CHECK-NEXT:     %u = icmp.slt i64 %j, %n
+; CHECK-NEXT:     br %u, b1, done
+; CHECK-NEXT: b1:
+; CHECK-NEXT:     %p = shl i64 %j, 2
+; CHECK-NEXT:     %p4 = add i64 %p, 4
+; CHECK-NEXT:     %qb = ptradd @b, i64 %p4
+; CHECK-NEXT:     %v = load i32, %qb
+; CHECK-NEXT:     %qc = ptradd @c, i64 %p
+; CHECK-NEXT:     store i32 %v, %qc
+; CHECK-NEXT:     %j1 = add i64 %j, 1
+; CHECK-NEXT:     jmp h1(%j1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @bounds(i64 %n, i64 %m) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h0(0)
+; CHECK-NEXT: h0(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, b0, x0
+; CHECK-NEXT: b0:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd @a, i64 %o
+; CHECK-NEXT:     store i32 1, %pa
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h0(%i1)
+; CHECK-NEXT: x0:
+; CHECK-NEXT:     jmp h1(0)
+; CHECK-NEXT: h1(i64 %j):
+; CHECK-NEXT:     %u = icmp.slt i64 %j, %m
+; CHECK-NEXT:     br %u, b1, done
+; CHECK-NEXT: b1:
+; CHECK-NEXT:     %p = shl i64 %j, 2
+; CHECK-NEXT:     %qc = ptradd @c, i64 %p
+; CHECK-NEXT:     store i32 2, %qc
+; CHECK-NEXT:     %j1 = add i64 %j, 1
+; CHECK-NEXT:     jmp h1(%j1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @starts(i64 %n, i64 %s) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h0(0)
+; CHECK-NEXT: h0(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, b0, x0
+; CHECK-NEXT: b0:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd @a, i64 %o
+; CHECK-NEXT:     store i32 1, %pa
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h0(%i1)
+; CHECK-NEXT: x0:
+; CHECK-NEXT:     jmp h1(%s)
+; CHECK-NEXT: h1(i64 %j):
+; CHECK-NEXT:     %u = icmp.slt i64 %j, %n
+; CHECK-NEXT:     br %u, b1, done
+; CHECK-NEXT: b1:
+; CHECK-NEXT:     %p = shl i64 %j, 2
+; CHECK-NEXT:     %qc = ptradd @c, i64 %p
+; CHECK-NEXT:     store i32 2, %qc
+; CHECK-NEXT:     %j1 = add i64 %j, 1
+; CHECK-NEXT:     jmp h1(%j1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @kinds(i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp h0(0)
+; CHECK-NEXT: h0(i64 %i):
+; CHECK-NEXT:     %t = icmp.slt i64 %i, %n
+; CHECK-NEXT:     br %t, b0, x0
+; CHECK-NEXT: b0:
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd @a, i64 %o
+; CHECK-NEXT:     %x = load i32, %pa
+; CHECK-NEXT:     %o4 = add i64 %o, 4
+; CHECK-NEXT:     %pa1 = ptradd @a, i64 %o4
+; CHECK-NEXT:     store i32 %x, %pa1
+; CHECK-NEXT:     %i1 = add i64 %i, 1
+; CHECK-NEXT:     jmp h0(%i1)
+; CHECK-NEXT: x0:
+; CHECK-NEXT:     jmp h1(0)
+; CHECK-NEXT: h1(i64 %j):
+; CHECK-NEXT:     %u = icmp.slt i64 %j, %n
+; CHECK-NEXT:     br %u, b1, done
+; CHECK-NEXT: b1:
+; CHECK-NEXT:     %p = shl i64 %j, 2
+; CHECK-NEXT:     %qc = ptradd @c, i64 %p
+; CHECK-NEXT:     store i32 2, %qc
+; CHECK-NEXT:     %j1 = add i64 %j, 1
+; CHECK-NEXT:     jmp h1(%j1)
+; CHECK-NEXT: done:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
