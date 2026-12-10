@@ -13,6 +13,7 @@ lil::module
        └─ allocate_registers_fast    O0: every virtual register gets a stack slot
           allocate_registers_linear  O1 and up: linear scan over live intervals
             └─ optimize_machine_code  O1 and up: peephole rewrites and block placement
+            └─ schedule_machine_code  O2 and O3: list scheduling within blocks
             └─ lower_frame           fall-through layout; frame offsets; prologue, epilogues
                                      and callee-saved registers
               └─ outline_machine_code  Os and Oz: repeated sequences become shared functions
@@ -149,13 +150,31 @@ except that the O0 allocator also learns about the xmm register class.
   forwarded, unreachable blocks go away, and blocks are laid out in chains that follow each
   block's final jump, preferring the successor with fewer predecessors and, on a tie, the block
   that came next. The encoder then removes jumps to the next block.
+- **Machine scheduler** (`schedule_machine_code`, `src/x86/scheduler.cpp`; `-O2` and `-O3`
+  only): after register allocation, a list scheduler reorders each stretch of a block between
+  calls, pushes, pops and branches. An instruction stays after an earlier one when:
+  - one writes a register the other reads or writes. Registers are physical by then, so reuse
+    adds false dependences;
+  - both access memory, and one of them may write it. Different stack slots never overlap;
+  - the flags require it. Almost every arithmetic instruction sets them, but few results are
+    read. A flags write that something reads (an instruction before the next write, or the
+    branch after the stretch) keeps its readers after it. Every other flags write stays out
+    of the span from that write to its last reader, on the side it was on.
+
+  Latencies come from a simple model: loads 4 cycles, multiplies 3, divisions 25,
+  floating-point arithmetic 4 and floating-point division 14. One instruction issues per
+  cycle. Of the instructions whose inputs are ready, the scheduler picks the one with the
+  longest latency path to the end of the stretch, and on a tie the earliest. Stretches of more
+  than 512 instructions keep their order. On today's out-of-order cores the benchmarks change
+  within their noise, a few percent either way. The order matters more on narrower cores, and
+  for code that runs before the window fills.
 - **Frames:** callee-saved registers are pushed right after `push rbp; mov rbp, rsp` and popped
   before `pop rbp` (instead of moves to frame slots); frame objects sit below them.
 
 On the benchmarks in `bench/` at `-O2`, `matmul` runs in about a quarter of its O1 time (0.17 s,
 GCC `-O1` 0.16 s), `collatz` matches GCC `-O2`, and `particles` beats it (0.07 s against 0.12 s).
-Not done yet: a live-range-splitting allocator, machine LICM and CSE, instruction scheduling,
-shrink-wrapping and omitting the frame pointer.
+Not done yet: a live-range-splitting allocator, machine LICM and CSE, scheduling before
+register allocation, shrink-wrapping and omitting the frame pointer.
 
 ## Vectors (SSE2)
 

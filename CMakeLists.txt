@@ -54,6 +54,7 @@ add_library(alpine
   src/x86/outliner.cpp
   src/x86/peephole.cpp
   src/x86/regalloc.cpp
+  src/x86/scheduler.cpp
   src/x86/x86.cpp
   src/obj/archive.cpp
   src/obj/elf.cpp

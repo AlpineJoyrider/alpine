@@ -13,6 +13,7 @@ std::expected<obj::object_file, std::string> compile(lil::module& m, const optio
         x.optimize = opts.opt != opt_level::o0;
         x.size = opts.opt == opt_level::os || opts.opt == opt_level::oz;
         x.min_size = opts.opt == opt_level::oz;
+        x.schedule = opts.opt == opt_level::o2 || opts.opt == opt_level::o3;
         return x86::compile(m, x);
     }
     return std::unexpected("no backend for " + target.to_string() + " yet");
