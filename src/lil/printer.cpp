@@ -180,6 +180,9 @@ public:
         } else if (f.linkage() == linkage::external) {
             out_ += "export ";
         }
+        if (f.is_noinline()) {
+            out_ += "noinline ";
+        }
         out_ += "func @";
         print_identifier(out_, f.name());
         out_ += '(';

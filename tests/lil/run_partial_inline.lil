@@ -1,0 +1,282 @@
+; RUN: run @main 20
+; Partial inlining at O3, checked at every level against the interpreter at O0: a recursive
+; function with a base case, a function testing a loaded global before returning early, and
+; a function too big to inline (a long chain of arithmetic) whose quick case is a zero test.
+; The recursion stays shallow, since the interpreter recurses on the host's stack.
+
+extern func @print_i64(i64)
+
+global @limit : i64 = 4
+
+func @count(i64 %n) -> i64 {
+entry:
+    %done = icmp.ult i64 %n, 2
+    br %done, base, more
+base:
+    ret %n
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @count(i64 %m)
+    %r1 = add i64 %r, %n
+    ret %r1
+}
+
+func @find(i64 %n) -> i64 {
+entry:
+    %lim = load i64, @limit
+    %small = icmp.ult i64 %n, %lim
+    br %small, quick, slow
+quick:
+    %q = shl i64 %n, 1
+    ret %q
+slow:
+    %m = sub i64 %n, 2
+    %r = call i64 @find(i64 %m)
+    %s = mul i64 %r, 3
+    ret %s
+}
+
+func @big(i64 %x, i64 %y) -> i64 {
+entry:
+    %z = icmp.eq i64 %y, 0
+    br %z, quick, slow
+quick:
+    %q = add i64 %x, 7
+    ret %q
+slow:
+    %a0 = add i64 %x, %y
+    %b0 = lshr i64 %a0, 1
+    %c0 = xor i64 %a0, %b0
+    %a1 = xor i64 %c0, 14
+    %b1 = lshr i64 %a1, 2
+    %c1 = xor i64 %a1, %b1
+    %a2 = mul i64 %c1, 27
+    %b2 = lshr i64 %a2, 3
+    %c2 = xor i64 %a2, %b2
+    %a3 = add i64 %c2, 40
+    %b3 = lshr i64 %a3, 4
+    %c3 = xor i64 %a3, %b3
+    %a4 = xor i64 %c3, 53
+    %b4 = lshr i64 %a4, 5
+    %c4 = xor i64 %a4, %b4
+    %a5 = mul i64 %c4, %y
+    %b5 = lshr i64 %a5, 6
+    %c5 = xor i64 %a5, %b5
+    %a6 = add i64 %c5, 79
+    %b6 = lshr i64 %a6, 7
+    %c6 = xor i64 %a6, %b6
+    %a7 = xor i64 %c6, 92
+    %b7 = lshr i64 %a7, 1
+    %c7 = xor i64 %a7, %b7
+    %a8 = mul i64 %c7, 105
+    %b8 = lshr i64 %a8, 2
+    %c8 = xor i64 %a8, %b8
+    %a9 = add i64 %c8, 118
+    %b9 = lshr i64 %a9, 3
+    %c9 = xor i64 %a9, %b9
+    %a10 = xor i64 %c9, %y
+    %b10 = lshr i64 %a10, 4
+    %c10 = xor i64 %a10, %b10
+    %a11 = mul i64 %c10, 144
+    %b11 = lshr i64 %a11, 5
+    %c11 = xor i64 %a11, %b11
+    %a12 = add i64 %c11, 157
+    %b12 = lshr i64 %a12, 6
+    %c12 = xor i64 %a12, %b12
+    %a13 = xor i64 %c12, 170
+    %b13 = lshr i64 %a13, 7
+    %c13 = xor i64 %a13, %b13
+    %a14 = mul i64 %c13, 183
+    %b14 = lshr i64 %a14, 1
+    %c14 = xor i64 %a14, %b14
+    %a15 = add i64 %c14, %y
+    %b15 = lshr i64 %a15, 2
+    %c15 = xor i64 %a15, %b15
+    %a16 = xor i64 %c15, 209
+    %b16 = lshr i64 %a16, 3
+    %c16 = xor i64 %a16, %b16
+    %a17 = mul i64 %c16, 222
+    %b17 = lshr i64 %a17, 4
+    %c17 = xor i64 %a17, %b17
+    %a18 = add i64 %c17, 235
+    %b18 = lshr i64 %a18, 5
+    %c18 = xor i64 %a18, %b18
+    %a19 = xor i64 %c18, 248
+    %b19 = lshr i64 %a19, 6
+    %c19 = xor i64 %a19, %b19
+    %a20 = mul i64 %c19, %y
+    %b20 = lshr i64 %a20, 7
+    %c20 = xor i64 %a20, %b20
+    %a21 = add i64 %c20, 274
+    %b21 = lshr i64 %a21, 1
+    %c21 = xor i64 %a21, %b21
+    %a22 = xor i64 %c21, 287
+    %b22 = lshr i64 %a22, 2
+    %c22 = xor i64 %a22, %b22
+    %a23 = mul i64 %c22, 300
+    %b23 = lshr i64 %a23, 3
+    %c23 = xor i64 %a23, %b23
+    %a24 = add i64 %c23, 313
+    %b24 = lshr i64 %a24, 4
+    %c24 = xor i64 %a24, %b24
+    %a25 = xor i64 %c24, %y
+    %b25 = lshr i64 %a25, 5
+    %c25 = xor i64 %a25, %b25
+    %a26 = mul i64 %c25, 339
+    %b26 = lshr i64 %a26, 6
+    %c26 = xor i64 %a26, %b26
+    %a27 = add i64 %c26, 352
+    %b27 = lshr i64 %a27, 7
+    %c27 = xor i64 %a27, %b27
+    %a28 = xor i64 %c27, 365
+    %b28 = lshr i64 %a28, 1
+    %c28 = xor i64 %a28, %b28
+    %a29 = mul i64 %c28, 378
+    %b29 = lshr i64 %a29, 2
+    %c29 = xor i64 %a29, %b29
+    %a30 = add i64 %c29, %y
+    %b30 = lshr i64 %a30, 3
+    %c30 = xor i64 %a30, %b30
+    %a31 = xor i64 %c30, 404
+    %b31 = lshr i64 %a31, 4
+    %c31 = xor i64 %a31, %b31
+    %a32 = mul i64 %c31, 417
+    %b32 = lshr i64 %a32, 5
+    %c32 = xor i64 %a32, %b32
+    %a33 = add i64 %c32, 430
+    %b33 = lshr i64 %a33, 6
+    %c33 = xor i64 %a33, %b33
+    %a34 = xor i64 %c33, 443
+    %b34 = lshr i64 %a34, 7
+    %c34 = xor i64 %a34, %b34
+    %a35 = mul i64 %c34, %y
+    %b35 = lshr i64 %a35, 1
+    %c35 = xor i64 %a35, %b35
+    %a36 = add i64 %c35, 469
+    %b36 = lshr i64 %a36, 2
+    %c36 = xor i64 %a36, %b36
+    %a37 = xor i64 %c36, 482
+    %b37 = lshr i64 %a37, 3
+    %c37 = xor i64 %a37, %b37
+    %a38 = mul i64 %c37, 495
+    %b38 = lshr i64 %a38, 4
+    %c38 = xor i64 %a38, %b38
+    %a39 = add i64 %c38, 508
+    %b39 = lshr i64 %a39, 5
+    %c39 = xor i64 %a39, %b39
+    %a40 = xor i64 %c39, %y
+    %b40 = lshr i64 %a40, 6
+    %c40 = xor i64 %a40, %b40
+    %a41 = mul i64 %c40, 534
+    %b41 = lshr i64 %a41, 7
+    %c41 = xor i64 %a41, %b41
+    %a42 = add i64 %c41, 547
+    %b42 = lshr i64 %a42, 1
+    %c42 = xor i64 %a42, %b42
+    %a43 = xor i64 %c42, 560
+    %b43 = lshr i64 %a43, 2
+    %c43 = xor i64 %a43, %b43
+    %a44 = mul i64 %c43, 573
+    %b44 = lshr i64 %a44, 3
+    %c44 = xor i64 %a44, %b44
+    %a45 = add i64 %c44, %y
+    %b45 = lshr i64 %a45, 4
+    %c45 = xor i64 %a45, %b45
+    %a46 = xor i64 %c45, 599
+    %b46 = lshr i64 %a46, 5
+    %c46 = xor i64 %a46, %b46
+    %a47 = mul i64 %c46, 612
+    %b47 = lshr i64 %a47, 6
+    %c47 = xor i64 %a47, %b47
+    %a48 = add i64 %c47, 625
+    %b48 = lshr i64 %a48, 7
+    %c48 = xor i64 %a48, %b48
+    %a49 = xor i64 %c48, 638
+    %b49 = lshr i64 %a49, 1
+    %c49 = xor i64 %a49, %b49
+    %a50 = mul i64 %c49, %y
+    %b50 = lshr i64 %a50, 2
+    %c50 = xor i64 %a50, %b50
+    %a51 = add i64 %c50, 664
+    %b51 = lshr i64 %a51, 3
+    %c51 = xor i64 %a51, %b51
+    %a52 = xor i64 %c51, 677
+    %b52 = lshr i64 %a52, 4
+    %c52 = xor i64 %a52, %b52
+    %a53 = mul i64 %c52, 690
+    %b53 = lshr i64 %a53, 5
+    %c53 = xor i64 %a53, %b53
+    %a54 = add i64 %c53, 703
+    %b54 = lshr i64 %a54, 6
+    %c54 = xor i64 %a54, %b54
+    %a55 = xor i64 %c54, %y
+    %b55 = lshr i64 %a55, 7
+    %c55 = xor i64 %a55, %b55
+    %a56 = mul i64 %c55, 729
+    %b56 = lshr i64 %a56, 1
+    %c56 = xor i64 %a56, %b56
+    %a57 = add i64 %c56, 742
+    %b57 = lshr i64 %a57, 2
+    %c57 = xor i64 %a57, %b57
+    %a58 = xor i64 %c57, 755
+    %b58 = lshr i64 %a58, 3
+    %c58 = xor i64 %a58, %b58
+    %a59 = mul i64 %c58, 768
+    %b59 = lshr i64 %a59, 4
+    %c59 = xor i64 %a59, %b59
+    %a60 = add i64 %c59, %y
+    %b60 = lshr i64 %a60, 5
+    %c60 = xor i64 %a60, %b60
+    %a61 = xor i64 %c60, 794
+    %b61 = lshr i64 %a61, 6
+    %c61 = xor i64 %a61, %b61
+    %a62 = mul i64 %c61, 807
+    %b62 = lshr i64 %a62, 7
+    %c62 = xor i64 %a62, %b62
+    %a63 = add i64 %c62, 820
+    %b63 = lshr i64 %a63, 1
+    %c63 = xor i64 %a63, %b63
+    %a64 = xor i64 %c63, 833
+    %b64 = lshr i64 %a64, 2
+    %c64 = xor i64 %a64, %b64
+    %a65 = mul i64 %c64, %y
+    %b65 = lshr i64 %a65, 3
+    %c65 = xor i64 %a65, %b65
+    %a66 = add i64 %c65, 859
+    %b66 = lshr i64 %a66, 4
+    %c66 = xor i64 %a66, %b66
+    %a67 = xor i64 %c66, 872
+    %b67 = lshr i64 %a67, 5
+    %c67 = xor i64 %a67, %b67
+    %a68 = mul i64 %c67, 885
+    %b68 = lshr i64 %a68, 6
+    %c68 = xor i64 %a68, %b68
+    %a69 = add i64 %c68, 898
+    %b69 = lshr i64 %a69, 7
+    %c69 = xor i64 %a69, %b69
+    ret %c69
+}
+
+export func @main(i64 %n) -> i32 {
+entry:
+    jmp loop(0, 0)
+loop(i64 %i, i64 %acc):
+    %a = call i64 @count(i64 %i)
+    %b = call i64 @find(i64 %i)
+    %r = urem i64 %i, 3
+    %c0 = call i64 @big(i64 %i, i64 %r)
+    %c1 = call i64 @big(i64 %acc, i64 %r)
+    %c = add i64 %c0, %c1
+    call void @print_i64(i64 %a)
+    call void @print_i64(i64 %b)
+    call void @print_i64(i64 %c)
+    %s1 = add i64 %acc, %a
+    %s2 = xor i64 %s1, %b
+    %s3 = add i64 %s2, %c
+    %i1 = add i64 %i, 1
+    %more = icmp.ult i64 %i1, %n
+    br %more, loop(%i1, %s3), done
+done:
+    %t = trunc i64 %s3 to i32
+    ret %t
+}

@@ -52,6 +52,7 @@ extern global @errno : i32                   ; defined elsewhere
 extern func @puts(ptr) -> i32                ; declaration
 export func @main() -> i32 { ... }           ; exported definition
 func @helper(i32 %x) { ... }                 ; internal, returns void
+noinline func @slow(i64 %n) -> i64 { ... }   ; never inlined
 ```
 
 A byte string `c"..."` can initialize a global of any type whose size (padding included) is the

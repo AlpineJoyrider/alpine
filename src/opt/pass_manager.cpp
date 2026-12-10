@@ -90,6 +90,7 @@ const std::map<std::string_view, factory>& registry() {
         {"loop-unroll", [](pass_manager& pm) { pm.add(create_loop_unroll()); }},
         {"loop-unswitch", function_pass_factory<create_loop_unswitch>()},
         {"loop-vectorize", function_pass_factory<create_loop_vectorize>()},
+        {"partial-inline", [](pass_manager& pm) { pm.add(create_partial_inliner()); }},
         {"mem2reg", function_pass_factory<create_mem2reg>()},
         {"sccp", function_pass_factory<create_sccp>()},
         {"simplify-cfg", function_pass_factory<create_simplify_cfg>()},
@@ -185,6 +186,10 @@ void add_level(pass_manager& pm, level l) {
         }
         pm.add(create_globalopt());
         pm.add(create_deadargelim());
+        if (l == level::o3) {
+            // Early-return tests of functions too big to inline, split off for the inliner.
+            pm.add(create_partial_inliner());
+        }
     }
     bool small = l == level::os || l == level::oz;
     pm.add(create_inliner(l == level::o1   ? inline_o1

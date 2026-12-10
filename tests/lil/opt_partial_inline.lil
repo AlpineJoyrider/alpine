@@ -1,0 +1,179 @@
+; RUN: opt partial-inline
+; Partial inlining. @count recurses, so the inliner never takes it whole: its entry test and
+; early return stay, and the rest becomes a call to @count.outlined, a copy of the function.
+; @find tests a load before returning early, which is fine. @logged stores in its entry block,
+; which the copy would repeat, so it is left alone, and @shared's early-return block is also
+; reached from its loop, so it is not an early return. @unused has no calls.
+
+global @limit : i64 = 3
+
+func @count(i64 %n) -> i64 {
+entry:
+    %done = icmp.ult i64 %n, 2
+    br %done, base, more
+base:
+    ret %n
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @count(i64 %m)
+    %r1 = add i64 %r, %n
+    ret %r1
+}
+
+func @find(ptr %p, i64 %n) -> i64 {
+entry:
+    %lim = load i64, @limit
+    %small = icmp.ult i64 %n, %lim
+    br %small, quick, slow
+quick:
+    %q = shl i64 %n, 1
+    ret %q
+slow:
+    %m = sub i64 %n, 1
+    %r = call i64 @find(ptr %p, i64 %m)
+    %v = load i64, %p
+    %s = add i64 %r, %v
+    ret %s
+}
+
+func @logged(ptr %p, i64 %n) -> i64 {
+entry:
+    store i64 %n, %p
+    %done = icmp.eq i64 %n, 0
+    br %done, base, more
+base:
+    ret 0
+more:
+    %m = sub i64 %n, 1
+    %r = call i64 @logged(ptr %p, i64 %m)
+    ret %r
+}
+
+func @shared(i64 %n) -> i64 {
+entry:
+    %done = icmp.eq i64 %n, 0
+    br %done, out, loop(%n)
+loop(i64 %i):
+    %i1 = sub i64 %i, 1
+    %z = icmp.eq i64 %i1, 0
+    br %z, out, again
+again:
+    %r = call i64 @shared(i64 %i1)
+    jmp loop(%i1)
+out:
+    ret 0
+}
+
+func @unused(i64 %n) -> i64 {
+entry:
+    %done = icmp.eq i64 %n, 0
+    br %done, base, more
+base:
+    ret 0
+more:
+    ret %n
+}
+
+func @main(ptr %p) -> i64 {
+entry:
+    %a = call i64 @count(i64 5)
+    %b = call i64 @find(ptr %p, i64 5)
+    %c = call i64 @logged(ptr %p, i64 5)
+    %d = call i64 @shared(i64 5)
+    %s = add i64 %a, %b
+    ret %s
+}
+
+; CHECK: func @count(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %done = icmp.ult i64 %n, 2
+; CHECK-NEXT:     br %done, base, more.call
+; CHECK-NEXT: base:
+; CHECK-NEXT:     ret %n
+; CHECK-NEXT: more.call:
+; CHECK-NEXT:     %0 = call i64 @count.outlined(i64 %n)
+; CHECK-NEXT:     ret %0
+; CHECK-NEXT: }
+; CHECK: func @find(ptr %p, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %lim = load i64, @limit
+; CHECK-NEXT:     %small = icmp.ult i64 %n, %lim
+; CHECK-NEXT:     br %small, quick, slow.call
+; CHECK-NEXT: quick:
+; CHECK-NEXT:     %q = shl i64 %n, 1
+; CHECK-NEXT:     ret %q
+; CHECK-NEXT: slow.call:
+; CHECK-NEXT:     %0 = call i64 @find.outlined(ptr %p, i64 %n)
+; CHECK-NEXT:     ret %0
+; CHECK-NEXT: }
+; CHECK: func @logged(ptr %p, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     store i64 %n, %p
+; CHECK-NEXT:     %done = icmp.eq i64 %n, 0
+; CHECK-NEXT:     br %done, base, more
+; CHECK-NEXT: base:
+; CHECK-NEXT:     ret 0
+; CHECK-NEXT: more:
+; CHECK-NEXT:     %m = sub i64 %n, 1
+; CHECK-NEXT:     %r = call i64 @logged(ptr %p, i64 %m)
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+; CHECK: func @shared(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %done = icmp.eq i64 %n, 0
+; CHECK-NEXT:     br %done, out, loop(%n)
+; CHECK-NEXT: loop(i64 %i):
+; CHECK-NEXT:     %i1 = sub i64 %i, 1
+; CHECK-NEXT:     %z = icmp.eq i64 %i1, 0
+; CHECK-NEXT:     br %z, out, again
+; CHECK-NEXT: again:
+; CHECK-NEXT:     %r = call i64 @shared(i64 %i1)
+; CHECK-NEXT:     jmp loop(%i1)
+; CHECK-NEXT: out:
+; CHECK-NEXT:     ret 0
+; CHECK-NEXT: }
+; CHECK: func @unused(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %done = icmp.eq i64 %n, 0
+; CHECK-NEXT:     br %done, base, more
+; CHECK-NEXT: base:
+; CHECK-NEXT:     ret 0
+; CHECK-NEXT: more:
+; CHECK-NEXT:     ret %n
+; CHECK-NEXT: }
+; CHECK: func @main(ptr %p) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %a = call i64 @count(i64 5)
+; CHECK-NEXT:     %b = call i64 @find(ptr %p, i64 5)
+; CHECK-NEXT:     %c = call i64 @logged(ptr %p, i64 5)
+; CHECK-NEXT:     %d = call i64 @shared(i64 5)
+; CHECK-NEXT:     %s = add i64 %a, %b
+; CHECK-NEXT:     ret %s
+; CHECK-NEXT: }
+; CHECK: noinline func @count.outlined(i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %done = icmp.ult i64 %n, 2
+; CHECK-NEXT:     br %done, base, more
+; CHECK-NEXT: base:
+; CHECK-NEXT:     ret %n
+; CHECK-NEXT: more:
+; CHECK-NEXT:     %m = sub i64 %n, 1
+; CHECK-NEXT:     %r = call i64 @count(i64 %m)
+; CHECK-NEXT:     %r1 = add i64 %r, %n
+; CHECK-NEXT:     ret %r1
+; CHECK-NEXT: }
+; CHECK: noinline func @find.outlined(ptr %p, i64 %n) -> i64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %lim = load i64, @limit
+; CHECK-NEXT:     %small = icmp.ult i64 %n, %lim
+; CHECK-NEXT:     br %small, quick, slow
+; CHECK-NEXT: quick:
+; CHECK-NEXT:     %q = shl i64 %n, 1
+; CHECK-NEXT:     ret %q
+; CHECK-NEXT: slow:
+; CHECK-NEXT:     %m = sub i64 %n, 1
+; CHECK-NEXT:     %r = call i64 @find(ptr %p, i64 %m)
+; CHECK-NEXT:     %v = load i64, %p
+; CHECK-NEXT:     %s = add i64 %r, %v
+; CHECK-NEXT:     ret %s
+; CHECK-NEXT: }

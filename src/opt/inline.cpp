@@ -2,7 +2,8 @@
 // callee is cheap enough.
 //
 // Functions are visited callees first (a post-order of the call graph), so a callee's own
-// calls are already inlined when it is measured. Direct recursion is never inlined, and call
+// calls are already inlined when it is measured. Direct recursion and `noinline` functions are
+// never inlined, and call
 // sites created by inlining are not inlined again in the same run, so the pass always ends.
 // Internal functions left without uses are deleted.
 //
@@ -121,7 +122,8 @@ public:
             usize size = instruction_count(*f);
             for (lil::instruction* call : calls) {
                 lil::function* callee = direct_callee(*call);
-                if (callee == nullptr || callee == f || !worth_it(*call, *callee, size, refs)) {
+                if (callee == nullptr || callee == f || callee->is_noinline() ||
+                    !worth_it(*call, *callee, size, refs)) {
                     continue;
                 }
                 size += instruction_count(*callee);

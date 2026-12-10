@@ -4,7 +4,9 @@
 
 #include "alpine/lil/ir.hpp"
 
+#include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace alpine::opt::detail {
@@ -62,5 +64,11 @@ referenced_by_initializers(const lil::module& m) {
     }
     return calls;
 }
+
+/// An internal copy of f named name (or name with a number after it, if that is taken), with
+/// the given arguments replaced by values throughout the body. The copy keeps f's signature.
+lil::function*
+clone_function(lil::module& m, const lil::function& f, const std::string& name,
+               const std::vector<std::pair<const lil::argument*, lil::value*>>& substitutions = {});
 
 } // namespace alpine::opt::detail

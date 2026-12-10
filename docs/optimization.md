@@ -35,7 +35,7 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
 | `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes; more come in later parts of milestone 6 |
-| `O3` | the O2 pipeline with function specialization after `ipsccp`, a larger inlining threshold and unrolling budget, and partial unrolling |
+| `O3` | the O2 pipeline with function specialization after `ipsccp`, partial inlining before the inliner, a larger inlining threshold and unrolling budget, and partial unrolling |
 | `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, `loop-vectorize`, `loop-unroll` and `slp-vectorize`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
@@ -48,7 +48,8 @@ From `O2` the interprocedural passes run between the two: `ipsccp` propagates co
 and out of functions, at `O3` `function-specialize` copies functions for constants that only
 some calls pass, `globalopt` folds loads of globals that are never written and deletes
 globals that are never read, and `deadargelim` removes the parameters and results that this
-leaves unused. The inliner then measures callees that are already smaller.
+leaves unused. At `O3`, `partial-inline` then splits the early-return test off functions too big
+to inline. The inliner then measures callees that are already smaller.
 
 The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, `indvars`, `loop-vectorize`,
 `loop-unroll`, then a
@@ -287,6 +288,43 @@ How it works:
   once, even when the call is in a loop, and `mem2reg` can promote them.
 - Internal functions left with no uses (calls, address uses, or global initializers) are
   deleted. Exported functions are kept for other modules.
+- Calls to a function marked `noinline` are never inlined.
+
+### `partial-inline`: partial inlining
+
+A module pass, at `O3` only, right before the inliner. It looks for functions that the inliner
+would not take whole (more instructions than its threshold, or its single-call threshold for an
+internal function called once, or any function that calls itself) and that start with a quick
+test:
+
+- the entry block has no side effects (no stores, calls, allocas or volatile loads) and ends
+  in a two-way `br`;
+- one target returns, has no side effects either, and is reached only from the entry block;
+- together the two blocks have at most 12 instructions.
+
+The function keeps the entry block and the early return. The other side becomes a block that
+calls `f.outlined`, an internal `noinline` copy of the whole function, with the same arguments
+and returns its result. The blocks no longer reached are deleted. The function is now small, so
+the inliner copies the test into every caller, and the call runs only on the slow path:
+
+```
+func @count(i64 %n) -> i64 {         func @count(i64 %n) -> i64 {
+entry:                               entry:
+    %done = icmp.ult i64 %n, 2           %done = icmp.ult i64 %n, 2
+    br %done, base, more                 br %done, base, more.call
+base:                                base:
+    ret %n                               ret %n
+more:                                more.call:
+    ...                                  %0 = call i64 @count.outlined(i64 %n)
+    %r = call i64 @count(i64 %m)         ret %0
+    ...                              }
+}
+```
+
+The copy repeats the test, which is why the entry block must be free of side effects. Its
+recursive calls still call `f`, and the inliner inlines `f` there too, so for a recursive
+function the base case is tested before each call rather than after. The copy is `noinline` so
+that the inliner does not put it back into `f`, its only caller.
 
 ### Interprocedural passes
 

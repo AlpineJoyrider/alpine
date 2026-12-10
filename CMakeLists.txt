@@ -59,6 +59,7 @@ add_library(alpine
   src/obj/elf.cpp
   src/link/linker.cpp
   src/opt/alias.cpp
+  src/opt/clone_function.cpp
   src/opt/cse.cpp
   src/opt/dce.cpp
   src/opt/deadargelim.cpp
@@ -85,6 +86,7 @@ add_library(alpine
   src/opt/scev.cpp
   src/opt/simplify_cfg.cpp
   src/opt/slp_vectorize.cpp
+  src/opt/partial_inline.cpp
   src/opt/specialize.cpp
   src/opt/sroa.cpp
   src/opt/tailcallelim.cpp

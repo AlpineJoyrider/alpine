@@ -119,6 +119,10 @@ inline constexpr inline_params inline_small{
 /// to parameters that decide branches, compares, shifts, divisions or callees, up to three
 /// copies of functions of at most 300 instructions.
 [[nodiscard]] std::unique_ptr<module_pass> create_function_specialization();
+/// "partial-inline": for functions too big to inline (or recursive) that start with a test
+/// returning early on one side, keeps the test and the early return and turns the rest into a
+/// call to a copy of the function, so the inliner can take the test into the callers.
+[[nodiscard]] std::unique_ptr<module_pass> create_partial_inliner(inline_params params = inline_o3);
 
 /// "globalopt": for internal globals whose address does not escape, makes those never stored
 /// to constant and folds their loads, deletes the stores to those never loaded, and deletes
