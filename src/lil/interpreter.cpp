@@ -21,6 +21,8 @@ struct interpreter::frame {
     const function* fn = nullptr;
     std::unordered_map<const value*, rt_value> values;
     std::vector<u64> stack_allocations;
+    std::vector<rt_value> varargs;         ///< A variadic function's extra arguments.
+    std::vector<const type*> vararg_types; ///< Their types, from the call site.
 };
 
 namespace {
@@ -463,6 +465,67 @@ std::expected<rt_value, std::string> interpreter::call(const function& f,
     return run(f, args, 0);
 }
 
+std::expected<rt_value, std::string> interpreter::va_start(frame& fr, const rt_value& list) {
+    if (list.poison) {
+        return fail("va_start on a poison address");
+    }
+    if (!fr.fn->signature()->is_variadic()) {
+        return fail("va_start outside a variadic function");
+    }
+    // Integers and pointers fill the six 8-byte integer slots of the register save area, floats
+    // its eight 16-byte float slots; the rest go to the overflow area in order, 8 bytes each.
+    struct place {
+        bool overflow;
+        u64 offset;
+    };
+    std::vector<place> places;
+    u64 gp = 0;
+    u64 fp = 48;
+    u64 overflow = 0;
+    for (const type* t : fr.vararg_types) {
+        bool is_float = t->is_float() && (t->scalar_bits() == 32 || t->scalar_bits() == 64);
+        bool is_int = t->is_pointer() || (t->is_integer() && t->integer_width() <= 64);
+        if (!is_float && !is_int) {
+            return fail("va_start: variadic arguments of type " + t->to_string() +
+                        " are not supported");
+        }
+        if (is_int && gp < 48) {
+            places.push_back({false, gp});
+            gp += 8;
+        } else if (is_float && fp < 176) {
+            places.push_back({false, fp});
+            fp += 16;
+        } else {
+            places.push_back({true, overflow});
+            overflow += 8;
+        }
+    }
+    u64 save = allocate(176, 16, false, true);
+    u64 rest = allocate(std::max<u64>(overflow, 8), 16, false, true);
+    fr.stack_allocations.push_back(save);
+    fr.stack_allocations.push_back(rest);
+    for (usize n = 0; n < places.size(); ++n) {
+        u64 address = (places[n].overflow ? rest : save) + places[n].offset;
+        auto a = find(address, 8, true);
+        if (!a) {
+            return std::unexpected(a.error());
+        }
+        const rt_value& v = fr.varargs[n];
+        write_bytes(**a, address - (*a)->base, v.bits, 8, v.poison);
+    }
+    u64 at = list.bits.low_u64();
+    auto a = find(at, 24, true);
+    if (!a) {
+        return std::unexpected(a.error());
+    }
+    u64 offset = at - (*a)->base;
+    write_bytes(**a, offset, apint(32, 0), 4, false);      // the first integer slot
+    write_bytes(**a, offset + 4, apint(32, 48), 4, false); // the first float slot
+    write_bytes(**a, offset + 8, apint(64, rest), 8, false);
+    write_bytes(**a, offset + 16, apint(64, save), 8, false);
+    return rt_value::of(apint::zero(1));
+}
+
 std::expected<rt_value, std::string> interpreter::evaluate(frame& fr, const value* v) {
     u32 pointer_bits = module_.layout().pointer_bits();
     switch (v->kind()) {
@@ -512,7 +575,8 @@ std::expected<rt_value, std::string> interpreter::evaluate(frame& fr, const valu
 }
 
 std::expected<rt_value, std::string> interpreter::run(const function& f,
-                                                      std::span<const rt_value> args, u32 depth) {
+                                                      std::span<const rt_value> args, u32 depth,
+                                                      const type* call_signature) {
     if (depth >= options_.max_call_depth) {
         return fail("call depth limit of " + std::to_string(options_.max_call_depth) + " reached");
     }
@@ -528,7 +592,12 @@ std::expected<rt_value, std::string> interpreter::run(const function& f,
     frame fr;
     fr.fn = &f;
     for (usize i = 0; i < args.size(); ++i) {
-        fr.values[f.arg(i)] = args[i];
+        if (i < f.args().size()) {
+            fr.values[f.arg(i)] = args[i];
+        } else {
+            fr.varargs.push_back(args[i]);
+            fr.vararg_types.push_back(call_signature->params()[i]);
+        }
     }
     auto release = [&] {
         for (u64 address : fr.stack_allocations) {
@@ -1070,11 +1139,22 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
             args.push_back(std::move(*v));
         }
         const function* f = target->second;
-        if (!f->is_declaration() && f->signature() != i.aux_type()) {
+        if (f->is_declaration() && f->name() == va_start_name) {
+            return va_start(fr, args.at(0));
+        }
+        const type* sig = f->signature();
+        const type* site = i.aux_type();
+        bool matches = sig == site;
+        if (!matches && sig->is_variadic() && site->return_type() == sig->return_type() &&
+            site->params().size() >= sig->params().size()) {
+            matches =
+                std::equal(sig->params().begin(), sig->params().end(), site->params().begin());
+        }
+        if (!f->is_declaration() && !matches) {
             return fail("indirect call to '@" + std::string(f->name()) +
                         "' with a mismatched signature");
         }
-        return run(*f, args, depth + 1);
+        return run(*f, args, depth + 1, site);
     }
     case opcode_category::terminator:
         break;

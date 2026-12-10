@@ -78,6 +78,12 @@ private:
             return t_.i1();
         case type_kind::integer:
             return t_.integer(t->width());
+        case type_kind::va_list: {
+            // SysV x86-64: { u32 gp_offset; u32 fp_offset; void* overflow_arg_area;
+            // void* reg_save_area; }.
+            const lil::type* fields[] = {t_.i32(), t_.i32(), t_.ptr(), t_.ptr()};
+            return t_.structure(fields);
+        }
         case type_kind::floating:
             return t_.floating(t->format());
         case type_kind::pointer:
@@ -725,6 +731,10 @@ private:
         if (t->is_slice()) {
             b_.store(m_.get_null(), to);
             b_.store(m_.get_int(index_type(), 0), offset(to, pointer_bytes()));
+        } else if (t->is_va_list()) {
+            b_.store(m_.get_int(t_.i64(), 0), to);
+            b_.store(m_.get_null(), offset(to, 8));
+            b_.store(m_.get_null(), offset(to, 16));
         } else if (t->is_struct()) {
             const auto& fields = t->decl()->fields;
             for (u32 i = 0; i < fields.size(); ++i) {
@@ -943,6 +953,59 @@ private:
         u64 stride = size_of(sl.ty->element());
         lil::value* bytes = stride == 1 ? low : b_.mul(low, m_.get_int(index_type(), stride));
         return slice_temporary(sl.ty, b_.ptradd(ptr, bytes), b_.sub(high, low));
+    }
+
+    // -- Variadic functions -------------------------------------------------------------------
+
+    lil::function* va_start_function() {
+        if (va_start_ == nullptr) {
+            const lil::type* params[] = {t_.ptr()};
+            va_start_ = m_.create_function(lil::va_start_name, t_.function(t_.void_type(), params),
+                                           lil::linkage::external);
+        }
+        return va_start_;
+    }
+
+    /// @va_arg(T, list), as the SysV x86-64 ABI reads the next argument: from the register
+    /// save area while integer (or float) registers remain, then from the overflow area.
+    /// Arguments were promoted when passed, so a narrow integer reads its i32 and an f32 its
+    /// f64.
+    lil::value* va_arg(const intrinsic_expr& i) {
+        const type* t = representation(i.ty);
+        lil::value* list = address(i.args[0]);
+        bool is_float = t->is_float();
+        lil::value* offset_at = is_float ? offset(list, 4) : list;
+        lil::value* used = b_.load(t_.i32(), offset_at);
+        lil::basic_block* in_registers = fn_->create_block("va.register");
+        lil::basic_block* in_memory = fn_->create_block("va.memory");
+        lil::basic_block* done = fn_->create_block("va.end");
+        lil::block_param* slot = done->add_param(t_.ptr());
+        lil::value* limit = m_.get_int(t_.i32(), is_float ? 176 : 48);
+        b_.br(b_.icmp(lil::int_predicate::ult, used, limit), {in_registers}, {in_memory});
+
+        start(in_registers);
+        lil::value* save_area = b_.load(t_.ptr(), offset(list, 16));
+        std::array<lil::value*, 1> register_slot{
+            b_.ptradd(save_area, b_.cast(opcode::zext, used, index_type()))};
+        b_.store(b_.add(used, m_.get_int(t_.i32(), is_float ? 16 : 8)), offset_at);
+        b_.jmp({done, register_slot});
+
+        start(in_memory);
+        lil::value* overflow_at = offset(list, 8);
+        std::array<lil::value*, 1> memory_slot{b_.load(t_.ptr(), overflow_at)};
+        b_.store(b_.ptradd(memory_slot[0], m_.get_int(index_type(), 8)), overflow_at);
+        b_.jmp({done, memory_slot});
+
+        start(done);
+        if (is_float && t->format() == float_format::f32) {
+            lil::value* wide = b_.load(t_.floating(float_format::f64), slot);
+            return b_.cast(opcode::fptrunc, wide, lil_type(t));
+        }
+        if (t->is_bool() || (t->is_integer() && t->width() < 32)) {
+            lil::value* promoted = b_.load(t_.i32(), slot);
+            return b_.cast(opcode::trunc, promoted, lil_type(t));
+        }
+        return b_.load(lil_type(t), slot);
     }
 
     // -- Vectors ------------------------------------------------------------------------------
@@ -1399,7 +1462,21 @@ private:
                 start_dead();
                 return nullptr;
             }
-            if (i.which != intrinsic_kind::size_of && i.which != intrinsic_kind::align_of) {
+            switch (i.which) {
+            case intrinsic_kind::size_of:
+            case intrinsic_kind::align_of:
+                return intrinsic_constant(i);
+            case intrinsic_kind::va_start: {
+                std::array<lil::value*, 1> list{address(i.args[0])};
+                b_.call(va_start_function(), list);
+                return nullptr;
+            }
+            case intrinsic_kind::va_end:
+                address(i.args[0]); // nothing to release on SysV x86-64
+                return nullptr;
+            case intrinsic_kind::va_arg:
+                return va_arg(i);
+            default:
                 return vector_intrinsic(i);
             }
             return intrinsic_constant(i);
@@ -1806,6 +1883,7 @@ private:
     lil::function* fn_ = nullptr;
     const function_decl* current_ = nullptr;
     lower_options options_;
+    lil::function* va_start_ = nullptr;      ///< @alpine.va_start, declared when first used.
     lil::basic_block* trap_block_ = nullptr; ///< The function's shared target of failed checks.
 };
 

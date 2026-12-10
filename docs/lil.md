@@ -82,6 +82,14 @@ Branches pass one argument per parameter, as a parallel copy: `jmp loop(%acc, %i
 two values. Every value must be defined before it is used along every path (it dominates its
 uses), and every block ends with exactly one terminator.
 
+A function whose signature ends with `...` is variadic: calls to it give a call-site signature
+listing every argument. In its body, `call void @alpine.va_start(ptr %list)` (declared as
+`extern func @alpine.va_start(ptr)`) fills the target's C `va_list` at `%list` so that it
+reaches the first variadic argument; on x86-64 SysV that is the 24-byte
+`{i32 gp_offset, i32 fp_offset, ptr overflow_arg_area, ptr reg_save_area}`. Reading the
+arguments is ordinary code on that structure, as the C ABI describes. Passes treat the call like
+any call to an unknown function; the backend expands it in place and emits no symbol for it.
+
 ## Constants
 
 Integer literals are decimal or `0x` hex and may be negative; they take the type the operand

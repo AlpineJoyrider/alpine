@@ -1,0 +1,90 @@
+// RUN: run main
+// Variadic functions defined in HIL: @va_start, @va_arg and @va_end read the arguments after
+// the named parameters, from registers and then from the stack, as the C ABI passes them.
+
+extern void print_i64(i64 v);
+
+enum Kind : u8 { int, float, text }
+
+i64 sum(i32 count, ...) {
+    va_list args;
+    @va_start(args);
+    i64 total = 0;
+    for (i32 i = 0; i < count; i += 1) {
+        total += @va_arg(i64, args);
+    }
+    @va_end(args);
+    return total;
+}
+
+// Each argument is preceded by its kind.
+f64 mixed(i32 count, ...) {
+    va_list args;
+    @va_start(args);
+    f64 total = 0.0;
+    for (i32 i = 0; i < count; i += 1) {
+        Kind k = @va_arg(Kind, args);
+        if (k == Kind.int) {
+            total += @va_arg(i16, args) as f64;
+        } else if (k == Kind.float) {
+            total += @va_arg(f32, args) as f64;
+        } else {
+            ^const u8 s = @va_arg(^const u8, args);
+            total += s[0] as f64;
+        }
+    }
+    @va_end(args);
+    return total;
+}
+
+// Named parameters that use up registers and stack slots before the variadic ones.
+i64 after_named(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, f64 x, ...) {
+    va_list args;
+    @va_start(args);
+    i64 first = @va_arg(i64, args);
+    f64 second = @va_arg(f64, args);
+    va_list copy = args; // a copy reads on independently
+    i64 third = @va_arg(i64, copy);
+    @va_end(copy);
+    @va_end(args);
+    return a + b + c + d + e + f + g + x as i64 + first + second as i64 + third;
+}
+
+i32 count_true(...) {
+    va_list args;
+    @va_start(args);
+    i32 n = 0;
+    while (@va_arg(bool, args)) {
+        n += 1;
+    }
+    @va_end(args);
+    return n;
+}
+
+export i32 main() {
+    print_i64(sum(0));
+    print_i64(sum(3, 1 as i64, 2 as i64, 3 as i64));
+    // More arguments than registers.
+    print_i64(sum(10, 1 as i64, 2 as i64, 3 as i64, 4 as i64, 5 as i64, 6 as i64, 7 as i64,
+                  8 as i64, 9 as i64, 10 as i64));
+    i16 negative = -300;
+    f32 half = 0.5;
+    print_i64((mixed(3, Kind.int, negative, Kind.float, half, Kind.text, "A") * 2.0) as i64);
+    // Ten floats: more than the eight float registers.
+    print_i64(mixed(10, Kind.float, 1.0, Kind.float, 2.0, Kind.float, 3.0, Kind.float, 4.0,
+                    Kind.float, 5.0, Kind.float, 6.0, Kind.float, 7.0, Kind.float, 8.0,
+                    Kind.float, 9.0, Kind.float, 10.0) as i64);
+    print_i64(after_named(1, 2, 3, 4, 5, 6, 7, 8.0, 100 as i64, 0.5, 1000 as i64));
+    print_i64(count_true(true, true, true, false) as i64);
+    ^fun(i32, ...) -> i64 through_pointer = sum;
+    print_i64(through_pointer(2, 40 as i64, 2 as i64));
+    return 0;
+}
+// CHECK: print: 0
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 55
+// CHECK-NEXT: print: -469
+// CHECK-NEXT: print: 55
+// CHECK-NEXT: print: 1136
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 42

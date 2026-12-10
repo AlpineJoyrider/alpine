@@ -1,0 +1,12 @@
+; RUN: verify-fail
+
+extern func @alpine.va_start(ptr)
+
+func @fixed(i32 %n) -> i32 {
+entry:
+    %list = alloca {i32, i32, ptr, ptr}
+    call void @alpine.va_start(ptr %list)
+    ret %n
+}
+
+; CHECK: '@alpine.va_start' can only be called in a variadic function

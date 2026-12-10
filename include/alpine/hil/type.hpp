@@ -29,6 +29,7 @@ enum class type_kind : u8 {
     structure,   ///< A struct or a union; see is_union().
     enumeration, ///< enum Name : T { ... }: a distinct type stored as its integer type T.
     function,    ///< Only as the pointee of a pointer: ^fun(A, B) -> R.
+    va_list,     ///< The C va_list of the target: where @va_arg finds the next argument.
 };
 
 /// A HIL type. Types are uniqued by their type_table, so they compare by address.
@@ -53,11 +54,12 @@ public:
     [[nodiscard]] bool is_packed() const;
     [[nodiscard]] bool is_enum() const { return kind_ == type_kind::enumeration; }
     [[nodiscard]] bool is_function() const { return kind_ == type_kind::function; }
+    [[nodiscard]] bool is_va_list() const { return kind_ == type_kind::va_list; }
     [[nodiscard]] bool is_numeric() const { return is_integer() || is_float(); }
     /// Arrays, structs and unions: values that live in memory and are copied as a whole.
     /// Packed structs are not aggregates: they are stored and passed like integers.
     [[nodiscard]] bool is_aggregate() const {
-        return is_array() || is_slice() || (is_struct() && !is_packed());
+        return is_array() || is_slice() || is_va_list() || (is_struct() && !is_packed());
     }
     /// A type a variable, field or element can have.
     [[nodiscard]] bool is_object() const {
@@ -126,6 +128,7 @@ public:
     [[nodiscard]] const type* void_type() const { return void_; }
     [[nodiscard]] const type* never() const { return never_; }
     [[nodiscard]] const type* boolean() const { return bool_; }
+    [[nodiscard]] const type* va_list() const { return va_list_; }
     /// iN or uN; width is 1 to 65535.
     [[nodiscard]] const type* integer(u32 width, bool is_signed);
     [[nodiscard]] const type* usize() const { return usize_; }
@@ -153,6 +156,7 @@ private:
     const type* void_;
     const type* never_;
     const type* bool_;
+    const type* va_list_;
     const type* usize_;
     const type* isize_;
     const type* floats_[5];

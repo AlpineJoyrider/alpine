@@ -179,3 +179,9 @@ lands as its own PR.
     masks for N lanes (128/N bits for 2, 4, 8 and 16 lanes, 8 bits otherwise), so a compare
     and its conversion to bools stay in one register. Reductions of power-of-two vectors fold
     halves, which fixes the order of float sums.
+43. **Variadic definitions.** LIL has no va_arg instruction: `@alpine.va_start` is a built-in
+    declared function that fills the target's C `va_list`, and HIL expands `@va_arg` into the
+    loads, compares and stores the C ABI describes. The optimizer needs no new cases (the call
+    is opaque), the code can be inlined into and optimized like any other, and a `va_list` can
+    be handed to C (`vprintf`). The interpreter lays out the extra arguments as the SysV ABI
+    does, so the same va_arg code runs there.
