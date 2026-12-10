@@ -22,6 +22,7 @@
 #include "alpine/opt/memory_ssa.hpp"
 #include "alpine/opt/passes.hpp"
 
+#include <algorithm>
 #include <unordered_set>
 
 namespace alpine::opt {
