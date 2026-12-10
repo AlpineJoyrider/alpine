@@ -195,6 +195,12 @@ std::string_view spelling(binary_op op) {
         return "-";
     case binary_op::mul:
         return "*";
+    case binary_op::add_wrap:
+        return "+%";
+    case binary_op::sub_wrap:
+        return "-%";
+    case binary_op::mul_wrap:
+        return "*%";
     case binary_op::div:
         return "/";
     case binary_op::rem:

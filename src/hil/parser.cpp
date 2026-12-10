@@ -28,10 +28,11 @@ struct token {
     source_location location;
 };
 
-constexpr std::array<std::string_view, 45> punctuators = {
-    "<<=", ">>=", "->", "..", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=",
-    "/=",  "%=",  "&=", "|=", "~=", "(",  ")",  "{",  "}",  "[",  "]",  ",",  ";",  ":",  ".",
-    "^",   "?",   "=",  "<",  ">",  "+",  "-",  "*",  "/",  "%",  "&",  "|",  "~",  "!",  "@"};
+constexpr std::array<std::string_view, 51> punctuators = {
+    "<<=", ">>=", "+%=", "-%=", "*%=", "+%", "-%", "*%", "->", "..", "<<", ">>", "<=",
+    ">=",  "==",  "!=",  "&&",  "||",  "+=", "-=", "*=", "/=", "%=", "&=", "|=", "~=",
+    "(",   ")",   "{",   "}",   "[",   "]",  ",",  ";",  ":",  ".",  "^",  "?",  "=",
+    "<",   ">",   "+",   "-",   "*",   "/",  "%",  "&",  "|",  "~",  "!",  "@"};
 
 constexpr std::array<std::string_view, 17> keywords = {
     "struct", "union", "enum",     "extern", "export", "const", "if",    "else", "while",
@@ -211,10 +212,11 @@ int precedence(std::string_view op) {
     if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
         return 3;
     }
-    if (op == "+" || op == "-" || op == "|" || op == "~") {
+    if (op == "+" || op == "-" || op == "|" || op == "~" || op == "+%" || op == "-%") {
         return 4;
     }
-    if (op == "*" || op == "/" || op == "%" || op == "<<" || op == ">>" || op == "&") {
+    if (op == "*" || op == "*%" || op == "/" || op == "%" || op == "<<" || op == ">>" ||
+        op == "&") {
         return 5;
     }
     return 0;
@@ -222,12 +224,13 @@ int precedence(std::string_view op) {
 
 binary_op binary_op_of(std::string_view op) {
     static constexpr std::pair<std::string_view, binary_op> table[] = {
-        {"+", binary_op::add},     {"-", binary_op::sub},          {"*", binary_op::mul},
-        {"/", binary_op::div},     {"%", binary_op::rem},          {"<<", binary_op::shl},
-        {">>", binary_op::shr},    {"&", binary_op::bit_and},      {"|", binary_op::bit_or},
-        {"~", binary_op::bit_xor}, {"==", binary_op::eq},          {"!=", binary_op::ne},
-        {"<", binary_op::lt},      {"<=", binary_op::le},          {">", binary_op::gt},
-        {">=", binary_op::ge},     {"&&", binary_op::logical_and}, {"||", binary_op::logical_or},
+        {"+", binary_op::add},       {"-", binary_op::sub},          {"*", binary_op::mul},
+        {"+%", binary_op::add_wrap}, {"-%", binary_op::sub_wrap},    {"*%", binary_op::mul_wrap},
+        {"/", binary_op::div},       {"%", binary_op::rem},          {"<<", binary_op::shl},
+        {">>", binary_op::shr},      {"&", binary_op::bit_and},      {"|", binary_op::bit_or},
+        {"~", binary_op::bit_xor},   {"==", binary_op::eq},          {"!=", binary_op::ne},
+        {"<", binary_op::lt},        {"<=", binary_op::le},          {">", binary_op::gt},
+        {">=", binary_op::ge},       {"&&", binary_op::logical_and}, {"||", binary_op::logical_or},
     };
     for (auto [text, op_value] : table) {
         if (text == op) {
@@ -806,9 +809,12 @@ private:
             return nullptr;
         }
         static constexpr std::pair<std::string_view, binary_op> compound[] = {
-            {"+=", binary_op::add},     {"-=", binary_op::sub},     {"*=", binary_op::mul},
-            {"/=", binary_op::div},     {"%=", binary_op::rem},     {"<<=", binary_op::shl},
-            {">>=", binary_op::shr},    {"&=", binary_op::bit_and}, {"|=", binary_op::bit_or},
+            {"+=", binary_op::add},       {"-=", binary_op::sub},
+            {"*=", binary_op::mul},       {"+%=", binary_op::add_wrap},
+            {"-%=", binary_op::sub_wrap}, {"*%=", binary_op::mul_wrap},
+            {"/=", binary_op::div},       {"%=", binary_op::rem},
+            {"<<=", binary_op::shl},      {">>=", binary_op::shr},
+            {"&=", binary_op::bit_and},   {"|=", binary_op::bit_or},
             {"~=", binary_op::bit_xor},
         };
         if (is_punct("=")) {

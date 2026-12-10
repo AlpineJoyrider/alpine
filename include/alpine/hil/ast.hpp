@@ -57,9 +57,12 @@ enum class expr_kind : u8 {
 enum class unary_op : u8 { neg, bit_not, logical_not, address_of };
 
 enum class binary_op : u8 {
-    add,
+    add, ///< Traps on overflow under safety=checks; wraps otherwise.
     sub,
     mul,
+    add_wrap, ///< +% always wraps.
+    sub_wrap, ///< -%
+    mul_wrap, ///< *%
     div,
     rem,
     shl,

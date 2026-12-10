@@ -41,7 +41,8 @@ u32 float_bits(float_format f) {
 
 class lowering {
 public:
-    lowering(const module& h, lil::module& m) : h_(h), m_(m), t_(m.types()), b_(m), entry_b_(m) {}
+    lowering(const module& h, lil::module& m, const lower_options& options)
+        : h_(h), m_(m), t_(m.types()), b_(m), entry_b_(m), options_(options) {}
 
     void run() {
         for (const decl* d : h_.decls) {
@@ -376,6 +377,7 @@ private:
     void define_function(const function_decl* f) {
         fn_ = functions_.at(f);
         current_ = f;
+        trap_block_ = nullptr;
         lil::basic_block* entry = fn_->create_block("entry");
         entry_b_.set_insert_point(entry);
         b_.set_insert_point(entry);
@@ -768,6 +770,111 @@ private:
         }
     }
 
+    // -- Safety checks ------------------------------------------------------------------------
+
+    [[nodiscard]] bool checks() const { return options_.safety == safety::checks; }
+
+    /// Traps when failed is true; code continues in a new block otherwise. Every check in a
+    /// function shares one trap block.
+    void trap_if(lil::value* failed) {
+        if (trap_block_ == nullptr) {
+            lil::basic_block* here = b_.insert_block();
+            trap_block_ = fn_->create_block("check.fail");
+            start(trap_block_);
+            b_.trap();
+            start(here);
+        }
+        lil::basic_block* ok = fn_->create_block("check.ok");
+        b_.br(failed, {trap_block_}, {ok});
+        start(ok);
+    }
+
+    lil::value* int_const(const lil::type* t, const apint& v) { return m_.get_int(t, v); }
+
+    /// + - * that trap when the exact result does not fit the type.
+    lil::value* checked_arithmetic(binary_op op, lil::value* l, lil::value* r, bool is_signed) {
+        const lil::type* t = l->ty();
+        u32 w = t->integer_width();
+        using ip = lil::int_predicate;
+        lil::value* zero = m_.get_int(t, 0);
+        if (op == binary_op::add || op == binary_op::sub) {
+            bool add = op == binary_op::add;
+            lil::value* result = add ? b_.add(l, r) : b_.sub(l, r);
+            lil::value* overflow = nullptr;
+            if (!is_signed) {
+                // a + b < a, or a - b with b > a.
+                overflow = add ? b_.icmp(ip::ult, result, l) : b_.icmp(ip::ult, l, r);
+            } else {
+                // The sign of the result differs from both operands' (add), or from l when
+                // the operands' signs differ (sub).
+                lil::value* x = b_.binary(opcode::xor_, l, result);
+                lil::value* y =
+                    add ? b_.binary(opcode::xor_, r, result) : b_.binary(opcode::xor_, l, r);
+                overflow = b_.icmp(ip::slt, b_.binary(opcode::and_, x, y), zero);
+            }
+            trap_if(overflow);
+            return result;
+        }
+        lil::value* result = b_.mul(l, r);
+        if (w <= 64) {
+            // Multiply at twice the width and see whether the result fits.
+            const lil::type* wide = t_.integer(2 * w);
+            opcode ext = is_signed ? opcode::sext : opcode::zext;
+            lil::value* exact = b_.mul(b_.cast(ext, l, wide), b_.cast(ext, r, wide));
+            lil::value* back = b_.cast(ext, result, wide);
+            trap_if(b_.icmp(ip::ne, exact, back));
+            return result;
+        }
+        // Wider: result / l == r unless l is 0 (or -1, whose only overflow is MIN * -1).
+        lil::value* one = m_.get_int(t, 1);
+        lil::value* l_zero = b_.icmp(ip::eq, l, zero);
+        if (!is_signed) {
+            lil::value* divisor = b_.select(l_zero, one, l);
+            lil::value* differs = b_.icmp(ip::ne, b_.binary(opcode::udiv, result, divisor), r);
+            trap_if(b_.select(l_zero, m_.get_bool(false), differs));
+            return result;
+        }
+        lil::value* minus_one = int_const(t, apint::all_ones(w));
+        lil::value* l_minus_one = b_.icmp(ip::eq, l, minus_one);
+        lil::value* trivial = b_.binary(opcode::or_, l_zero, l_minus_one);
+        lil::value* divisor = b_.select(trivial, one, l);
+        lil::value* differs = b_.icmp(ip::ne, b_.binary(opcode::sdiv, result, divisor), r);
+        lil::value* min_times_minus_one = b_.binary(
+            opcode::and_, l_minus_one, b_.icmp(ip::eq, r, int_const(t, apint::signed_min(w))));
+        trap_if(b_.select(trivial, min_times_minus_one, differs));
+        return result;
+    }
+
+    /// An index of any integer type as a pointer-sized index, trapping unless 0 <= i < limit
+    /// (limit is pointer-sized) when checks are on.
+    lil::value* checked_index(const expr* index, lil::value* limit) {
+        if (!checks()) {
+            return widen_index(index);
+        }
+        using ip = lil::int_predicate;
+        lil::value* i = value(index);
+        u32 width = index->ty->width();
+        u32 bits = m_.layout().pointer_bits();
+        if (index->ty->is_signed()) {
+            trap_if(b_.icmp(ip::slt, i, m_.get_int(i->ty(), 0)));
+        }
+        if (width > bits) {
+            trap_if(b_.icmp(ip::uge, i, b_.cast(opcode::zext, limit, i->ty())));
+            return b_.cast(opcode::trunc, i, index_type());
+        }
+        lil::value* wide = width == bits ? i : b_.cast(opcode::zext, i, index_type());
+        trap_if(b_.icmp(ip::uge, wide, limit));
+        return wide;
+    }
+
+    /// Under safety=checks, traps if a pointer of type t (which may be nullable) is null.
+    lil::value* non_null(lil::value* p, const type* t) {
+        if (checks() && t->is_pointer() && t->is_nullable()) {
+            trap_if(b_.icmp(lil::int_predicate::eq, p, m_.get_null()));
+        }
+        return p;
+    }
+
     // -- Slices -------------------------------------------------------------------------------
 
     u64 pointer_bytes() { return m_.layout().pointer_bytes(); }
@@ -796,10 +903,18 @@ private:
         } else if (base->is_slice()) {
             std::tie(ptr, len) = slice_parts(aggregate_address(sl.base));
         } else {
-            ptr = value(sl.base);
+            ptr = non_null(value(sl.base), sl.base->ty);
         }
         lil::value* low = sl.low != nullptr ? widen_index(sl.low) : m_.get_int(index_type(), 0);
         lil::value* high = sl.high != nullptr ? widen_index(sl.high) : len;
+        if (checks()) {
+            // 0 <= low <= high <= len; a negative bound becomes a huge index and fails too.
+            using ip = lil::int_predicate;
+            trap_if(b_.icmp(ip::ugt, low, high));
+            if (len != nullptr && sl.high != nullptr) {
+                trap_if(b_.icmp(ip::ugt, high, len));
+            }
+        }
         u64 stride = size_of(sl.ty->element());
         lil::value* bytes = stride == 1 ? low : b_.mul(low, m_.get_int(index_type(), stride));
         return slice_temporary(sl.ty, b_.ptradd(ptr, bytes), b_.sub(high, low));
@@ -863,7 +978,7 @@ private:
         while (true) {
             p.chain.push_back(cur);
             if (cur->through_pointer) {
-                p.address = value(cur->base);
+                p.address = non_null(value(cur->base), cur->base->ty);
                 p.root = container(*cur);
                 break;
             }
@@ -921,26 +1036,33 @@ private:
         switch (e->kind) {
         case expr_kind::name:
             return variables_.at(static_cast<const variable_decl*>(e->as<name_expr>().target));
-        case expr_kind::deref:
-            return value(e->as<deref_expr>().pointer);
+        case expr_kind::deref: {
+            const expr* p = e->as<deref_expr>().pointer;
+            return non_null(value(p), p->ty);
+        }
         case expr_kind::index: {
             const auto& ix = e->as<index_expr>();
             lil::value* base = nullptr;
+            lil::value* i = nullptr;
             if (ix.base->ty->is_pointer()) {
-                base = value(ix.base);
+                base = non_null(value(ix.base), ix.base->ty);
+                i = widen_index(ix.index);
             } else if (ix.base->ty->is_slice()) {
-                base = b_.load(t_.ptr(), aggregate_address(ix.base));
+                auto [ptr, len] = slice_parts(aggregate_address(ix.base));
+                base = ptr;
+                i = checked_index(ix.index, len);
             } else {
                 base = aggregate_address(ix.base);
+                i = checked_index(ix.index, m_.get_int(index_type(), ix.base->ty->count()));
             }
-            lil::value* i = widen_index(ix.index);
             u64 stride = size_of(e->ty);
             lil::value* bytes = stride == 1 ? i : b_.mul(i, m_.get_int(index_type(), stride));
             return b_.ptradd(base, bytes);
         }
         case expr_kind::field: {
             const auto& f = e->as<field_expr>();
-            lil::value* base = f.through_pointer ? value(f.base) : aggregate_address(f.base);
+            lil::value* base =
+                f.through_pointer ? non_null(value(f.base), f.base->ty) : aggregate_address(f.base);
             const type* s = f.through_pointer ? f.base->ty->pointee() : f.base->ty;
             return offset(base, field_offset(s, f.field_index));
         }
@@ -996,13 +1118,15 @@ private:
                 return enum_constant(f);
             }
             if (f.slice_field) {
-                lil::value* s = f.through_pointer ? value(f.base) : aggregate_address(f.base);
+                lil::value* s = f.through_pointer ? non_null(value(f.base), f.base->ty)
+                                                  : aggregate_address(f.base);
                 return f.field_index == 0 ? b_.load(t_.ptr(), s)
                                           : b_.load(index_type(), offset(s, pointer_bytes()));
             }
             if (const type* s = container(f); s->is_packed()) {
-                lil::value* whole =
-                    f.through_pointer ? b_.load(lil_type(s), value(f.base)) : value(f.base);
+                lil::value* whole = f.through_pointer
+                                        ? b_.load(lil_type(s), non_null(value(f.base), f.base->ty))
+                                        : value(f.base);
                 return extract(whole, s, f.field_index);
             }
             return b_.load(lil_type(e->ty), address(e));
@@ -1041,7 +1165,8 @@ private:
             if (u.ty->is_float()) {
                 return b_.fneg(value(u.operand));
             }
-            return b_.sub(m_.get_int(lil_type(u.ty), 0), value(u.operand));
+            return arithmetic(binary_op::sub, m_.get_int(lil_type(u.ty), 0), value(u.operand), u.ty,
+                              u.ty);
         case unary_op::bit_not:
             return b_.binary(opcode::xor_, value(u.operand),
                              m_.get_int(lil_type(u.ty), apint::all_ones(u.ty->width())));
@@ -1175,11 +1300,18 @@ private:
         bool is_signed = t->is_signed();
         switch (op) {
         case binary_op::add:
-            return b_.add(l, r);
         case binary_op::sub:
-            return b_.sub(l, r);
         case binary_op::mul:
-            return b_.mul(l, r);
+            if (checks()) {
+                return checked_arithmetic(op, l, r, is_signed);
+            }
+            [[fallthrough]];
+        case binary_op::add_wrap:
+        case binary_op::sub_wrap:
+        case binary_op::mul_wrap:
+            return op == binary_op::add || op == binary_op::add_wrap   ? b_.add(l, r)
+                   : op == binary_op::sub || op == binary_op::sub_wrap ? b_.sub(l, r)
+                                                                       : b_.mul(l, r);
         case binary_op::div:
             return b_.binary(is_signed ? opcode::sdiv : opcode::udiv, l, r);
         case binary_op::rem:
@@ -1233,7 +1365,7 @@ private:
             callee =
                 functions_.at(static_cast<const function_decl*>(c.callee->as<name_expr>().target));
         } else {
-            callee = value(c.callee);
+            callee = non_null(value(c.callee), c.callee->ty);
         }
         std::vector<lil::value*> args;
         const type* result = f->return_type();
@@ -1343,23 +1475,25 @@ private:
     std::vector<loop_targets> loops_;
     lil::function* fn_ = nullptr;
     const function_decl* current_ = nullptr;
+    lower_options options_;
+    lil::basic_block* trap_block_ = nullptr; ///< The function's shared target of failed checks.
 };
 
 } // namespace
 
-std::unique_ptr<lil::module> lower(const module& m, context& ctx) {
+std::unique_ptr<lil::module> lower(const module& m, context& ctx, const lower_options& options) {
     auto result = std::make_unique<lil::module>(ctx, m.name(), m.target());
-    lowering(m, *result).run();
+    lowering(m, *result, options).run();
     return result;
 }
 
 std::unique_ptr<lil::module> compile(context& ctx, const source_manager& sources, u32 file,
-                                     diagnostic_engine& diags) {
+                                     diagnostic_engine& diags, const lower_options& options) {
     std::unique_ptr<module> m = parse(sources, file, diags);
     if (m == nullptr || !check(*m, diags)) {
         return nullptr;
     }
-    std::unique_ptr<lil::module> result = lower(*m, ctx);
+    std::unique_ptr<lil::module> result = lower(*m, ctx, options);
     if (!lil::verify(*result, diags)) {
         return nullptr;
     }

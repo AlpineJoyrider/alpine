@@ -115,7 +115,7 @@ function.
 i32 x = 1;                 // a variable; without '= value' it starts as zero
 const i32 limit = 10;      // cannot be assigned
 x = x + 1;
-x += 1;                    // also -= *= /= %= <<= >>= &= |= ~=
+x += 1;                    // also -= *= +%= -%= *%= /= %= <<= >>= &= |= ~=
 if (x > 3) { ... } else if (x > 1) { ... } else { ... }
 while (x < limit) { ... }
 for (i32 i = 0; i < 10; i += 1) { ... }   // each part may be empty: for (;;)
@@ -140,8 +140,8 @@ From the loosest to the tightest binding:
 | 1 | `\|\|` |
 | 2 | `&&` |
 | 3 | `== != < <= > >=` (they do not chain: `a < b < c` is an error) |
-| 4 | `+ - \| ~` |
-| 5 | `* / % << >> &` |
+| 4 | `+ - +% -% \| ~` |
+| 5 | `* *% / % << >> &` |
 | 6 | `e as T` |
 | 7 | prefix `- ~ ! &` |
 | 8 | postfix `f(args)`, `a[i]`, `a[lo..hi]`, `s.field`, `p^` |
@@ -150,9 +150,10 @@ Binary operators at the same level group left to right. Note that `&` and `|` bi
 than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
 
 - **Arithmetic** `+ - * / %` works on integers and floats. Both operands have the same type.
-  Integer `+ - *` wrap around. `/` and `%` trap on division by zero and on the overflow of
-  the most negative value divided by -1. Signed types divide and compare as signed, unsigned
-  types as unsigned.
+  Integer `+ - *` (and prefix `-`) wrap around under `safety=none` and trap on overflow under
+  `safety=checks` (see [Safety](#safety)). `+% -% *%` always wrap and work on integers only.
+  `/` and `%` trap on division by zero and on the overflow of the most negative value divided
+  by -1. Signed types divide and compare as signed, unsigned types as unsigned.
 - **Bitwise** `& | ~` (`~` between two operands is xor) and prefix `~` (not) work on integers.
 - **Shifts** `<< >>` take any integer type on the right. `>>` is arithmetic for signed types and
   logical for unsigned ones. Shifting by the width of the type or more traps.
@@ -215,6 +216,25 @@ Everything else needs `as`:
 | packed struct | integer, integer | packed struct | The same bits; the integer must have the struct's width. |
 | pointer | integer, integer | pointer | The address as a number, and back. |
 
+## Safety
+
+Every HIL operation is defined, at every safety level. The level, chosen when the module is
+lowered (`--safety=none|checks`, or `hil::lower_options`), decides what is checked at run
+time; a failed check runs a trap instruction.
+
+| Check | `none` | `checks` |
+| --- | --- | --- |
+| Division by zero, `MIN / -1`, shifts by the width or more | trap | trap |
+| Overflow of integer `+ - *` and prefix `-` | wraps | traps |
+| `a[i]` on an array or slice with `i` outside `0 .. len - 1` (negative included) | not checked | traps |
+| Slicing with `low > high`, or `high` past the length of an array or slice | not checked | traps |
+| Using a null `?^T`: `p^`, `p.f`, `p[i]`, slicing, calling a `?^fun` | not checked | traps |
+
+`+% -% *%` wrap at every level. Indexing a pointer (`p[i]`) and slicing a pointer are not
+bounds-checked, because a pointer has no length. Unchecked accesses outside an object, and
+dereferencing null, have no defined result. Checks the optimizer can prove redundant cost
+nothing at run time.
+
 ## Values in memory
 
 Structs and arrays are values: assignment and passing copy them. Between Alpine functions they
@@ -224,7 +244,7 @@ values.
 
 ## Not yet supported
 
-SIMD vectors, variadic functions, memory safety checks (`safety=checks`), and `@cpu_has`.
+SIMD vectors, variadic functions, the shadow-memory checks of `safety=full`, and `@cpu_has`.
 They are part of the design and come in later milestones.
 
 ## Tools
@@ -235,4 +255,5 @@ alpine hil check program.hil            # report errors only
 alpine hil lower program.hil            # print the LIL it lowers to
 alpine hil run program.hil main 5       # interpret a function with integer arguments
 alpine build program.hil -o program     # compile and link an executable
+alpine build program.hil -o program --safety=checks   # with run-time safety checks
 ```

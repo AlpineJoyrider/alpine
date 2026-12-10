@@ -1,0 +1,23 @@
+// RUN: run main
+// SAFETY: checks
+// Using a null ?^T traps under safety=checks.
+
+extern void print_i64(i64 v);
+
+struct Node {
+    i64 value;
+    ?^Node next;
+}
+
+i64 second(^Node n) { return n.next.value; }
+
+export i32 main() {
+    Node last = Node{value: 2};
+    Node first = Node{value: 1, next: &last};
+    print_i64(second(&first));
+    print_i64(second(&last));           // last.next is null: traps
+    return 0;
+}
+
+// CHECK: print: 2
+// CHECK-NEXT: error:

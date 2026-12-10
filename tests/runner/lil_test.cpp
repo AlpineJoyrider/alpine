@@ -5,6 +5,8 @@
 //   RUN: verify-fail           parsing, checking or verification must fail; output is the
 //                              diagnostics ("fail" is the same)
 //   RUN: run @name [ints...]   compile, verify, interpret @name with integer arguments
+//                              (a HIL file with a "// SAFETY: checks" line is lowered with
+//                              run-time safety checks)
 //   RUN: opt <pipeline>        run a pass pipeline (like "O1" or "dce,simplify-cfg"),
 //                              verifying after each pass, and print the result
 // The output is then matched against the file's CHECK lines.
@@ -69,7 +71,12 @@ bool is_hil(std::string_view path) {
 std::unique_ptr<lil::module> load(context& ctx, source_manager& sources, u32 file,
                                   diagnostic_engine& diags) {
     if (is_hil(sources.name(file))) {
-        return hil::compile(ctx, sources, file, diags);
+        // "// SAFETY: checks" anywhere in a HIL test lowers it with run-time checks.
+        hil::lower_options options;
+        if (sources.text(file).find("// SAFETY: checks") != std::string_view::npos) {
+            options.safety = hil::safety::checks;
+        }
+        return hil::compile(ctx, sources, file, diags, options);
     }
     auto m = lil::parse(ctx, sources, file, diags);
     if (m == nullptr) {

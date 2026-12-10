@@ -809,6 +809,12 @@ private:
         ALPINE_UNREACHABLE("bad unary operator");
     }
 
+    /// Bitwise and wrapping operators work on integers only.
+    static bool integer_only(binary_op op) {
+        return op == binary_op::bit_and || op == binary_op::bit_or || op == binary_op::bit_xor ||
+               op == binary_op::add_wrap || op == binary_op::sub_wrap || op == binary_op::mul_wrap;
+    }
+
     const type* check_binary(binary_expr& b, const type* expected) {
         if (b.op == binary_op::logical_and || b.op == binary_op::logical_or) {
             coerce(b.lhs, t_.boolean(),
@@ -868,8 +874,7 @@ private:
                                   std::string(spelling(b.op)) + "'");
             return t_.error();
         }
-        bool bitwise =
-            b.op == binary_op::bit_and || b.op == binary_op::bit_or || b.op == binary_op::bit_xor;
+        bool bitwise = integer_only(b.op);
         if (bitwise ? !common->is_integer() : !common->is_numeric()) {
             error(b.location, "'" + std::string(spelling(b.op)) + "' needs " +
                                   (bitwise ? "integer" : "integer or float") + " operands, not " +
@@ -1335,8 +1340,7 @@ private:
             }
             return false;
         }
-        bool bitwise =
-            a.op == binary_op::bit_and || a.op == binary_op::bit_or || a.op == binary_op::bit_xor;
+        bool bitwise = integer_only(a.op);
         if (bitwise ? !target->is_integer() : !target->is_numeric()) {
             error(a.location, "'" + op + "' cannot be used on " + quote(target));
             check_expr(a.value, nullptr);

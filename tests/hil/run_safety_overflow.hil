@@ -1,0 +1,37 @@
+// RUN: run main
+// SAFETY: checks
+// Under safety=checks, + - * trap on overflow; +% -% *% wrap.
+
+extern void print_i64(i64 v);
+
+i32 add(i32 a, i32 b) { return a + b; }
+u8 scale(u8 a, u8 b) { return a * b; }
+i128 wide(i128 a, i128 b) { return a * b; }
+
+export i32 main() {
+    print_i64(add(2000000000, 147483647) as i64);
+    print_i64(add(-2147483647, -1) as i64);
+    print_i64(scale(15, 17) as i64);
+    print_i64((wide(1 << 62, 1 << 62) >> 100) as i64);
+    i32 x = 2147483647;
+    print_i64((x +% 1) as i64);
+    u8 y = 0;
+    y -%= 1;
+    print_i64(y as i64);
+    print_i64((y *% y) as i64);
+    i64 z = -9223372036854775807;
+    z -= 1;                             // exactly the minimum: fine
+    print_i64(z);
+    print_i64(add(x, 1) as i64);        // traps
+    return 0;
+}
+
+// CHECK: print: 2147483647
+// CHECK-NEXT: print: -2147483648
+// CHECK-NEXT: print: 255
+// CHECK-NEXT: print: 16
+// CHECK-NEXT: print: -2147483648
+// CHECK-NEXT: print: 255
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: -9223372036854775808
+// CHECK-NEXT: error:
