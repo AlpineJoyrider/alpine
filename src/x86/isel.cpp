@@ -82,7 +82,7 @@ void classify(const lil::type* t, u64 offset, const lil::data_layout& layout, ag
         c.memory = true; // unaligned fields (packed structs) go in memory
         return;
     }
-    if (t->is_struct()) {
+    if (t->is_struct() || t->is_union()) { // a union's members all start at offset 0
         std::vector<u64> offsets = layout.field_offsets(t);
         for (usize n = 0; n < t->fields().size(); ++n) {
             classify(t->fields()[n], offset + offsets[n], layout, c);
@@ -123,7 +123,7 @@ aggregate_class classify(const lil::type* t, const lil::data_layout& layout) {
 
 /// Leaves the backend can pass in registers: integers up to 128 bits, pointers, f32 and f64.
 bool supported_leaves(const lil::type* t) {
-    if (t->is_struct()) {
+    if (t->is_struct() || t->is_union()) {
         return std::ranges::all_of(t->fields(), supported_leaves);
     }
     if (t->is_array()) {

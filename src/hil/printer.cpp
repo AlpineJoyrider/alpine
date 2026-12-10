@@ -139,11 +139,30 @@ private:
         switch (d->kind) {
         case decl_kind::structure: {
             const auto* s = static_cast<const struct_decl*>(d);
-            out_ += "struct " + std::string(s->name) + " {\n";
+            out_ += (s->is_union ? "union " : "struct ") + std::string(s->name) + " {\n";
             for (const field_decl& f : s->fields) {
                 out_ += "    ";
                 print_type(f.type_syntax);
                 out_ += " " + std::string(f.name) + ";\n";
+            }
+            out_ += "}\n";
+            return;
+        }
+        case decl_kind::enumeration: {
+            const auto* e = static_cast<const enum_decl*>(d);
+            out_ += "enum " + std::string(e->name);
+            if (e->backing_syntax != nullptr) {
+                out_ += " : ";
+                print_type(e->backing_syntax);
+            }
+            out_ += " {\n";
+            for (const enum_member& m : e->members) {
+                out_ += "    " + std::string(m.name);
+                if (m.value != nullptr) {
+                    out_ += " = ";
+                    print_expr(m.value, prec_or);
+                }
+                out_ += ",\n";
             }
             out_ += "}\n";
             return;

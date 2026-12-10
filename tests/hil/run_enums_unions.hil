@@ -1,0 +1,115 @@
+// RUN: run main
+// Enums are distinct types stored as an integer; unions overlay their fields at offset 0.
+
+extern void print_i64(i64 v);
+
+enum Color : u8 {
+    red,
+    green = 5,
+    blue,          // 6
+    max = 255,
+}
+
+enum Delta : i16 { down = -1, none, up }   // -1, 0, 1
+
+enum Plain { a, b }                        // stored as i32
+
+union Bits {
+    u32 word;
+    f32 real;
+    [4]u8 bytes;
+    bool flag;
+}
+
+union Value {
+    i64 number;
+    f64 real;
+    ^const u8 text;
+}
+
+struct Tagged {
+    Color tag;
+    Value value;
+}
+
+Color next(Color c) {
+    if (c == Color.red) {
+        return Color.green;
+    }
+    if (c < Color.blue) {
+        return Color.blue;
+    }
+    return Color.red;
+}
+
+// Unions travel by value like structs.
+Value twice(Value v) {
+    return Value{number: v.number * 2};
+}
+
+const Color favorite = Color.blue;
+Tagged table = Tagged{tag: Color.green, value: Value{number: 77}};
+const Bits one = Bits{real: 1.0};
+
+export i32 main() {
+    Color c = Color.red;
+    print_i64(c as i64);
+    c = next(c);
+    print_i64(c as i64);
+    c = next(c);
+    print_i64(c as i64);
+    print_i64(Color.max as i64);
+    print_i64(Delta.down as i64 * 100 + Delta.none as i64 * 10 + Delta.up as i64);
+    print_i64(@sizeof(Color) as i64 * 100 + @sizeof(Delta) as i64 * 10 + @sizeof(Plain) as i64);
+    print_i64((7 as Color) as i64);       // any value of the backing type is allowed
+    print_i64(favorite as i64);
+    print_i64(Plain.b as i64);
+
+    // Punning: a field reads the bytes the last write left.
+    Bits x = Bits{real: 1.0};
+    print_i64(x.word as i64);             // 0x3f800000
+    print_i64(x.bytes[3] as i64);
+    x.bytes[0] = 1;
+    print_i64(x.word as i64);
+    Bits y = x;                           // a copy keeps every byte, not only one field
+    x.flag = true;
+    print_i64(y.word as i64);
+    print_i64(x.word as i64);
+    print_i64(one.word as i64);
+    print_i64(@sizeof(Bits) as i64 * 10 + @alignof(Bits) as i64);
+
+    Value v = twice(Value{number: 21});
+    print_i64(v.number);
+    v.real = 0.5;
+    print_i64(v.number);
+    print_i64(@sizeof(Value) as i64);
+
+    table.value = twice(table.value);
+    print_i64(table.tag as i64 * 1000 + table.value.number);
+    ^Tagged p = &table;
+    p.tag = Color.blue;
+    print_i64(p.tag as i64);
+    return 0;
+}
+
+// CHECK: print: 0
+// CHECK-NEXT: print: 5
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 255
+// CHECK-NEXT: print: -99
+// CHECK-NEXT: print: 124
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1065353216
+// CHECK-NEXT: print: 63
+// CHECK-NEXT: print: 1065353217
+// CHECK-NEXT: print: 1065353217
+// CHECK-NEXT: print: 1065353217
+// CHECK-NEXT: print: 1065353216
+// CHECK-NEXT: print: 44
+// CHECK-NEXT: print: 42
+// CHECK-NEXT: print: 4602678819172646912
+// CHECK-NEXT: print: 8
+// CHECK-NEXT: print: 5154
+// CHECK-NEXT: print: 6

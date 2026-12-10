@@ -33,9 +33,9 @@ constexpr std::array<std::string_view, 44> punctuators = {
     "%=",  "&=",  "|=", "~=", "(",  ")",  "{",  "}",  "[",  "]",  ",",  ";",  ":",  ".",  "^",
     "?",   "=",   "<",  ">",  "+",  "-",  "*",  "/",  "%",  "&",  "|",  "~",  "!",  "@"};
 
-constexpr std::array<std::string_view, 15> keywords = {
-    "struct", "extern",   "export", "const", "if",   "else",  "while", "for",
-    "break",  "continue", "return", "as",    "true", "false", "null"};
+constexpr std::array<std::string_view, 17> keywords = {
+    "struct", "union", "enum",     "extern", "export", "const", "if",    "else", "while",
+    "for",    "break", "continue", "return", "as",     "true",  "false", "null"};
 
 bool is_identifier_start(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
@@ -323,7 +323,13 @@ private:
     bool parse_top_level() {
         source_location start = peek().location;
         if (accept_word("struct")) {
-            return parse_struct(start);
+            return parse_struct(start, false);
+        }
+        if (accept_word("union")) {
+            return parse_struct(start, true);
+        }
+        if (accept_word("enum")) {
+            return parse_enum();
         }
         bool is_export = false;
         bool is_extern = false;
@@ -368,15 +374,19 @@ private:
         return true;
     }
 
-    bool parse_struct(source_location start) {
-        auto name = expect_name("a struct name");
+    bool parse_struct(source_location start, bool is_union) {
+        auto name = expect_name(is_union ? "a union name" : "a struct name");
         if (!name) {
             return false;
         }
         (void)start;
         auto* s = m_.make<struct_decl>(name->location, name->text);
+        s->is_union = is_union;
         if (!expect_punct("{")) {
             return false;
+        }
+        if (is_union && is_punct("}")) {
+            return error(peek().location, "a union needs at least one field");
         }
         while (!accept_punct("}")) {
             type_expr* t = parse_type();
@@ -390,6 +400,50 @@ private:
             s->fields.push_back({field->text, field->location, t, nullptr});
         }
         m_.decls.push_back(s);
+        return true;
+    }
+
+    bool parse_enum() {
+        auto name = expect_name("an enum name");
+        if (!name) {
+            return false;
+        }
+        auto* e = m_.make<enum_decl>(name->location, name->text);
+        if (accept_punct(":")) {
+            e->backing_syntax = parse_type();
+            if (e->backing_syntax == nullptr) {
+                return false;
+            }
+        }
+        if (!expect_punct("{")) {
+            return false;
+        }
+        while (!accept_punct("}")) {
+            auto member = expect_name("an enum member name");
+            if (!member) {
+                return false;
+            }
+            enum_member m;
+            m.name = member->text;
+            m.location = member->location;
+            if (accept_punct("=")) {
+                m.value = parse_expr();
+                if (m.value == nullptr) {
+                    return false;
+                }
+            }
+            e->members.push_back(m);
+            if (!accept_punct(",")) {
+                if (!expect_punct("}")) {
+                    return false;
+                }
+                break;
+            }
+        }
+        if (e->members.empty()) {
+            return error(e->location, "an enum needs at least one member");
+        }
+        m_.decls.push_back(e);
         return true;
     }
 

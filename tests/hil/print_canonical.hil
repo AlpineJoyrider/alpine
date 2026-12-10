@@ -2,6 +2,8 @@
 // The printer's canonical layout: braces around bodies, minimal parentheses, decimal literals.
 
 struct Pair { ^const u8 name; ?^Pair next; [2]i16 values; }
+union Num { i64 i; f64 f; }
+enum Dir : i8 { north = -1, south, east = 0x10 }
 extern i32 write(i32, ^const u8, usize);
 export const u32 flags = 0xff;
 ^fun(i32, i32) -> i32 op = null_op;
@@ -24,6 +26,15 @@ export i32 main() {
 // CHECK-NEXT:     ^const u8 name;
 // CHECK-NEXT:     ?^Pair next;
 // CHECK-NEXT:     [2]i16 values;
+// CHECK-NEXT: }
+// CHECK: union Num {
+// CHECK-NEXT:     i64 i;
+// CHECK-NEXT:     f64 f;
+// CHECK-NEXT: }
+// CHECK: enum Dir : i8 {
+// CHECK-NEXT:     north = -1,
+// CHECK-NEXT:     south,
+// CHECK-NEXT:     east = 16,
 // CHECK-NEXT: }
 // CHECK: extern i32 write(i32, ^const u8, usize);
 // CHECK: export const u32 flags = 255;

@@ -12,13 +12,14 @@ namespace alpine::lil {
 
 enum class type_kind : u8 {
     void_type,
-    integer,   ///< iN, sign-less, 1 <= N <= 65535.
-    floating,  ///< f16, bf16, f32, f64, f128.
-    pointer,   ///< Opaque pointer.
-    vector,    ///< <N x T> of integers, floats or pointers.
-    array,     ///< [N x T].
-    structure, ///< {T, U, ...} or packed <{T, U, ...}>.
-    function,  ///< Function signature, used by declarations and calls.
+    integer,    ///< iN, sign-less, 1 <= N <= 65535.
+    floating,   ///< f16, bf16, f32, f64, f128.
+    pointer,    ///< Opaque pointer.
+    vector,     ///< <N x T> of integers, floats or pointers.
+    array,      ///< [N x T].
+    structure,  ///< {T, U, ...} or packed <{T, U, ...}>.
+    union_type, ///< union {T, U, ...}: every member at offset 0.
+    function,   ///< Function signature, used by declarations and calls.
 };
 
 /// An immutable, uniqued LIL type. Compare types by pointer.
@@ -34,8 +35,9 @@ public:
     [[nodiscard]] bool is_vector() const { return kind_ == type_kind::vector; }
     [[nodiscard]] bool is_array() const { return kind_ == type_kind::array; }
     [[nodiscard]] bool is_struct() const { return kind_ == type_kind::structure; }
+    [[nodiscard]] bool is_union() const { return kind_ == type_kind::union_type; }
     [[nodiscard]] bool is_function() const { return kind_ == type_kind::function; }
-    [[nodiscard]] bool is_aggregate() const { return is_array() || is_struct(); }
+    [[nodiscard]] bool is_aggregate() const { return is_array() || is_struct() || is_union(); }
     /// Scalars: integers, floats and pointers.
     [[nodiscard]] bool is_scalar() const { return is_integer() || is_float() || is_pointer(); }
     /// Types an SSA value may have.
@@ -51,6 +53,7 @@ public:
     [[nodiscard]] const type* element() const;
     /// Element count of a vector or array.
     [[nodiscard]] u64 count() const;
+    /// The fields of a struct or the members of a union.
     [[nodiscard]] std::span<const type* const> fields() const;
     [[nodiscard]] bool is_packed() const { return packed_; }
     [[nodiscard]] const type* return_type() const;
@@ -96,6 +99,8 @@ public:
     [[nodiscard]] const type* vector(const type* element, u64 count);
     [[nodiscard]] const type* array(const type* element, u64 count);
     [[nodiscard]] const type* structure(std::span<const type* const> fields, bool packed = false);
+    /// A union of at least one member.
+    [[nodiscard]] const type* union_(std::span<const type* const> members);
     [[nodiscard]] const type* function(const type* return_type, std::span<const type* const> params,
                                        bool variadic = false);
 

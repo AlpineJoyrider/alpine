@@ -44,6 +44,8 @@ std::string type::to_string() const {
         return "[" + std::to_string(count_) + "]" + element_->to_string();
     case type_kind::structure:
         return std::string(decl_->name);
+    case type_kind::enumeration:
+        return std::string(enum_->name);
     case type_kind::function: {
         std::string s = "fun(";
         for (usize i = 0; i < params_.size(); ++i) {
@@ -57,6 +59,10 @@ std::string type::to_string() const {
     }
     }
     ALPINE_UNREACHABLE("bad type kind");
+}
+
+bool type::is_union() const {
+    return kind_ == type_kind::structure && decl_->is_union;
 }
 
 type* type_table::make(type_kind kind) {
@@ -223,6 +229,17 @@ bool is_comparison(binary_op op) {
 module::module(std::string_view name, triple target) :target_(target),
     types_(target.pointer_bits()) {
     name_ = arena_.copy_string(name);
+}
+
+const type* type_table::enumeration(enum_decl* decl, const type* backing) {
+    auto [it, inserted] = enums_.try_emplace(decl, nullptr);
+    if (inserted) {
+        type* t = make(type_kind::enumeration);
+        t->enum_ = decl;
+        t->element_ = backing;
+        it->second = t;
+    }
+    return it->second;
 }
 
 } // namespace alpine::hil

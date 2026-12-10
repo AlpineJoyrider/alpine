@@ -12,6 +12,12 @@ struct DIF { f64 d; i32 i; f32 f; }    // SSE, INTEGER
 struct Arr { [3]i16 v; }               // an array inside a struct
 struct Wide { i128 v; }                // INTEGER, INTEGER, aligned to 16
 struct Flag { bool on; i32 n; }
+union UF { f32 a; f64 b; }             // SSE: every member is a float
+union UI { f64 d; i64 n; }             // a float and an integer share an INTEGER eightbyte
+union U3 { [3]f32 v; i64 n; }          // INTEGER, then SSE (only v reaches the second eightbyte)
+struct SU { i32 tag; UF u; }           // INTEGER, SSE
+union UBig { [5]i32 v; i64 n; }        // 24 bytes: MEMORY
+enum Mode : u8 { off, on = 7 }
 
 export I2 swap_i2(I2 s) { return I2{s.b, s.a}; }
 export D2 scale_d2(D2 s, f64 k) { return D2{s.x * k, s.y * k}; }
@@ -24,6 +30,12 @@ export DIF dif(DIF s) { return DIF{s.d + 0.5, s.i * 2, s.f * 2.0}; }
 export Arr shift(Arr s) { return Arr{[3]i16{s.v[1], s.v[2], s.v[0]}}; }
 export Wide negate(Wide s) { return Wide{0 - s.v}; }
 export Flag toggle(Flag s) { return Flag{!s.on, s.n}; }
+export UF uf(UF u) { return UF{b: u.b * 2.0}; }
+export UI ui(UI u) { return UI{n: u.n + 1}; }
+export U3 rev_u3(U3 u) { return U3{v: [3]f32{u.v[2], u.v[1], u.v[0]}}; }
+export SU su(SU s) { return SU{s.tag + 1, UF{a: s.u.a + 1.0}}; }
+export UBig ubig(UBig u) { return UBig{v: [5]i32{u.v[4], u.v[3], u.v[2], u.v[1], u.v[0]}}; }
+export Mode flip(Mode m) { if (m == Mode.on) { return Mode.off; } return Mode.on; }
 
 // Six I2 fill rdi..r9, so the seventh goes on the stack, and Mixed, which needs an integer
 // register, goes on the stack as a whole.
@@ -43,6 +55,8 @@ extern F3 c_rotate(F3 s);
 extern Big c_add_big(Big s, i64 k);
 extern DIF c_dif(DIF s);
 extern Wide c_negate(Wide s);
+extern U3 c_u3(U3 u);
+extern UI c_ui(UI u);
 extern i64 c_many(I2 a, I2 b, I2 c, I2 d, I2 e, I2 f, I2 g, Mixed h);
 
 // Returns 0, or the number of the first check that failed.
@@ -65,5 +79,9 @@ export i32 call_c() {
     i64 n = c_many(I2{1, 0}, I2{2, 0}, I2{3, 0}, I2{4, 0}, I2{5, 0}, I2{6, 0}, I2{7, 0},
                    Mixed{100, 0.5});
     if (n != 28100) { return 8; }
+    U3 r = c_u3(U3{v: [3]f32{1.0, 2.0, 3.0}});
+    if (r.v[0] != 3.0 || r.v[1] != 2.0 || r.v[2] != 1.0) { return 9; }
+    UI q = c_ui(UI{d: 1.0});
+    if (q.n != 4607182418800017409) { return 10; }
     return 0;
 }

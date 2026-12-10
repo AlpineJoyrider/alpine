@@ -80,6 +80,7 @@ O0 aims for compile speed and simple, obviously correct code.
   unaligned fields, it is copied to the stack (MEMORY). Results come back in `rax`/`rdx` and
   `xmm0`/`xmm1`, or, for MEMORY, through a hidden first argument that the callee returns in
   `rax`. In the function, an aggregate value is the address of a read-only stack copy.
+  A union merges the classes of all its members, which start at the same offset.
   `tests/abi` checks all of this against the system C compiler.
 - Supported today: integers up to 128 bits, structs and arrays by value, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
   loads and stores, calls (direct and indirect), `select`, `switch`, all integer arithmetic and

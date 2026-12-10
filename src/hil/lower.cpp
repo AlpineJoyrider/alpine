@@ -86,8 +86,10 @@ private:
             for (const field_decl& f : t->decl()->fields) {
                 fields.push_back(lil_type(f.ty));
             }
-            return t_.structure(fields);
+            return t->is_union() ? t_.union_(fields) : t_.structure(fields);
         }
+        case type_kind::enumeration:
+            return lil_type(t->backing());
         case type_kind::function:
             return lil_signature(t);
         case type_kind::error:
@@ -104,6 +106,14 @@ private:
             params.push_back(lil_type(p));
         }
         return t_.function(lil_type(f->return_type()), params);
+    }
+
+    /// Enums act as their backing integer type in arithmetic, comparisons and casts.
+    static const type* representation(const type* t) { return t->is_enum() ? t->backing() : t; }
+
+    lil::value* enum_constant(const field_expr& f) {
+        const enum_decl* e = f.ty->enumeration();
+        return m_.get_int(lil_type(f.ty), e->members[f.field_index].resolved);
     }
 
     u64 size_of(const type* t) { return m_.layout().alloc_size(lil_type(t)); }
@@ -174,6 +184,8 @@ private:
         }
         case expr_kind::intrinsic:
             return intrinsic_constant(e->as<intrinsic_expr>());
+        case expr_kind::field:
+            return enum_constant(e->as<field_expr>());
         default:
             break;
         }
@@ -508,7 +520,11 @@ private:
     }
 
     void copy(lil::value* to, lil::value* from, const type* t) {
-        if (t->is_struct()) {
+        if (t->is_union()) {
+            // The whole union as one value: copying its fields one by one could change the
+            // bytes of the field that is not in use (a bool keeps only its lowest bit).
+            b_.store(b_.load(lil_type(t), from), to);
+        } else if (t->is_struct()) {
             const auto& fields = t->decl()->fields;
             for (u32 i = 0; i < fields.size(); ++i) {
                 u64 at = field_offset(t, i);
@@ -538,7 +554,7 @@ private:
         if (t->is_bool()) {
             return m_.get_bool(false);
         }
-        if (t->is_integer()) {
+        if (t->is_integer() || t->is_enum()) {
             return m_.get_int(lil_type(t), 0);
         }
         if (t->is_float()) {
@@ -563,6 +579,13 @@ private:
     /// Writes an aggregate literal into memory; missing fields and elements become zero.
     void fill(lil::value* to, const aggregate_expr& a) {
         const type* t = a.ty;
+        if (t->is_union()) {
+            zero(to, t);
+            for (const auto& element : a.elements) {
+                store_value(to, t->decl()->fields[element.index].ty, element.value, false);
+            }
+            return;
+        }
         if (t->is_struct()) {
             const auto& fields = t->decl()->fields;
             std::vector<const expr*> given(fields.size(), nullptr);
@@ -683,8 +706,12 @@ private:
             return binary(e->as<binary_expr>());
         case expr_kind::call:
             return call(e->as<call_expr>(), nullptr);
-        case expr_kind::index:
         case expr_kind::field:
+            if (e->as<field_expr>().enum_member) {
+                return enum_constant(e->as<field_expr>());
+            }
+            return b_.load(lil_type(e->ty), address(e));
+        case expr_kind::index:
         case expr_kind::deref:
             return b_.load(lil_type(e->ty), address(e));
         case expr_kind::cast:
@@ -739,7 +766,7 @@ private:
         lil::value* l = value_as(e.lhs, operand_type);
         lil::value* r = value_as(e.rhs, operand_type);
         if (is_comparison(e.op)) {
-            return compare(e.op, l, r, operand_type);
+            return compare(e.op, l, r, representation(operand_type));
         }
         return arithmetic(e.op, l, r, operand_type, operand_type);
     }
@@ -937,8 +964,8 @@ private:
     }
 
     lil::value* cast(const cast_expr& c) {
-        const type* from = c.operand->ty;
-        const type* to = c.ty;
+        const type* from = representation(c.operand->ty);
+        const type* to = representation(c.ty);
         lil::value* v = value_as(c.operand, from->is_never() ? to : from);
         if (from->is_never() || lil_type(from) == lil_type(to)) {
             return v;

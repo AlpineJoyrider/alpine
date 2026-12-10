@@ -1,0 +1,38 @@
+// RUN: fail
+// Type errors with enums and unions.
+
+enum Color : u8 { red, green = 300, blue }
+enum Big : u8 { last = 255, past }
+enum Twice { a, a }
+enum Floaty : f32 { x }
+enum Odd { y = 1 + 2 }
+
+union U { i32 n; f32 f; }
+
+export i32 main() {
+    enum_user(Color.red);
+    Color c = 1;
+    i32 n = Color.red;
+    Color d = Color.purple;
+    bool b = Color.red + Color.blue;
+    U u = U{n: 1, f: 2.0};
+    u.missing = 3;
+    Color e = 2.5 as Color;
+    i32 m = Color;
+    return 0;
+}
+
+void enum_user(Color c) {}
+// CHECK: 4:32: error: the literal 300 does not fit in 'u8'
+// CHECK: 5:29: error: member 'past' is one more than the largest 'u8'
+// CHECK: 6:17: error: member 'a' is already declared
+// CHECK: 7:15: error: an enum is stored as an integer type, not 'f32'
+// CHECK: 8:18: error: an enum member's value must be an integer literal
+// CHECK: 14:15: error: the initializer has type 'i32', but 'Color' is expected
+// CHECK: 15:19: error: the initializer has type 'Color', but 'i32' is expected
+// CHECK: 16:21: error: enum 'Color' has no member 'purple'
+// CHECK: 17:24: error: '+' needs integer or float operands, not 'Color'
+// CHECK: 18:19: error: a union literal sets one field, as in U{n: ...}
+// CHECK: 19:7: error: union 'U' has no field 'missing'
+// CHECK: 20:19: error: cannot cast 'f64' to 'Color'
+// CHECK: 21:13: error: 'Color' is a type, not a value
