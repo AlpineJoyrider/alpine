@@ -28,12 +28,12 @@ std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
     constexpr reg scratch[] = {r10, r11};
     constexpr reg scratch_xmm[] = {xmm(14), xmm(15)};
     std::vector<i32> slots(f.vreg_count(), -1);
-    // Whole vectors take 16-byte slots; everything else 8.
-    auto spill_size = [&](reg v) -> u8 { return f.vreg_size(v) == 16 ? 16 : 8; };
+    // Whole vectors take 16 or 32-byte slots; everything else 8.
+    auto spill_size = [&](reg v) -> u8 { return f.vreg_size(v) >= 16 ? f.vreg_size(v) : 8; };
     auto slot_of = [&](reg v) {
         i32& s = slots[v - mir::first_virtual];
         if (s < 0) {
-            s = f.add_frame_object(spill_size(v), spill_size(v));
+            s = f.add_frame_object(spill_size(v), std::min<u8>(spill_size(v), 16));
         }
         return s;
     };
@@ -107,7 +107,7 @@ std::expected<void, std::string> allocate_registers_fast(mir::function& f) {
                 return mir::no_reg;
             };
             auto move_op = [&](reg v) {
-                return spill_size(v) == 16            ? op::movups
+                return spill_size(v) >= 16            ? op::movups
                        : f.vreg_class(v) == xmm_class ? op::movq
                                                       : op::mov;
             };
@@ -226,10 +226,25 @@ void lower_frame(mir::function& f) {
     auto& entry = f.blocks().front().instrs;
     entry.insert(entry.begin(), prologue.begin(), prologue.end());
 
+    // A function that uses ymm registers clears their high halves before it calls or returns,
+    // so that legacy SSE code elsewhere does not pay for keeping them.
+    bool ymm = std::ranges::any_of(f.blocks(), [](const mir::block& b) {
+        return std::ranges::any_of(b.instrs, [](const mir::instr& i) {
+            return std::ranges::any_of(i.ops, [](const operand& o) {
+                return (o.kind == operand_kind::reg_ref || o.kind == operand_kind::mem) &&
+                       o.size == 32;
+            });
+        });
+    });
+
     for (mir::block& b : f.blocks()) {
         std::vector<mir::instr> rewritten;
         for (mir::instr& i : b.instrs) {
-            if (static_cast<op>(i.op) == op::ret) {
+            auto o = static_cast<op>(i.op);
+            if (ymm && (o == op::ret || o == op::call)) {
+                rewritten.push_back(make(op::vzeroupper, {}));
+            }
+            if (o == op::ret) {
                 if (saved.empty()) {
                     rewritten.push_back(
                         make(op::mov, {operand::def_reg(rsp, 8), operand::use_reg(rbp, 8)}));

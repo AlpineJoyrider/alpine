@@ -1,6 +1,9 @@
 # Generates tests/lil/run_vectors.lil with its expected output, computed by its own model of
 # LIL semantics: python3 tests/lil/generators/run_vectors.py > tests/lil/run_vectors.lil
-import struct, math, random
+# With --avx2, the same for 256-bit vectors on x86-64-v3:
+#   python3 tests/lil/generators/run_vectors.py --avx2 > tests/lil/run_vectors_avx2.lil
+import struct, math, random, sys
+BITS = 256 if '--avx2' in sys.argv else 128
 random.seed(7)
 N = 5  # runtime argument
 out = []          # LIL lines
@@ -12,7 +15,7 @@ def sx(v, w): v &= (1 << w) - 1; return v - (1 << w) if v >> (w - 1) else v
 def f32(x): return struct.unpack('<f', struct.pack('<f', x))[0]
 
 def vec_type(w, kind='i'):
-    n = 128 // w
+    n = BITS // w
     return f'<{n} x {kind}{w}>'
 
 class Ctx:
@@ -25,9 +28,16 @@ def lit(v, kind):
         return repr(float(v))
     return str(v)
 
+def widen(consts, w, kind):
+    """The 128-bit constants, and for 256-bit vectors as many again made from them."""
+    if BITS == 128: return consts
+    if kind == 'f': return consts + [x * 2 + 0.25 for x in consts]
+    return consts + [(x * 3 + 5) & ((1 << w) - 1) for x in consts]
+
 def build_input(c, lines, w, kind, consts, scale):
     """vector = consts + splat(n * scale) (ints) or consts * splat(n) (floats)."""
-    n = 128 // w
+    consts = widen(consts, w, kind)
+    n = BITS // w
     t = vec_type(w, kind)
     s = c.tmp()
     if kind == 'i':
@@ -131,10 +141,10 @@ for w in (8, 16, 32, 64):
             b, bv = build_input(c, lines, w, 'i', int_consts2[w], 1)
             if op in ('udiv', 'urem', 'sdiv'):
                 # divisors made nonzero: b | 1
-                b2 = c.tmp(); lines.append(f'    {b2} = or {vec_type(w)} {b}, <{", ".join(["1"] * (128 // w))}>'); b = b2
+                b2 = c.tmp(); lines.append(f'    {b2} = or {vec_type(w)} {b}, <{", ".join(["1"] * (BITS // w))}>'); b = b2
                 bv = [x | 1 for x in bv]
             r = c.tmp(); lines.append(f'    {r} = {op} {vec_type(w)} {a}, {b}')
-            res = reduce_int(c, lines, r, w, 128 // w)
+            res = reduce_int(c, lines, r, w, BITS // w)
             return res, reduce_int_py([int_binop(op, w, x, y) for x, y in zip(av, bv)], w)
         func(f'i{w}_{op}', body)
     # shifts: splat constant and varying
@@ -142,7 +152,7 @@ for w in (8, 16, 32, 64):
         for kind in ('splat', 'vary'):
             def body(c, lines, w=w, op=op, kind=kind):
                 a, av = build_input(c, lines, w, 'i', int_consts[w], 3)
-                n = 128 // w
+                n = BITS // w
                 amts = [3] * n if kind == 'splat' else [(k * 5 + 1) % w for k in range(n)]
                 r = c.tmp(); lines.append(f'    {r} = {op} {vec_type(w)} {a}, <{", ".join(map(str, amts))}>')
                 m = (1 << w) - 1
@@ -153,13 +163,13 @@ for w in (8, 16, 32, 64):
                 res = reduce_int(c, lines, r, w, n)
                 return res, reduce_int_py([sh(x, s) for x, s in zip(av, amts)], w)
             func(f'i{w}_{op}_{kind}', body)
-    # compares
-    for p in ('eq', 'ne', 'ult', 'ule', 'ugt', 'uge', 'slt', 'sle', 'sgt', 'sge'):
+    # compares (masks have at most 16 lanes)
+    for p in ('eq', 'ne', 'ult', 'ule', 'ugt', 'uge', 'slt', 'sle', 'sgt', 'sge') if BITS // w <= 16 else ():
         def body(c, lines, w=w, p=p):
             a, av = build_input(c, lines, w, 'i', int_consts[w], 3)
             b, bv = build_input(c, lines, w, 'i', int_consts2[w], 1)
             # make some lanes equal
-            n = 128 // w
+            n = BITS // w
             r = c.tmp(); lines.append(f'    {r} = icmp.{p} {vec_type(w)} {a}, {b}')
             # select picks a or b per lane
             s = c.tmp(); lines.append(f'    {s} = select <{n} x i1> {r}, {vec_type(w)} {a}, {b}')
@@ -180,7 +190,7 @@ for w in (8, 16, 32, 64):
 fconsts = {32: [1.5, -2.25, 0.0, 100.125], 64: [1.5, -2.25]}
 fconsts2 = {32: [0.5, -2.25, 3.0, -7.5], 64: [-0.75, -2.25]}
 for w in (32, 64):
-    n = 128 // w
+    n = BITS // w
     rnd = f32 if w == 32 else (lambda x: x)
     for op in ('fadd', 'fsub', 'fmul', 'fdiv', 'fneg'):
         def body(c, lines, w=w, op=op, n=n, rnd=rnd):
@@ -220,28 +230,28 @@ for w in (32, 64):
 # casts
 def body(c, lines):
     a, av = build_input(c, lines, 32, 'i', [7, 4294967295, 1000, 2147483648], 3)
-    f = c.tmp(); lines.append(f'    {f} = sitofp <4 x i32> {a} to <4 x f32>')
+    f = c.tmp(); lines.append(f'    {f} = sitofp {vec_type(32)} {a} to {vec_type(32, "f")}')
     vals = [f32(float(sx(x, 32))) for x in av]
-    return reduce_float(c, lines, f, 32, 4), reduce_float_py(vals, 32)
+    return reduce_float(c, lines, f, 32, BITS // 32), reduce_float_py(vals, 32)
 func('sitofp_4x32', body)
 def body(c, lines):
     a, av = build_input(c, lines, 32, 'f', [1.75, -2.5, 1000.25, -0.5], 1)
-    i = c.tmp(); lines.append(f'    {i} = fptosi <4 x f32> {a} to <4 x i32>')
-    return reduce_int(c, lines, i, 32, 4, signed=True), reduce_int_py([int(x) & 0xffffffff for x in av], 32, signed=True)
+    i = c.tmp(); lines.append(f'    {i} = fptosi {vec_type(32, "f")} {a} to {vec_type(32)}')
+    return reduce_int(c, lines, i, 32, BITS // 32, signed=True), reduce_int_py([int(x) & 0xffffffff for x in av], 32, signed=True)
 func('fptosi_4x32', body)
 def body(c, lines):
     a, av = build_input(c, lines, 32, 'i', [7, 4294967295, 1000, 2147483648], 3)
-    f = c.tmp(); lines.append(f'    {f} = uitofp <4 x i32> {a} to <4 x f32>')
-    return reduce_float(c, lines, f, 32, 4), reduce_float_py([f32(float(x)) for x in av], 32)
+    f = c.tmp(); lines.append(f'    {f} = uitofp {vec_type(32)} {a} to {vec_type(32, "f")}')
+    return reduce_float(c, lines, f, 32, BITS // 32), reduce_float_py([f32(float(x)) for x in av], 32)
 func('uitofp_4x32', body)
 def body(c, lines):
     a, av = build_input(c, lines, 64, 'f', [1.75, -1000.25], 1)
-    i = c.tmp(); lines.append(f'    {i} = fptosi <2 x f64> {a} to <2 x i64>')
-    return reduce_int(c, lines, i, 64, 2), reduce_int_py([int(x) & M64 for x in av], 64)
+    i = c.tmp(); lines.append(f'    {i} = fptosi {vec_type(64, "f")} {a} to {vec_type(64)}')
+    return reduce_int(c, lines, i, 64, BITS // 64), reduce_int_py([int(x) & M64 for x in av], 64)
 func('fptosi_2x64', body)
 for w in (8, 16, 32, 64):
-    n = 128 // w
-    for ext in ('zext', 'sext'):
+    n = BITS // w
+    for ext in ('zext', 'sext') if n <= 16 else ():
         def body(c, lines, w=w, n=n, ext=ext):
             a, av = build_input(c, lines, w, 'i', int_consts[w], 3)
             b, bv = build_input(c, lines, w, 'i', int_consts2[w], 1)
@@ -256,7 +266,8 @@ for w in (8, 16, 32, 64):
         t = c.tmp(); lines.append(f'    {t} = trunc {vec_type(w)} {a} to <{n} x i1>')
         nt = c.tmp(); lines.append(f'    {nt} = xor <{n} x i1> {t}, <{", ".join(["true"] * n)}>')
         return reduce_int(c, lines, nt, 1, n), reduce_int_py([1 - (x & 1) for x in av], 1)
-    func(f'trunc_mask_{w}', body)
+    if n <= 16:
+        func(f'trunc_mask_{w}', body)
     # bitcast to other lane width and back through arithmetic
     def body(c, lines, w=w, n=n):
         a, av = build_input(c, lines, w, 'i', int_consts[w], 3)
@@ -264,13 +275,13 @@ for w in (8, 16, 32, 64):
         bc = c.tmp(); lines.append(f'    {bc} = bitcast {vec_type(w)} {a} to {vec_type(w2)}')
         raw = 0
         for k, x in enumerate(av): raw |= (x & ((1 << w) - 1)) << (k * w)
-        lanes = [(raw >> (k * w2)) & ((1 << w2) - 1) for k in range(128 // w2)]
-        return reduce_int(c, lines, bc, w2, 128 // w2), reduce_int_py(lanes, w2)
+        lanes = [(raw >> (k * w2)) & ((1 << w2) - 1) for k in range(BITS // w2)]
+        return reduce_int(c, lines, bc, w2, BITS // w2), reduce_int_py(lanes, w2)
     func(f'bitcast_{w}', body)
 
 # select with a scalar condition, extract/insert with variable index, shuffles
 for w in (8, 16, 32, 64):
-    n = 128 // w
+    n = BITS // w
     def body(c, lines, w=w, n=n):
         a, av = build_input(c, lines, w, 'i', int_consts[w], 3)
         b, bv = build_input(c, lines, w, 'i', int_consts2[w], 1)
@@ -301,10 +312,51 @@ for w in (8, 16, 32, 64):
             src = av + bv
             return reduce_int(c, lines, s, w, n), reduce_int_py([src[k] for k in mask], w)
         func(f'shuffle_{kind}_{w}', body)
+    if BITS == 256:
+        # The shapes the backend has single instructions for: the high half moved down (with
+        # the high half of the result poison), a shuffle within the low half (and the low half
+        # as it is), and a broadcast.
+        for kind in ('high', 'low', 'same', 'cross', 'broadcast'):
+            def body(c, lines, w=w, n=n, kind=kind):
+                a, av = build_input(c, lines, w, 'i', int_consts[w], 3)
+                b, bv = build_input(c, lines, w, 'i', int_consts2[w], 1)
+                h = n // 2
+                if kind == 'high': mask = [h + k for k in range(h)] + [None] * h
+                elif kind == 'low': mask = [n + (k + 1) % h for k in range(h)] + [None] * h
+                elif kind == 'same': mask = list(range(h)) + [None] * h
+                elif kind == 'cross': mask = [h + (k + 1) % h for k in range(h)] + [None] * h
+                else: mask = [n] * n
+                text = ", ".join('poison' if k is None else str(k) for k in mask)
+                s = c.tmp(); lines.append(f'    {s} = shufflevector {vec_type(w)} {a}, {b}, <{n} x i32> <{text}>')
+                src = av + bv
+                used = [k for k in mask if k is not None]
+                return reduce_int(c, lines, s, w, len(used)), reduce_int_py([src[k] for k in used], w)
+            func(f'shuffle_{kind}_{w}', body)
+
+if BITS == 256:
+    # More vectors live at once than there are registers: the allocator spills whole ymm
+    # registers.
+    def body(c, lines):
+        w = 32
+        a, av = build_input(c, lines, w, 'i', int_consts[w], 3)
+        vs = []
+        vals = []
+        for k in range(20):
+            v = c.tmp(); lines.append(f'    {v} = mul {vec_type(w)} {a}, <{", ".join([str(k + 3)] * (BITS // w))}>')
+            vs.append(v); vals.append([(x * (k + 3)) & 0xffffffff for x in av])
+        acc, accv = vs[0], vals[0]
+        for v, vv in zip(vs[1:], vals[1:]):
+            t = c.tmp(); lines.append(f'    {t} = add {vec_type(w)} {acc}, {v}')
+            acc, accv = t, [(x + y) & 0xffffffff for x, y in zip(accv, vv)]
+        for v, vv in zip(reversed(vs), reversed(vals)):
+            t = c.tmp(); lines.append(f'    {t} = xor {vec_type(w)} {acc}, {v}')
+            acc, accv = t, [x ^ y for x, y in zip(accv, vv)]
+        return reduce_int(c, lines, acc, w, BITS // w), reduce_int_py(accv, w)
+    func('spills', body)
 
 for f32kind in (32, 64):
     def body(c, lines, w=f32kind):
-        n = 128 // w
+        n = BITS // w
         a, av = build_input(c, lines, w, 'f', fconsts[w], 1)
         b, bv = build_input(c, lines, w, 'f', fconsts2[w], 1)
         mask = [(k + 1) % n + (n if k % 2 else 0) for k in range(n)]
@@ -319,10 +371,20 @@ for f32kind in (32, 64):
 
 print('; RUN: run @main', N)
 print('; Generated by a script that computes every expected value with its own model of LIL')
-print('; semantics. Every 128-bit vector shape: arithmetic, division (lane by lane), shifts by')
-print('; one amount and by varying ones, every compare predicate, conversions, masks, selects,')
-print('; lane access by constant and variable index, and shuffles. The backend selects SSE2 for')
-print('; what it can and scalarizes the rest; the interpreter and native code must agree.')
+if BITS == 128:
+    print('; semantics. Every 128-bit vector shape: arithmetic, division (lane by lane), shifts by')
+    print('; one amount and by varying ones, every compare predicate, conversions, masks, selects,')
+    print('; lane access by constant and variable index, and shuffles. The backend selects SSE2 for')
+    print('; what it can and scalarizes the rest; the interpreter and native code must agree.')
+else:
+    print('; semantics. Every 256-bit vector shape on x86-64-v3, in ymm registers: arithmetic,')
+    print('; division (lane by lane), shifts by one amount and by varying ones, every compare')
+    print('; predicate (whose masks are 128 bits, so compares go lane by lane), conversions, masks,')
+    print('; selects, lane access by constant and variable index, and shuffles. The backend selects')
+    print('; AVX2 for what it can and scalarizes the rest; the interpreter and native code must')
+    print('; agree (natively only on hosts with AVX2).')
+    print()
+    print('cpu "x86-64-v3"')
 print()
 print('extern func @print_i64(i64)')
 print()

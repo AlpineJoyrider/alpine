@@ -4,16 +4,17 @@
 // Within a region, an instruction depends on an earlier one when it reads a register the other
 // writes, writes one the other reads or writes (registers are physical by now, so reuse makes
 // false dependences that must be kept), touches the flags in an order that matters, or when
-// both access memory and one of them may write it. Calls, pushes, pops, system calls and
-// branches end a region and stay where they are.
+// both access memory and one of them may write it. Calls, pushes, pops, system calls,
+// vzeroupper and branches end a region and stay where they are.
 //
 // Each instruction gets a latency from a simple model of current x86 cores (loads 4 cycles,
-// multiplies 3, divisions 20 or more, floating-point arithmetic 4). The scheduler issues one
-// instruction per cycle: of those whose inputs are ready, the one with the longest path of
-// latencies to the end of the region, then the earliest in the original order. That starts
-// loads and long chains early, so their results are ready when needed, and lets independent
-// work fill the waits. Out-of-order cores do much of this themselves, but only within their
-// window, and a good order also helps the front end.
+// multiplies 3 (pmulld 10), lane moves across 128-bit halves 3, divisions 20 or more,
+// floating-point arithmetic 4). The scheduler issues one instruction per cycle: of those whose
+// inputs are ready, the one with the longest path of latencies to the end of the region, then
+// the earliest in the original order. That starts loads and long chains early, so their
+// results are ready when needed, and lets independent work fill the waits. Out-of-order cores
+// do much of this themselves, but only within their window, and a good order also helps the
+// front end.
 
 #include "alpine/x86/codegen.hpp"
 #include "alpine/x86/x86.hpp"
@@ -42,6 +43,7 @@ bool barrier(op o) {
     case op::pop:
     case op::syscall:
     case op::ud2:
+    case op::vzeroupper: // clears every ymm register's high half
         return true;
     default:
         return false;
@@ -86,7 +88,16 @@ u32 latency(const mir::instr& i, bool loads) {
     case op::mul:
     case op::pmullw:
     case op::pmuludq:
+    case op::vpbroadcastb:
+    case op::vpbroadcastw:
+    case op::vpbroadcastd:
+    case op::vpbroadcastq:
+    case op::vextracti128:
+    case op::vinserti128:
         base = 3;
+        break;
+    case op::pmulld:
+        base = 10;
         break;
     case op::div:
     case op::idiv:

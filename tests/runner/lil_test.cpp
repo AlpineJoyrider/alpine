@@ -194,6 +194,9 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     if (!result->is_void() && !(result->is_integer() && result->integer_width() <= 64)) {
         return std::nullopt; // not comparable yet
     }
+    if (m.cpu().level > cpu::host().level) {
+        return std::nullopt; // the host cannot run the code
+    }
     lil::type_table& t = m.types();
     lil::function* wrapper =
         m.create_function("alpine_test_main", t.function(t.i32(), {}), lil::linkage::external);
@@ -294,7 +297,8 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
 /// Interprets (and on x86-64 Linux also runs natively) the function a "run" line names, after
 /// running pipeline over the module.
 run_result run_once(const std::string& path, const std::string& text,
-                    const std::vector<std::string>& words, std::string_view pipeline) {
+                    const std::vector<std::string>& words, std::string_view pipeline,
+                    std::optional<cpu> march = std::nullopt) {
     context ctx;
     source_manager sources;
     diagnostic_engine diags(&sources);
@@ -313,6 +317,9 @@ run_result run_once(const std::string& path, const std::string& text,
     }
     // The function the test calls is an entry point: the optimizer must keep it.
     f->set_linkage(lil::linkage::external);
+    if (march) {
+        m->set_cpu(*march);
+    }
     auto passes = opt::parse_pipeline(pipeline);
     if (!passes) {
         return {false, passes.error()};
@@ -395,8 +402,8 @@ run_result run_once(const std::string& path, const std::string& text,
     return {true, output, !result.has_value()};
 }
 
-/// Runs the program unoptimized, then after -O1, -O2, -O3, -Os and -Oz; every run must print the
-/// same.
+/// Runs the program unoptimized, then after -O1, -O2, -O3, -Os and -Oz, and after -O3 for
+/// x86-64-v3 (256-bit AVX2 vectors); every run must print the same.
 run_result run_interpreter(const std::string& path, const std::string& text,
                            const std::vector<std::string>& words) {
     run_result plain = run_once(path, text, words, "O0");
@@ -413,6 +420,15 @@ run_result run_interpreter(const std::string& path, const std::string& text,
             return {false, "output after " + flag + " differs:\n--- unoptimized\n" + plain.output +
                                "--- " + flag + "\n" + optimized.output};
         }
+    }
+    std::string flag = "-O3 -march=x86-64-v3";
+    run_result wide = run_once(path, text, words, "O3", cpu{3});
+    if (!wide.ok) {
+        return {false, "after " + flag + ": " + wide.output};
+    }
+    if (wide.output != plain.output) {
+        return {false, "output after " + flag + " differs:\n--- unoptimized\n" + plain.output +
+                           "--- " + flag + "\n" + wide.output};
     }
     return plain;
 }

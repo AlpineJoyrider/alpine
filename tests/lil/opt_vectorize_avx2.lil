@@ -1,0 +1,444 @@
+; RUN: opt loop-vectorize,slp-vectorize
+; The vectorizers for x86-64-v3, which has 256-bit vectors: a sum of i32 and a scaled copy
+; of f64 run eight and four trips at a time, reduced after the loop by moving the high half
+; down; a loop that compares stays at four i32 lanes, since masks are 128 bits wide. Eight
+; i32 additions to neighboring elements become one 256-bit addition, and four become a
+; 128-bit one. Eight additions of values that must be gathered lane by lane (which costs
+; more in a 256-bit vector) become two 128-bit additions.
+
+cpu "x86-64-v3"
+
+global @g : [16 x i32] = zeroinit
+global @h : [16 x i32] = zeroinit
+
+func @sum(ptr %a, i64 %n) -> i32 {
+entry:
+    %c0 = icmp.sgt i64 %n, 0
+    br %c0, body(0, 0), exit(0)
+body(i64 %i, i32 %acc):
+    %o = shl i64 %i, 2
+    %p = ptradd %a, i64 %o
+    %x = load i32, %p
+    %acc2 = add i32 %acc, %x
+    %i2 = add i64 %i, 1
+    %c = icmp.slt i64 %i2, %n
+    br %c, body(%i2, %acc2), exit(%acc2)
+exit(i32 %r):
+    ret %r
+}
+
+func @scale(ptr %d, ptr %s, f64 %k, i64 %n) {
+entry:
+    %c0 = icmp.sgt i64 %n, 0
+    br %c0, body(0), exit
+body(i64 %i):
+    %o = shl i64 %i, 3
+    %ps = ptradd %s, i64 %o
+    %pd = ptradd %d, i64 %o
+    %x = load f64, %ps
+    %y = fmul f64 %x, %k
+    store f64 %y, %pd
+    %i2 = add i64 %i, 1
+    %c = icmp.slt i64 %i2, %n
+    br %c, body(%i2), exit
+exit:
+    ret
+}
+
+func @clamp(ptr %d, ptr %s, i64 %n) {
+entry:
+    %c0 = icmp.sgt i64 %n, 0
+    br %c0, body(0), exit
+body(i64 %i):
+    %o = shl i64 %i, 2
+    %ps = ptradd %s, i64 %o
+    %pd = ptradd %d, i64 %o
+    %x = load i32, %ps
+    %big = icmp.sgt i32 %x, 100
+    %y = select i1 %big, i32 100, %x
+    store i32 %y, %pd
+    %i2 = add i64 %i, 1
+    %c = icmp.slt i64 %i2, %n
+    br %c, body(%i2), exit
+exit:
+    ret
+}
+
+func @add8() {
+entry:
+    %hp0 = ptradd @h, i64 0
+    %gp0 = ptradd @g, i64 0
+    %h0 = load i32, %hp0
+    %g0 = load i32, %gp0
+    %s0 = add i32 %g0, %h0
+    store i32 %s0, %gp0
+    %hp1 = ptradd @h, i64 4
+    %gp1 = ptradd @g, i64 4
+    %h1 = load i32, %hp1
+    %g1 = load i32, %gp1
+    %s1 = add i32 %g1, %h1
+    store i32 %s1, %gp1
+    %hp2 = ptradd @h, i64 8
+    %gp2 = ptradd @g, i64 8
+    %h2 = load i32, %hp2
+    %g2 = load i32, %gp2
+    %s2 = add i32 %g2, %h2
+    store i32 %s2, %gp2
+    %hp3 = ptradd @h, i64 12
+    %gp3 = ptradd @g, i64 12
+    %h3 = load i32, %hp3
+    %g3 = load i32, %gp3
+    %s3 = add i32 %g3, %h3
+    store i32 %s3, %gp3
+    %hp4 = ptradd @h, i64 16
+    %gp4 = ptradd @g, i64 16
+    %h4 = load i32, %hp4
+    %g4 = load i32, %gp4
+    %s4 = add i32 %g4, %h4
+    store i32 %s4, %gp4
+    %hp5 = ptradd @h, i64 20
+    %gp5 = ptradd @g, i64 20
+    %h5 = load i32, %hp5
+    %g5 = load i32, %gp5
+    %s5 = add i32 %g5, %h5
+    store i32 %s5, %gp5
+    %hp6 = ptradd @h, i64 24
+    %gp6 = ptradd @g, i64 24
+    %h6 = load i32, %hp6
+    %g6 = load i32, %gp6
+    %s6 = add i32 %g6, %h6
+    store i32 %s6, %gp6
+    %hp7 = ptradd @h, i64 28
+    %gp7 = ptradd @g, i64 28
+    %h7 = load i32, %hp7
+    %g7 = load i32, %gp7
+    %s7 = add i32 %g7, %h7
+    store i32 %s7, %gp7
+    ret
+}
+
+func @add4() {
+entry:
+    %hp0 = ptradd @h, i64 0
+    %gp0 = ptradd @g, i64 0
+    %h0 = load i32, %hp0
+    %g0 = load i32, %gp0
+    %s0 = add i32 %g0, %h0
+    store i32 %s0, %gp0
+    %hp1 = ptradd @h, i64 4
+    %gp1 = ptradd @g, i64 4
+    %h1 = load i32, %hp1
+    %g1 = load i32, %gp1
+    %s1 = add i32 %g1, %h1
+    store i32 %s1, %gp1
+    %hp2 = ptradd @h, i64 8
+    %gp2 = ptradd @g, i64 8
+    %h2 = load i32, %hp2
+    %g2 = load i32, %gp2
+    %s2 = add i32 %g2, %h2
+    store i32 %s2, %gp2
+    %hp3 = ptradd @h, i64 12
+    %gp3 = ptradd @g, i64 12
+    %h3 = load i32, %hp3
+    %g3 = load i32, %gp3
+    %s3 = add i32 %g3, %h3
+    store i32 %s3, %gp3
+    ret
+}
+
+func @gather8(i32 %a0, i32 %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7) {
+entry:
+    %hp0 = ptradd @h, i64 0
+    %gp0 = ptradd @g, i64 0
+    %h0 = load i32, %hp0
+    %s0 = add i32 %h0, %a0
+    store i32 %s0, %gp0
+    %hp1 = ptradd @h, i64 4
+    %gp1 = ptradd @g, i64 4
+    %h1 = load i32, %hp1
+    %s1 = add i32 %h1, %a1
+    store i32 %s1, %gp1
+    %hp2 = ptradd @h, i64 8
+    %gp2 = ptradd @g, i64 8
+    %h2 = load i32, %hp2
+    %s2 = add i32 %h2, %a2
+    store i32 %s2, %gp2
+    %hp3 = ptradd @h, i64 12
+    %gp3 = ptradd @g, i64 12
+    %h3 = load i32, %hp3
+    %s3 = add i32 %h3, %a3
+    store i32 %s3, %gp3
+    %hp4 = ptradd @h, i64 16
+    %gp4 = ptradd @g, i64 16
+    %h4 = load i32, %hp4
+    %s4 = add i32 %h4, %a4
+    store i32 %s4, %gp4
+    %hp5 = ptradd @h, i64 20
+    %gp5 = ptradd @g, i64 20
+    %h5 = load i32, %hp5
+    %s5 = add i32 %h5, %a5
+    store i32 %s5, %gp5
+    %hp6 = ptradd @h, i64 24
+    %gp6 = ptradd @g, i64 24
+    %h6 = load i32, %hp6
+    %s6 = add i32 %h6, %a6
+    store i32 %s6, %gp6
+    %hp7 = ptradd @h, i64 28
+    %gp7 = ptradd @g, i64 28
+    %h7 = load i32, %hp7
+    %s7 = add i32 %h7, %a7
+    store i32 %s7, %gp7
+    ret
+}
+
+; CHECK: cpu "x86-64-v3"
+; CHECK: func @sum(ptr %a, i64 %n) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %c0 = icmp.sgt i64 %n, 0
+; CHECK-NEXT:     br %c0, body.preheader(0, 0), exit(0)
+; CHECK-NEXT: body.preheader(i64 %i, i32 %acc):
+; CHECK-NEXT:     %0 = sub i64 %n, %i
+; CHECK-NEXT:     %1 = icmp.uge i64 %0, 8
+; CHECK-NEXT:     %2 = icmp.slt i64 %i, %n
+; CHECK-NEXT:     %3 = and i1 %1, %2
+; CHECK-NEXT:     br %3, body.vector.ph, body.scalar.ph(%i, %acc)
+; CHECK-NEXT: body.vector.ph:
+; CHECK-NEXT:     %4 = and i64 %0, 7
+; CHECK-NEXT:     %5 = sub i64 %0, %4
+; CHECK-NEXT:     %6 = add i64 %i, %5
+; CHECK-NEXT:     %7 = insertelement <8 x i32> <0, 0, 0, 0, 0, 0, 0, 0>, i32 %acc, i64 0
+; CHECK-NEXT:     jmp body.vector(%i, %7)
+; CHECK-NEXT: body.vector(i64 %vec.index, <8 x i32> %vec.acc):
+; CHECK-NEXT:     %o = shl i64 %vec.index, 2
+; CHECK-NEXT:     %p = ptradd %a, i64 %o
+; CHECK-NEXT:     %8 = load <8 x i32>, %p, align 4
+; CHECK-NEXT:     %9 = add <8 x i32> %vec.acc, %8
+; CHECK-NEXT:     %10 = add i64 %vec.index, 8
+; CHECK-NEXT:     %11 = icmp.ne i64 %10, %6
+; CHECK-NEXT:     br %11, body.vector(%10, %9), body.middle(%9)
+; CHECK-NEXT: body.middle(<8 x i32> %12):
+; CHECK-NEXT:     %13 = shufflevector <8 x i32> %12, poison, <8 x i32> <4, 5, 6, 7, poison, poison, poison, poison>
+; CHECK-NEXT:     %14 = add <8 x i32> %12, %13
+; CHECK-NEXT:     %15 = shufflevector <8 x i32> %14, poison, <8 x i32> <2, 3, poison, poison, poison, poison, poison, poison>
+; CHECK-NEXT:     %16 = add <8 x i32> %14, %15
+; CHECK-NEXT:     %17 = shufflevector <8 x i32> %16, poison, <8 x i32> <1, poison, poison, poison, poison, poison, poison, poison>
+; CHECK-NEXT:     %18 = add <8 x i32> %16, %17
+; CHECK-NEXT:     %19 = extractelement <8 x i32> %18, i64 0
+; CHECK-NEXT:     %20 = icmp.eq i64 %4, 0
+; CHECK-NEXT:     br %20, exit.exit(%19), body.scalar.ph(%6, %19)
+; CHECK-NEXT: body.scalar.ph(i64 %i.1, i32 %acc.1):
+; CHECK-NEXT:     jmp body(%i.1, %acc.1)
+; CHECK-NEXT: body(i64 %i.2, i32 %acc.2):
+; CHECK-NEXT:     %o.1 = shl i64 %i.2, 2
+; CHECK-NEXT:     %p.1 = ptradd %a, i64 %o.1
+; CHECK-NEXT:     %x = load i32, %p.1
+; CHECK-NEXT:     %acc2 = add i32 %acc.2, %x
+; CHECK-NEXT:     %i2 = add i64 %i.2, 1
+; CHECK-NEXT:     %c = icmp.slt i64 %i2, %n
+; CHECK-NEXT:     br %c, body(%i2, %acc2), exit.exit(%acc2)
+; CHECK-NEXT: exit.exit(i32 %r):
+; CHECK-NEXT:     jmp exit(%r)
+; CHECK-NEXT: exit(i32 %r.1):
+; CHECK-NEXT:     ret %r.1
+; CHECK-NEXT: }
+
+; CHECK: func @scale(ptr %d, ptr %s, f64 %k, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %c0 = icmp.sgt i64 %n, 0
+; CHECK-NEXT:     br %c0, body.preheader(0), exit
+; CHECK-NEXT: body.preheader(i64 %i):
+; CHECK-NEXT:     %0 = sub i64 %n, %i
+; CHECK-NEXT:     %1 = icmp.uge i64 %0, 4
+; CHECK-NEXT:     %2 = icmp.slt i64 %i, %n
+; CHECK-NEXT:     %3 = and i1 %1, %2
+; CHECK-NEXT:     %o = shl i64 %i, 3
+; CHECK-NEXT:     %pd = ptradd %d, i64 %o
+; CHECK-NEXT:     %o.1 = shl i64 %n, 3
+; CHECK-NEXT:     %pd.1 = ptradd %d, i64 %o.1
+; CHECK-NEXT:     %4 = ptrtoint ptr %pd to i64
+; CHECK-NEXT:     %5 = ptrtoint ptr %pd.1 to i64
+; CHECK-NEXT:     %ps = ptradd %s, i64 %o
+; CHECK-NEXT:     %ps.1 = ptradd %s, i64 %o.1
+; CHECK-NEXT:     %6 = ptrtoint ptr %ps to i64
+; CHECK-NEXT:     %7 = ptrtoint ptr %ps.1 to i64
+; CHECK-NEXT:     %8 = icmp.ule i64 %5, %6
+; CHECK-NEXT:     %9 = icmp.ule i64 %7, %4
+; CHECK-NEXT:     %10 = or i1 %8, %9
+; CHECK-NEXT:     %11 = and i1 %3, %10
+; CHECK-NEXT:     br %11, body.vector.ph, body.scalar.ph(%i)
+; CHECK-NEXT: body.vector.ph:
+; CHECK-NEXT:     %12 = and i64 %0, 3
+; CHECK-NEXT:     %13 = sub i64 %0, %12
+; CHECK-NEXT:     %14 = add i64 %i, %13
+; CHECK-NEXT:     %15 = insertelement <4 x f64> poison, f64 %k, i64 0
+; CHECK-NEXT:     %16 = shufflevector <4 x f64> %15, poison, <4 x i32> <0, 0, 0, 0>
+; CHECK-NEXT:     jmp body.vector(%i)
+; CHECK-NEXT: body.vector(i64 %vec.index):
+; CHECK-NEXT:     %o.2 = shl i64 %vec.index, 3
+; CHECK-NEXT:     %ps.2 = ptradd %s, i64 %o.2
+; CHECK-NEXT:     %17 = load <4 x f64>, %ps.2, align 8
+; CHECK-NEXT:     %18 = fmul <4 x f64> %17, %16
+; CHECK-NEXT:     %pd.2 = ptradd %d, i64 %o.2
+; CHECK-NEXT:     store <4 x f64> %18, %pd.2, align 8
+; CHECK-NEXT:     %19 = add i64 %vec.index, 4
+; CHECK-NEXT:     %20 = icmp.ne i64 %19, %14
+; CHECK-NEXT:     br %20, body.vector(%19), body.middle
+; CHECK-NEXT: body.middle:
+; CHECK-NEXT:     %21 = icmp.eq i64 %12, 0
+; CHECK-NEXT:     br %21, exit.exit, body.scalar.ph(%14)
+; CHECK-NEXT: body.scalar.ph(i64 %i.1):
+; CHECK-NEXT:     jmp body(%i.1)
+; CHECK-NEXT: body(i64 %i.2):
+; CHECK-NEXT:     %o.3 = shl i64 %i.2, 3
+; CHECK-NEXT:     %ps.3 = ptradd %s, i64 %o.3
+; CHECK-NEXT:     %pd.3 = ptradd %d, i64 %o.3
+; CHECK-NEXT:     %x = load f64, %ps.3
+; CHECK-NEXT:     %y = fmul f64 %x, %k
+; CHECK-NEXT:     store f64 %y, %pd.3
+; CHECK-NEXT:     %i2 = add i64 %i.2, 1
+; CHECK-NEXT:     %c = icmp.slt i64 %i2, %n
+; CHECK-NEXT:     br %c, body(%i2), exit.exit
+; CHECK-NEXT: exit.exit:
+; CHECK-NEXT:     jmp exit
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; CHECK: func @clamp(ptr %d, ptr %s, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %c0 = icmp.sgt i64 %n, 0
+; CHECK-NEXT:     br %c0, body.preheader(0), exit
+; CHECK-NEXT: body.preheader(i64 %i):
+; CHECK-NEXT:     %0 = sub i64 %n, %i
+; CHECK-NEXT:     %1 = icmp.uge i64 %0, 4
+; CHECK-NEXT:     %2 = icmp.slt i64 %i, %n
+; CHECK-NEXT:     %3 = and i1 %1, %2
+; CHECK-NEXT:     %o = shl i64 %i, 2
+; CHECK-NEXT:     %pd = ptradd %d, i64 %o
+; CHECK-NEXT:     %o.1 = shl i64 %n, 2
+; CHECK-NEXT:     %pd.1 = ptradd %d, i64 %o.1
+; CHECK-NEXT:     %4 = ptrtoint ptr %pd to i64
+; CHECK-NEXT:     %5 = ptrtoint ptr %pd.1 to i64
+; CHECK-NEXT:     %ps = ptradd %s, i64 %o
+; CHECK-NEXT:     %ps.1 = ptradd %s, i64 %o.1
+; CHECK-NEXT:     %6 = ptrtoint ptr %ps to i64
+; CHECK-NEXT:     %7 = ptrtoint ptr %ps.1 to i64
+; CHECK-NEXT:     %8 = icmp.ule i64 %5, %6
+; CHECK-NEXT:     %9 = icmp.ule i64 %7, %4
+; CHECK-NEXT:     %10 = or i1 %8, %9
+; CHECK-NEXT:     %11 = and i1 %3, %10
+; CHECK-NEXT:     br %11, body.vector.ph, body.scalar.ph(%i)
+; CHECK-NEXT: body.vector.ph:
+; CHECK-NEXT:     %12 = and i64 %0, 3
+; CHECK-NEXT:     %13 = sub i64 %0, %12
+; CHECK-NEXT:     %14 = add i64 %i, %13
+; CHECK-NEXT:     jmp body.vector(%i)
+; CHECK-NEXT: body.vector(i64 %vec.index):
+; CHECK-NEXT:     %o.2 = shl i64 %vec.index, 2
+; CHECK-NEXT:     %ps.2 = ptradd %s, i64 %o.2
+; CHECK-NEXT:     %15 = load <4 x i32>, %ps.2, align 4
+; CHECK-NEXT:     %16 = icmp.sgt <4 x i32> %15, <100, 100, 100, 100>
+; CHECK-NEXT:     %17 = select <4 x i1> %16, <4 x i32> <100, 100, 100, 100>, %15
+; CHECK-NEXT:     %pd.2 = ptradd %d, i64 %o.2
+; CHECK-NEXT:     store <4 x i32> %17, %pd.2, align 4
+; CHECK-NEXT:     %18 = add i64 %vec.index, 4
+; CHECK-NEXT:     %19 = icmp.ne i64 %18, %14
+; CHECK-NEXT:     br %19, body.vector(%18), body.middle
+; CHECK-NEXT: body.middle:
+; CHECK-NEXT:     %20 = icmp.eq i64 %12, 0
+; CHECK-NEXT:     br %20, exit.exit, body.scalar.ph(%14)
+; CHECK-NEXT: body.scalar.ph(i64 %i.1):
+; CHECK-NEXT:     jmp body(%i.1)
+; CHECK-NEXT: body(i64 %i.2):
+; CHECK-NEXT:     %o.3 = shl i64 %i.2, 2
+; CHECK-NEXT:     %ps.3 = ptradd %s, i64 %o.3
+; CHECK-NEXT:     %pd.3 = ptradd %d, i64 %o.3
+; CHECK-NEXT:     %x = load i32, %ps.3
+; CHECK-NEXT:     %big = icmp.sgt i32 %x, 100
+; CHECK-NEXT:     %y = select i1 %big, i32 100, %x
+; CHECK-NEXT:     store i32 %y, %pd.3
+; CHECK-NEXT:     %i2 = add i64 %i.2, 1
+; CHECK-NEXT:     %c = icmp.slt i64 %i2, %n
+; CHECK-NEXT:     br %c, body(%i2), exit.exit
+; CHECK-NEXT: exit.exit:
+; CHECK-NEXT:     jmp exit
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; CHECK: func @add8() {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %hp0 = ptradd @h, i64 0
+; CHECK-NEXT:     %gp0 = ptradd @g, i64 0
+; CHECK-NEXT:     %hp1 = ptradd @h, i64 4
+; CHECK-NEXT:     %gp1 = ptradd @g, i64 4
+; CHECK-NEXT:     %hp2 = ptradd @h, i64 8
+; CHECK-NEXT:     %gp2 = ptradd @g, i64 8
+; CHECK-NEXT:     %hp3 = ptradd @h, i64 12
+; CHECK-NEXT:     %gp3 = ptradd @g, i64 12
+; CHECK-NEXT:     %hp4 = ptradd @h, i64 16
+; CHECK-NEXT:     %gp4 = ptradd @g, i64 16
+; CHECK-NEXT:     %hp5 = ptradd @h, i64 20
+; CHECK-NEXT:     %gp5 = ptradd @g, i64 20
+; CHECK-NEXT:     %hp6 = ptradd @h, i64 24
+; CHECK-NEXT:     %gp6 = ptradd @g, i64 24
+; CHECK-NEXT:     %hp7 = ptradd @h, i64 28
+; CHECK-NEXT:     %gp7 = ptradd @g, i64 28
+; CHECK-NEXT:     %0 = load <8 x i32>, %hp0, align 4
+; CHECK-NEXT:     %1 = load <8 x i32>, %gp0, align 4
+; CHECK-NEXT:     %2 = add <8 x i32> %1, %0
+; CHECK-NEXT:     store <8 x i32> %2, %gp0, align 4
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; CHECK: func @add4() {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %hp0 = ptradd @h, i64 0
+; CHECK-NEXT:     %gp0 = ptradd @g, i64 0
+; CHECK-NEXT:     %hp1 = ptradd @h, i64 4
+; CHECK-NEXT:     %gp1 = ptradd @g, i64 4
+; CHECK-NEXT:     %hp2 = ptradd @h, i64 8
+; CHECK-NEXT:     %gp2 = ptradd @g, i64 8
+; CHECK-NEXT:     %hp3 = ptradd @h, i64 12
+; CHECK-NEXT:     %gp3 = ptradd @g, i64 12
+; CHECK-NEXT:     %0 = load <4 x i32>, %hp0, align 4
+; CHECK-NEXT:     %1 = load <4 x i32>, %gp0, align 4
+; CHECK-NEXT:     %2 = add <4 x i32> %1, %0
+; CHECK-NEXT:     store <4 x i32> %2, %gp0, align 4
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+
+; CHECK: func @gather8(i32 %a0, i32 %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %hp0 = ptradd @h, i64 0
+; CHECK-NEXT:     %gp0 = ptradd @g, i64 0
+; CHECK-NEXT:     %hp1 = ptradd @h, i64 4
+; CHECK-NEXT:     %gp1 = ptradd @g, i64 4
+; CHECK-NEXT:     %hp2 = ptradd @h, i64 8
+; CHECK-NEXT:     %gp2 = ptradd @g, i64 8
+; CHECK-NEXT:     %hp3 = ptradd @h, i64 12
+; CHECK-NEXT:     %gp3 = ptradd @g, i64 12
+; CHECK-NEXT:     %0 = load <4 x i32>, %hp0, align 4
+; CHECK-NEXT:     %1 = insertelement <4 x i32> poison, i32 %a0, i64 0
+; CHECK-NEXT:     %2 = insertelement <4 x i32> %1, i32 %a1, i64 1
+; CHECK-NEXT:     %3 = insertelement <4 x i32> %2, i32 %a2, i64 2
+; CHECK-NEXT:     %4 = insertelement <4 x i32> %3, i32 %a3, i64 3
+; CHECK-NEXT:     %5 = add <4 x i32> %0, %4
+; CHECK-NEXT:     store <4 x i32> %5, %gp0, align 4
+; CHECK-NEXT:     %hp4 = ptradd @h, i64 16
+; CHECK-NEXT:     %gp4 = ptradd @g, i64 16
+; CHECK-NEXT:     %hp5 = ptradd @h, i64 20
+; CHECK-NEXT:     %gp5 = ptradd @g, i64 20
+; CHECK-NEXT:     %hp6 = ptradd @h, i64 24
+; CHECK-NEXT:     %gp6 = ptradd @g, i64 24
+; CHECK-NEXT:     %hp7 = ptradd @h, i64 28
+; CHECK-NEXT:     %gp7 = ptradd @g, i64 28
+; CHECK-NEXT:     %6 = load <4 x i32>, %hp4, align 4
+; CHECK-NEXT:     %7 = insertelement <4 x i32> poison, i32 %a4, i64 0
+; CHECK-NEXT:     %8 = insertelement <4 x i32> %7, i32 %a5, i64 1
+; CHECK-NEXT:     %9 = insertelement <4 x i32> %8, i32 %a6, i64 2
+; CHECK-NEXT:     %10 = insertelement <4 x i32> %9, i32 %a7, i64 3
+; CHECK-NEXT:     %11 = add <4 x i32> %6, %10
+; CHECK-NEXT:     store <4 x i32> %11, %gp4, align 4
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }

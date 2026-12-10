@@ -133,9 +133,9 @@ exit:
 ; CHECK-NEXT:     %11 = icmp.ne i64 %10, %6
 ; CHECK-NEXT:     br %11, body.vector(%10, %9), body.middle(%9)
 ; CHECK-NEXT: body.middle(<4 x i32> %12):
-; CHECK-NEXT:     %13 = shufflevector <4 x i32> %12, poison, <4 x i32> <2, 3, 0, 1>
+; CHECK-NEXT:     %13 = shufflevector <4 x i32> %12, poison, <4 x i32> <2, 3, poison, poison>
 ; CHECK-NEXT:     %14 = add <4 x i32> %12, %13
-; CHECK-NEXT:     %15 = shufflevector <4 x i32> %14, poison, <4 x i32> <1, 2, 3, 0>
+; CHECK-NEXT:     %15 = shufflevector <4 x i32> %14, poison, <4 x i32> <1, poison, poison, poison>
 ; CHECK-NEXT:     %16 = add <4 x i32> %14, %15
 ; CHECK-NEXT:     %17 = extractelement <4 x i32> %16, i64 0
 ; CHECK-NEXT:     %18 = icmp.eq i64 %4, 0

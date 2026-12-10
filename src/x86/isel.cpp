@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <unordered_map>
 
@@ -138,7 +139,7 @@ u64 round_up(u64 value, u64 align) {
 class selector {
 public:
     selector(const lil::module& m, mir::module& out, const compile_options& options)
-        : module_(m), out_(out), options_(options) {}
+        : module_(m), out_(out), options_(options), avx2_(m.cpu().avx2()) {}
 
     std::expected<void, std::string> run() {
         for (const lil::function* f : module_.functions()) {
@@ -164,26 +165,29 @@ private:
     reg fresh() { return fn_->new_vreg(8); }
     /// A virtual register in the xmm class, for f32 and f64 values.
     reg fresh_xmm() { return fn_->new_vreg(8, xmm_class); }
-    /// A virtual register holding a whole 128-bit vector.
-    reg fresh_vector() { return fn_->new_vreg(16, xmm_class); }
+    /// A virtual register holding a whole vector: 16 bytes in xmm, or 32 in ymm.
+    reg fresh_vector(u8 bytes = 16) { return fn_->new_vreg(bytes, xmm_class); }
     /// A virtual register of the class that holds values of type t.
     reg fresh_for(const lil::type* t) {
         if (t->is_vector()) {
-            return fresh_vector();
+            return fresh_vector(vector_size(t));
         }
         return is_sse_float(t) ? fresh_xmm() : fresh();
     }
     [[nodiscard]] bool xmm_reg(reg r) const { return holds_xmm(*fn_, r); }
     /// Whether r is a virtual register that holds a whole vector.
     [[nodiscard]] bool vector_reg(reg r) const {
-        return mir::is_virtual(r) && fn_->vreg_size(r) == 16;
+        return mir::is_virtual(r) && fn_->vreg_size(r) >= 16;
     }
+    /// The bytes of a vector register: 16, or 32 for a ymm register.
+    [[nodiscard]] u8 vsize(reg r) const { return fn_->vreg_size(r); }
 
-    /// Copies src to dst: all 16 bytes for vectors, through movq when either is an xmm
+    /// Copies src to dst: the whole register for vectors, through movq when either is an xmm
     /// register, else mov.
     void move(reg dst, reg src) {
         if (vector_reg(dst) || vector_reg(src)) {
-            emit(make(op::movups, {def(dst, 16), use(src, 16)}));
+            u8 size = vector_reg(dst) ? vsize(dst) : vsize(src);
+            emit(make(op::movups, {def(dst, size), use(src, size)}));
             return;
         }
         emit(make(xmm_reg(dst) || xmm_reg(src) ? op::movq : op::mov, {def(dst), use(src)}));
@@ -205,7 +209,7 @@ private:
 
     std::expected<void, std::string> check_type(const lil::type* t) {
         if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_sse_float(t) ||
-            (t->is_aggregate() && supported_leaves(t)) || is_legal_vector(t)) {
+            (t->is_aggregate() && supported_leaves(t)) || is_legal_vector(t, avx2_)) {
             return {};
         }
         return fail("the O0 x86-64 backend does not support " + t->to_string() + " values yet");
@@ -235,7 +239,8 @@ private:
                 return std::unexpected(r.error());
             }
             if (v->ty()->is_vector()) {
-                return vector_constant(std::vector<u8>(16, 0)); // poison: any bits will do
+                // poison: any bits will do
+                return vector_constant(std::vector<u8>(vector_size(v->ty()), 0));
             }
             if (v->ty()->is_aggregate()) {
                 return aggregate_slot(v->ty()); // poison: any bytes will do
@@ -285,7 +290,7 @@ private:
     }
 
     reg copy(reg src) {
-        reg r = vector_reg(src) ? fresh_vector() : xmm_reg(src) ? fresh_xmm() : fresh();
+        reg r = vector_reg(src) ? fresh_vector(vsize(src)) : xmm_reg(src) ? fresh_xmm() : fresh();
         move(r, src);
         return r;
     }
@@ -456,6 +461,13 @@ private:
         high_.clear();
         blocks_.clear();
         fused_branch_ = nullptr;
+        // vzeroupper before calls and returns would clear the high half of a ymm argument
+        // or result, and the ABI for them is not settled here.
+        for (const lil::argument* a : f.args()) {
+            if (ymm_type(a->ty())) {
+                return fail("256-bit vector arguments are not supported");
+            }
+        }
 
         for (const lil::basic_block& b : f.blocks()) {
             blocks_[&b] = fn_->add_block(b.name().empty() ? "bb" + std::to_string(blocks_.size())
@@ -565,7 +577,7 @@ private:
             return select_wide(i);
         }
         if (involves_vector(i)) {
-            if (!selects_natively(i)) {
+            if (!selects_natively(i, avx2_)) {
                 return fail("the x86-64 backend does not support '" +
                             std::string(lil::opcode_name(i.op())) + "' on these vector types yet");
             }
@@ -961,7 +973,15 @@ private:
         return t->element()->is_pointer() ? 64 : t->element()->scalar_bits();
     }
 
-    /// The 16 bytes of a constant vector; poison lanes are zero.
+    /// The bytes of the register a legal vector lives in: 16, or 32 for 256-bit vectors.
+    static u8 vector_size(const lil::type* t) {
+        return static_cast<u8>(lane_bits(t) * t->count() / 8);
+    }
+
+    /// Whether t is a 256-bit vector, which lives in a ymm register.
+    static bool ymm_type(const lil::type* t) { return t->is_vector() && vector_size(t) == 32; }
+
+    /// The bytes of a constant vector; poison lanes are zero.
     std::vector<u8> vector_bytes(const lil::constant_vector* c) {
         u32 w = lane_bits(c->ty());
         bool mask = c->ty()->element()->is_bool();
@@ -981,23 +1001,24 @@ private:
         return bytes;
     }
 
-    /// A vector register holding 16 constant bytes: pxor for zero, else a pool load.
+    /// A vector register holding 16 or 32 constant bytes: pxor for zero, else a pool load.
     reg vector_constant(const std::vector<u8>& bytes) {
-        reg r = fresh_vector();
+        auto size = static_cast<u8>(bytes.size());
+        reg r = fresh_vector(size);
         if (std::ranges::all_of(bytes, [](u8 b) { return b == 0; })) {
-            emit(make(op::pxor, {def(r, 16), use(r, 16)}));
+            emit(make(op::pxor, {def(r, size), use(r, size)}));
             return r;
         }
         mir::memory m;
         m.symbol = static_cast<i32>(constant_symbol(bytes));
-        emit(make(op::movups, {def(r, 16), operand::mem_ref(m, 16)}));
+        emit(make(op::movups, {def(r, size), operand::mem_ref(m, size)}));
         return r;
     }
 
-    /// A vector constant with every lane of w bits equal to bits.
-    reg splat_constant(u64 bits, u32 w) {
+    /// A vector constant of size bytes with every lane of w bits equal to bits.
+    reg splat_constant(u64 bits, u32 w, u8 size = 16) {
         std::vector<u8> bytes;
-        for (u32 lane = 0; lane < 128 / w; ++lane) {
+        for (u32 lane = 0; lane < size * 8U / w; ++lane) {
             for (u32 n = 0; n < w / 8; ++n) {
                 bytes.push_back(static_cast<u8>(bits >> (8 * n)));
             }
@@ -1008,11 +1029,11 @@ private:
     /// r = a op b for a packed two-operand instruction, leaving a unchanged.
     reg packed(op o, reg a, reg b) {
         reg r = copy(a);
-        emit(make(o, {use_def(r, 16), use(b, 16)}));
+        emit(make(o, {use_def(r, vsize(r)), use(b, vsize(r))}));
         return r;
     }
 
-    reg packed_not(reg a) { return packed(op::pxor, a, splat_constant(~u64{0}, 64)); }
+    reg packed_not(reg a) { return packed(op::pxor, a, splat_constant(~u64{0}, 64, vsize(a))); }
 
     /// (mask & a) | (~mask & b): the lanes of a where mask is set, else of b.
     reg blend(reg mask, reg a, reg b) {
@@ -1040,6 +1061,7 @@ private:
             // shuffle operand needs no register.
             bool skip = (i.op() == lil::opcode::extractelement && n == 1) ||
                         (i.op() == lil::opcode::insertelement && n == 2) ||
+                        (n == 0 && fresh_lane_zero(i)) ||
                         (i.op() == lil::opcode::shufflevector &&
                          (n == 2 || v->kind() == lil::value_kind::constant_poison));
             if (skip) {
@@ -1075,8 +1097,9 @@ private:
                 values_[&i] = packed(op::pxor, ops[0], ops[1]);
                 return {};
             case lil::opcode::mul:
-                values_[&i] =
-                    w == 16 ? packed(op::pmullw, ops[0], ops[1]) : multiply_32(ops[0], ops[1]);
+                values_[&i] = w == 16 ? packed(op::pmullw, ops[0], ops[1])
+                              : avx2_ ? packed(op::pmulld, ops[0], ops[1])
+                                      : multiply_32(ops[0], ops[1]);
                 return {};
             case lil::opcode::shl:
             case lil::opcode::lshr:
@@ -1087,7 +1110,7 @@ private:
                            ? lane_op(op::psrlw, op::psrlw, op::psrld, op::psrlq, w)
                            : lane_op(op::psraw, op::psraw, op::psrad, op::psrad, w);
                 reg r = copy(ops[0]);
-                emit(make(o, {use_def(r, 16), imm(splat_amount(i.operand(1)), 1)}));
+                emit(make(o, {use_def(r, vsize(r)), imm(splat_amount(i.operand(1)), 1)}));
                 values_[&i] = r;
                 return {};
             }
@@ -1107,7 +1130,8 @@ private:
         }
         case lil::opcode_category::float_unary: {
             u32 w = lane_bits(t);
-            values_[&i] = packed(op::pxor, ops[0], splat_constant(u64{1} << (w - 1), w));
+            values_[&i] =
+                packed(op::pxor, ops[0], splat_constant(u64{1} << (w - 1), w, vsize(ops[0])));
             return {};
         }
         case lil::opcode_category::int_compare:
@@ -1129,7 +1153,13 @@ private:
                 emit(make(op::neg, {use_def(m)}));
                 mask = fresh_vector();
                 emit(make(op::movq, {def(mask, 8), use(m)}));
-                emit(make(op::punpcklqdq, {use_def(mask, 16), use(mask, 16)}));
+                if (ymm_type(t)) {
+                    reg wide = fresh_vector(32);
+                    emit(make(op::vpbroadcastq, {def(wide, 32), use(mask, 16)}));
+                    mask = wide;
+                } else {
+                    emit(make(op::punpcklqdq, {use_def(mask, 16), use(mask, 16)}));
+                }
             }
             values_[&i] = blend(mask, ops[1], ops[2]);
             return {};
@@ -1275,14 +1305,14 @@ private:
             values_[&i] = copy(v);
             return {};
         case lil::opcode::sitofp: {
-            reg r = fresh_vector();
-            emit(make(op::cvtdq2ps, {def(r, 16), use(v, 16)}));
+            reg r = fresh_vector(vsize(v));
+            emit(make(op::cvtdq2ps, {def(r, vsize(v)), use(v, vsize(v))}));
             values_[&i] = r;
             return {};
         }
         case lil::opcode::fptosi: {
-            reg r = fresh_vector();
-            emit(make(op::cvttps2dq, {def(r, 16), use(v, 16)}));
+            reg r = fresh_vector(vsize(v));
+            emit(make(op::cvttps2dq, {def(r, vsize(v)), use(v, vsize(v))}));
             values_[&i] = r;
             return {};
         }
@@ -1396,6 +1426,16 @@ private:
         u32 w = lane_bits(t);
         const lil::type* e = t->element();
         std::optional<u64> lane = constant_lane(i.operand(1), t->count());
+        if (lane && !e->is_bool() && ymm_type(t)) {
+            // The half that holds the lane, as a 128-bit vector.
+            u64 half = t->count() / 2;
+            if (*lane >= half) {
+                reg high = fresh_vector();
+                emit(make(op::vextracti128, {def(high, 16), use(v, 32), imm(1, 1)}));
+                v = high;
+                *lane -= half;
+            }
+        }
         if (lane && !e->is_bool() && w >= 16) {
             if (w == 16) {
                 reg r = fresh();
@@ -1417,8 +1457,9 @@ private:
             return {};
         }
         // Through memory: the vector to a slot, then the lane back.
-        reg slot = vector_slot();
-        emit(make(op::movups, {mem(slot, 0, 16), use(v, 16)}));
+        u8 size = vsize(v);
+        reg slot = vector_slot(size);
+        emit(make(op::movups, {mem(slot, 0, size), use(v, size)}));
         if (lane) {
             values_[&i] = load_lane(t, slot, static_cast<i32>(*lane * (w / 8)));
             return {};
@@ -1431,12 +1472,30 @@ private:
         return {};
     }
 
+    /// Whether i inserts lane 0 into a poison vector, as for a splat: the other lanes may hold
+    /// anything, so a move to the bottom of a register makes the vector.
+    static bool fresh_lane_zero(const lil::instruction& i) {
+        return i.op() == lil::opcode::insertelement &&
+               i.operand(0)->kind() == lil::value_kind::constant_poison &&
+               constant_lane(i.operand(2), i.ty()->count()) == 0 && !i.ty()->element()->is_bool();
+    }
+
     std::expected<void, std::string> select_insert(const lil::instruction& i, reg v, reg x) {
         const lil::type* t = i.ty();
         u32 w = lane_bits(t);
-        reg slot = vector_slot();
-        emit(make(op::movups, {mem(slot, 0, 16), use(v, 16)}));
+        u8 size = vector_size(t);
         std::optional<u64> lane = constant_lane(i.operand(2), t->count());
+        if (fresh_lane_zero(i)) {
+            // Lane 0 of a new vector, as for a splat: the other lanes may hold anything.
+            reg r = fresh_vector(size);
+            bool from_xmm = t->element()->is_float();
+            u8 bytes = from_xmm || w == 64 ? 8 : 4;
+            emit(make(op::movq, {def(r, bytes), use(x, bytes)}));
+            values_[&i] = r;
+            return {};
+        }
+        reg slot = vector_slot(size);
+        emit(make(op::movups, {mem(slot, 0, size), use(v, size)}));
         if (lane) {
             store_lane(t, slot, static_cast<i32>(*lane * (w / 8)), x);
         } else {
@@ -1446,24 +1505,17 @@ private:
             }
             store_lane(t, *address, 0, x);
         }
-        reg r = fresh_vector();
-        emit(make(op::movups, {def(r, 16), mem(slot, 0, 16)}));
+        reg r = fresh_vector(size);
+        emit(make(op::movups, {def(r, size), mem(slot, 0, size)}));
         values_[&i] = r;
         return {};
     }
 
-    std::expected<void, std::string> select_shuffle(const lil::instruction& i, reg a, reg b) {
-        // A poison operand has no register; lanes picked from it may hold anything.
-        if (a == mir::no_reg) {
-            a = vector_constant(std::vector<u8>(16, 0));
-        }
-        const lil::type* t = i.ty();
-        usize count = t->count();
-        u32 w = lane_bits(t);
-        // The mask: a lane number below 2 * count, or -1 for poison.
+    /// The shuffle mask of i: a lane number below 2 * count, or -1 for poison.
+    static std::vector<i64> shuffle_mask(const lil::instruction& i) {
         std::vector<i64> mask;
         const lil::value* m = i.operand(2);
-        for (usize n = 0; n < count; ++n) {
+        for (usize n = 0; n < i.ty()->count(); ++n) {
             const lil::value* lane = m->kind() == lil::value_kind::constant_vector
                                          ? static_cast<const lil::constant_vector*>(m)->element(n)
                                          : m;
@@ -1472,18 +1524,68 @@ private:
                     ? static_cast<i64>(static_cast<const lil::constant_int*>(lane)->get().low_u64())
                     : -1);
         }
-        // One source and lanes of 32 or 64 bits: pshufd.
-        auto from = [&](bool second) {
+        return mask;
+    }
+
+    std::expected<void, std::string> select_shuffle(const lil::instruction& i, reg a, reg b) {
+        const lil::type* t = i.ty();
+        u8 size = vector_size(t);
+        // A poison operand has no register; lanes picked from it may hold anything.
+        if (a == mir::no_reg) {
+            a = vector_constant(std::vector<u8>(size, 0));
+        }
+        auto count = static_cast<i64>(t->count());
+        u32 w = lane_bits(t);
+        std::vector<i64> mask = shuffle_mask(i);
+        // Every lane picked comes from one source, at a lane number below limit.
+        auto from = [&](bool second, i64 limit) {
             return std::ranges::all_of(mask, [&](i64 k) {
-                return k < 0 ||
-                       (second ? k >= static_cast<i64>(count) : k < static_cast<i64>(count));
+                return k < 0 || (second ? k >= count && k - count < limit : k < limit);
             });
         };
-        if (w >= 32 && (from(false) || from(true))) {
-            bool second = !from(false);
+        bool second = !from(false, count);
+        reg source = second && b != mir::no_reg ? b : a;
+        bool one_source = from(second, count);
+        auto lane_of = [&](usize n) { return mask[n] < 0 ? -1 : mask[n] % count; };
+        // The lanes of the result that may be picked: all, or the low half of a ymm register
+        // when the high half is poison.
+        i64 used = count;
+        if (size == 32 && one_source) {
+            i64 half = count / 2;
+            bool high_poison =
+                std::ranges::all_of(mask | std::views::drop(half), [](i64 k) { return k < 0; });
+            bool high_to_low = high_poison;
+            bool broadcast = true;
+            for (i64 n = 0; n < count; ++n) {
+                i64 k = lane_of(static_cast<usize>(n));
+                high_to_low = high_to_low && (n >= half || k < 0 || k == n + half);
+                broadcast = broadcast && k <= 0;
+            }
+            if (broadcast) {
+                // Lane 0 everywhere, as in a splat.
+                op o = lane_op(op::vpbroadcastb, op::vpbroadcastw, op::vpbroadcastd,
+                               op::vpbroadcastq, w);
+                reg r = fresh_vector(32);
+                emit(make(o, {def(r, 32), use(source, 16)}));
+                values_[&i] = r;
+                return {};
+            }
+            if (high_to_low) {
+                // The high half moved down, as in a reduction.
+                reg r = fresh_vector(32);
+                emit(make(op::vextracti128, {def(r, 16), use(source, 32), imm(1, 1)}));
+                values_[&i] = r;
+                return {};
+            }
+            if (high_poison && from(second, half)) {
+                used = half; // within the low halves: a 128-bit shuffle
+            }
+        }
+        // One source, lanes of 32 or 64 bits within 128 bits: pshufd.
+        if (w >= 32 && one_source && used * w == 128) {
             i64 order = 0;
-            for (usize n = 0; n < count; ++n) {
-                i64 k = mask[n] < 0 ? 0 : mask[n] % static_cast<i64>(count);
+            for (i64 n = 0; n < used; ++n) {
+                i64 k = std::max<i64>(lane_of(static_cast<usize>(n)), 0);
                 if (w == 32) {
                     order |= k << (2 * n);
                 } else {
@@ -1491,30 +1593,29 @@ private:
                     order |= (2 * k + 1) << (4 * n + 2);
                 }
             }
-            reg r = fresh_vector();
-            reg source = second && b != mir::no_reg ? b : a;
+            reg r = fresh_vector(size);
             emit(make(op::pshufd, {def(r, 16), use(source, 16), imm(order, 1)}));
             values_[&i] = r;
             return {};
         }
-        // Otherwise through memory: a then b in a 32-byte slot, lane by lane into the result.
-        reg sources = vector_slot(32);
-        for (auto [source, offset] : {std::pair{a, 0}, std::pair{b, 16}}) {
-            if (source != mir::no_reg) {
-                emit(make(op::movups, {mem(sources, offset, 16), use(source, 16)}));
+        // Otherwise through memory: a then b in one slot, lane by lane into the result.
+        reg sources = vector_slot(2U * size);
+        for (auto [src, offset] : {std::pair{a, 0}, std::pair{b, static_cast<i32>(size)}}) {
+            if (src != mir::no_reg) {
+                emit(make(op::movups, {mem(sources, offset, size), use(src, size)}));
             }
         }
-        reg result = vector_slot();
+        reg result = vector_slot(size);
         u32 bytes = w / 8;
-        for (usize n = 0; n < count; ++n) {
+        for (usize n = 0; n < mask.size(); ++n) {
             if (mask[n] < 0) {
                 continue;
             }
             reg lane = load_bytes(sources, static_cast<i32>(mask[n] * bytes), bytes);
             store_bytes(result, static_cast<i32>(n * bytes), bytes, lane);
         }
-        reg r = fresh_vector();
-        emit(make(op::movups, {def(r, 16), mem(result, 0, 16)}));
+        reg r = fresh_vector(size);
+        emit(make(op::movups, {def(r, size), mem(result, 0, size)}));
         values_[&i] = r;
         return {};
     }
@@ -1873,8 +1974,9 @@ private:
                 return {};
             }
             if (i.ty()->is_vector()) {
-                reg r = fresh_vector();
-                emit(make(op::movups, {def(r, 16), mem(*p, 0, 16)}));
+                u8 bytes = vector_size(i.ty());
+                reg r = fresh_vector(bytes);
+                emit(make(op::movups, {def(r, bytes), mem(*p, 0, bytes)}));
                 values_[&i] = r;
                 return {};
             }
@@ -1908,7 +2010,8 @@ private:
                 if (!v || !p) {
                     return fail(!v ? v.error() : p.error());
                 }
-                emit(make(op::movups, {mem(*p, 0, 16), use(*v, 16)}));
+                u8 bytes = vector_size(t);
+                emit(make(op::movups, {mem(*p, 0, bytes), use(*v, bytes)}));
                 return {};
             }
             auto size = access_size(t);
@@ -1954,10 +2057,16 @@ private:
     std::expected<void, std::string> select_call(const lil::instruction& i) {
         std::vector<reg> args;
         std::vector<reg> highs; // the high halves of wide arguments, or no_reg
+        if (ymm_type(i.ty())) {
+            return fail("256-bit vector results are not supported");
+        }
         for (usize a = 0; a < i.call_arg_count(); ++a) {
             const lil::type* t = i.call_arg(a)->ty();
             if (auto r = check_type(t); !r) {
                 return r;
+            }
+            if (ymm_type(t)) {
+                return fail("256-bit vector arguments are not supported");
             }
             if (is_wide(t)) {
                 auto w = wide(i.call_arg(a));
@@ -2159,6 +2268,9 @@ private:
         switch (i.op()) {
         case lil::opcode::ret: {
             mir::instr ret = make(op::ret, {});
+            if (i.operand_count() == 1 && ymm_type(i.operand(0)->ty())) {
+                return fail("256-bit vector results are not supported");
+            }
             if (i.operand_count() == 1 && i.operand(0)->ty()->is_aggregate()) {
                 const lil::type* t = i.operand(0)->ty();
                 auto v = value_reg(i.operand(0));
@@ -2816,6 +2928,8 @@ private:
     const lil::module& module_;
     mir::module& out_;
     compile_options options_;
+    /// Whether the module's CPU has AVX2: 256-bit vectors in ymm registers, and pmulld.
+    bool avx2_;
     mir::function* fn_ = nullptr;
     u32 block_ = 0;
     std::unordered_map<const lil::value*, reg>

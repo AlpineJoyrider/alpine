@@ -13,7 +13,7 @@ machine code for the chosen target, and links executables and libraries itself.
 > Milestone 5 adds the optimizer: a pass manager with textual pipelines and `-O1`, mem2reg,
 > SCCP, instruction combining, CSE, dead-code elimination, CFG simplification, a small inliner,
 > and an O1 backend with linear-scan register allocation. Milestone 6, in progress, adds `-O2`,
-> `-O3`, `-Os` and `-Oz`; so far SROA, GVN with partial redundancy elimination, dead store elimination, LICM, loop rotation and unswitching, jump threading, scalar evolution, induction variable simplification, loop unrolling, strength reduction, a cost-model inliner, interprocedural constant propagation, global and dead-argument optimization, function specialization, partial inlining, loop distribution and fusion, tail recursion elimination, loop and alias analyses, memory SSA (global dead store elimination and scalar promotion in LICM), an O2 backend (floats in xmm registers, division by constants, peephole rewrites, block placement and a machine scheduler), size optimization (branch relaxation and a machine outliner), SIMD vectors (lane instructions, SSE2 code generation, and loop and SLP vectorizers), and a benchmark harness. See [the design](docs/design.md)
+> `-O3`, `-Os` and `-Oz`; so far SROA, GVN with partial redundancy elimination, dead store elimination, LICM, loop rotation and unswitching, jump threading, scalar evolution, induction variable simplification, loop unrolling, strength reduction, a cost-model inliner, interprocedural constant propagation, global and dead-argument optimization, function specialization, partial inlining, loop distribution and fusion, tail recursion elimination, loop and alias analyses, memory SSA (global dead store elimination and scalar promotion in LICM), an O2 backend (floats in xmm registers, division by constants, peephole rewrites, block placement and a machine scheduler), size optimization (branch relaxation and a machine outliner), SIMD vectors (lane instructions, SSE2 and AVX2 code generation with `-march`, and loop and SLP vectorizers), and a benchmark harness. See [the design](docs/design.md)
 > for the full plan, [the HIL reference](docs/hil.md), [code generation](docs/codegen.md) and
 > [optimization](docs/optimization.md).
 
@@ -92,6 +92,7 @@ alpine hil run program.hil main 5       # interpret a HIL function
 
 alpine build examples/hello.hil -o hello              # compile and link an executable
 alpine build examples/hello.hil -O1 -o hello          # optimize first (-O0 is the default)
+alpine build program.hil -O3 -march=x86-64-v3 -o program  # also use AVX2 (256-bit vectors); or -march=native
 alpine build program.lil helper.o -o program --strip  # link in other ELF objects, strip symbols
 alpine build program.lil --emit=obj -o program.o      # write an ELF object file
 alpine build program.lil --emit=asm -o program.s      # print the generated assembly

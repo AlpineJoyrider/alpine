@@ -160,6 +160,11 @@ public:
         out_ += "\ntarget ";
         print_quoted(out_, m.target().to_string());
         out_ += '\n';
+        if (m.cpu() != alpine::cpu{}) {
+            out_ += "cpu ";
+            print_quoted(out_, m.cpu().to_string());
+            out_ += '\n';
+        }
         if (!m.globals().empty()) {
             out_ += '\n';
         }

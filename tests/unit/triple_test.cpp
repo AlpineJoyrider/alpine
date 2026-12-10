@@ -28,3 +28,24 @@ ALPINE_TEST(triple, host_round_trips) {
     triple host = triple::host();
     CHECK(triple::parse(host.to_string()) == host);
 }
+
+ALPINE_TEST(triple, cpu_levels) {
+    CHECK_EQ(cpu::parse("x86-64")->level, 1);
+    CHECK_EQ(cpu::parse("x86-64-v1")->level, 1);
+    CHECK_EQ(cpu::parse("x86-64-v2")->level, 2);
+    CHECK_EQ(cpu::parse("x86-64-v3")->level, 3);
+    CHECK_EQ(cpu::parse("x86-64-v4")->level, 4);
+    CHECK(!cpu::parse("x86-64-v5").has_value());
+    CHECK(!cpu::parse("haswell").has_value());
+    CHECK(cpu::parse("native") == cpu::host());
+    CHECK_EQ(cpu{}.to_string(), std::string("x86-64"));
+    CHECK_EQ(cpu{3}.to_string(), std::string("x86-64-v3"));
+    CHECK(!cpu{2}.avx2());
+    CHECK(cpu{3}.avx2());
+    CHECK(cpu{4}.avx2());
+    CHECK_EQ(cpu{2}.vector_bits(), 128U);
+    CHECK_EQ(cpu{3}.vector_bits(), 256U);
+    for (u8 level = 1; level <= 4; ++level) {
+        CHECK(cpu::parse(cpu{level}.to_string()) == cpu{level});
+    }
+}

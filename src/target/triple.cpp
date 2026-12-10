@@ -126,3 +126,50 @@ std::string triple::to_string() const {
 }
 
 } // namespace alpine
+
+namespace alpine {
+
+std::optional<cpu> cpu::parse(std::string_view text) {
+    if (text == "native") {
+        return host();
+    }
+    if (text == "x86-64" || text == "x86-64-v1") {
+        return cpu{1};
+    }
+    if (text == "x86-64-v2") {
+        return cpu{2};
+    }
+    if (text == "x86-64-v3") {
+        return cpu{3};
+    }
+    if (text == "x86-64-v4") {
+        return cpu{4};
+    }
+    return std::nullopt;
+}
+
+cpu cpu::host() {
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
+    __builtin_cpu_init();
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+        __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq") &&
+        __builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2") &&
+        __builtin_cpu_supports("fma")) {
+        return cpu{4};
+    }
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2") &&
+        __builtin_cpu_supports("fma")) {
+        return cpu{3};
+    }
+    if (__builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt")) {
+        return cpu{2};
+    }
+#endif
+    return cpu{1};
+}
+
+std::string cpu::to_string() const {
+    return level <= 1 ? "x86-64" : "x86-64-v" + std::to_string(level);
+}
+
+} // namespace alpine

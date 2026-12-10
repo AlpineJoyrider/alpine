@@ -401,6 +401,9 @@ public:
     void set_name(std::string_view name) { name_ = intern(name); }
     [[nodiscard]] const triple& target() const { return target_; }
     void set_target(const triple& t);
+    /// The CPU code is generated for; it decides, for one, how wide vectors are made.
+    [[nodiscard]] const alpine::cpu& cpu() const { return cpu_; }
+    void set_cpu(const alpine::cpu& c) { cpu_ = c; }
     [[nodiscard]] const data_layout& layout() const { return layout_; }
 
     /// Copies text into memory owned by the module.
@@ -455,6 +458,7 @@ private:
     arena arena_;
     std::string_view name_;
     triple target_;
+    alpine::cpu cpu_;
     data_layout layout_;
     constant_null* null_;
     std::unordered_map<apint_key, constant_int*, apint_key_hash> ints_;

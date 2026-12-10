@@ -319,3 +319,117 @@ ALPINE_TEST(x86_encoder, packed_sse2) {
     CHECK_EQ(bytes_of(make(op::pextrw, {def32(reg_of(gpr::r10)), x(13), operand::immediate(7, 1)})),
              expect({0x66, 0x45, 0x0f, 0xc5, 0xd5, 0x07}));
 }
+
+namespace {
+
+operand y(u8 n) {
+    return operand::use_reg(xmm(n), 32);
+}
+operand ydef(u8 n) {
+    return operand::def_reg(xmm(n), 32);
+}
+operand yuse_def(u8 n) {
+    return operand::use_def_reg(xmm(n), 32);
+}
+operand xuse_def(u8 n, u8 size = 16) {
+    return operand::use_def_reg(xmm(n), size);
+}
+operand ymem(mir::reg base, i32 disp) {
+    return mem(base, disp, 32);
+}
+operand imm8(i64 v) {
+    return operand::immediate(v, 1);
+}
+
+/// The bytes of i in a function that uses ymm registers, where every SSE instruction is
+/// VEX-encoded: the function starts with vmovups ymm15, ymm15 (5 bytes), left out here.
+std::vector<u8> vex_bytes(const mir::instr& i) {
+    mir::function f("f");
+    f.add_block("entry");
+    f.blocks()[0].instrs.push_back(make(op::movups, {ydef(15), y(15)}));
+    f.blocks()[0].instrs.push_back(i);
+    auto encoded = encode(f);
+    if (!encoded || encoded->code.size() < 5) {
+        return {};
+    }
+    return {encoded->code.begin() + 5, encoded->code.end()};
+}
+
+} // namespace
+
+// AVX2: 256-bit operands, and VEX encodings of the SSE instructions in functions that use
+// ymm registers; the expected bytes come from llvm-mc.
+ALPINE_TEST(x86_encoder, avx2) {
+    // A 32-byte operand is VEX.256 even on its own.
+    CHECK_EQ(bytes_of(make(op::paddd, {yuse_def(0), y(1)})), expect({0xc5, 0xfd, 0xfe, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::paddq, {yuse_def(8), y(15)})),
+             expect({0xc4, 0x41, 0x3d, 0xd4, 0xc7}));
+    CHECK_EQ(bytes_of(make(op::psubb, {yuse_def(3), ymem(rdi, 0)})),
+             expect({0xc5, 0xe5, 0xf8, 0x1f}));
+    CHECK_EQ(bytes_of(make(op::pmulld, {yuse_def(2), y(3)})),
+             expect({0xc4, 0xe2, 0x6d, 0x40, 0xd3}));
+    CHECK_EQ(bytes_of(make(op::addps, {yuse_def(1), ymem(r12, 8)})),
+             expect({0xc4, 0xc1, 0x74, 0x58, 0x4c, 0x24, 0x08}));
+    CHECK_EQ(bytes_of(make(op::cvtdq2ps, {ydef(4), y(5)})), expect({0xc5, 0xfc, 0x5b, 0xe5}));
+    CHECK_EQ(bytes_of(make(op::cvttps2dq, {ydef(1), y(2)})), expect({0xc5, 0xfe, 0x5b, 0xca}));
+    CHECK_EQ(bytes_of(make(op::movups, {ydef(0), ymem(rax, 0)})), expect({0xc5, 0xfc, 0x10, 0x00}));
+    CHECK_EQ(bytes_of(make(op::movups, {ymem(r9, 0), y(11)})),
+             expect({0xc4, 0x41, 0x7c, 0x11, 0x19}));
+    CHECK_EQ(bytes_of(make(op::cmppd, {yuse_def(11), y(2), imm8(2)})),
+             expect({0xc5, 0x25, 0xc2, 0xda, 0x02}));
+    CHECK_EQ(bytes_of(make(op::pslld, {yuse_def(5), imm8(31)})),
+             expect({0xc5, 0xd5, 0x72, 0xf5, 0x1f}));
+    CHECK_EQ(bytes_of(make(op::psllq, {yuse_def(12), imm8(3)})),
+             expect({0xc4, 0xc1, 0x1d, 0x73, 0xf4, 0x03}));
+    CHECK_EQ(bytes_of(make(op::pxor, {yuse_def(0), y(0)})), expect({0xc5, 0xfd, 0xef, 0xc0}));
+    CHECK_EQ(bytes_of(make(op::vpbroadcastd, {ydef(0), x(1)})),
+             expect({0xc4, 0xe2, 0x7d, 0x58, 0xc1}));
+    CHECK_EQ(bytes_of(make(op::vpbroadcastq, {ydef(9), x(10)})),
+             expect({0xc4, 0x42, 0x7d, 0x59, 0xca}));
+    CHECK_EQ(bytes_of(make(op::vpbroadcastb, {ydef(2), x(3)})),
+             expect({0xc4, 0xe2, 0x7d, 0x78, 0xd3}));
+    CHECK_EQ(bytes_of(make(op::vpbroadcastw, {ydef(2), x(3)})),
+             expect({0xc4, 0xe2, 0x7d, 0x79, 0xd3}));
+    CHECK_EQ(bytes_of(make(op::vextracti128, {xdef(1), y(9), imm8(1)})),
+             expect({0xc4, 0x63, 0x7d, 0x39, 0xc9, 0x01}));
+    CHECK_EQ(bytes_of(make(op::vinserti128, {yuse_def(2), x(12), imm8(1)})),
+             expect({0xc4, 0xc3, 0x6d, 0x38, 0xd4, 0x01}));
+    CHECK_EQ(bytes_of(make(op::vzeroupper, {})), expect({0xc5, 0xf8, 0x77}));
+
+    // 16-byte and scalar operands are VEX.128 in a function that uses ymm registers.
+    CHECK_EQ(vex_bytes(make(op::paddd, {xuse_def(0), x(1)})), expect({0xc5, 0xf9, 0xfe, 0xc1}));
+    CHECK_EQ(vex_bytes(make(op::pmulld, {xuse_def(9), x(1)})),
+             expect({0xc4, 0x62, 0x31, 0x40, 0xc9}));
+    CHECK_EQ(vex_bytes(make(op::pshufd, {xdef(1), x(2), imm8(0x1b)})),
+             expect({0xc5, 0xf9, 0x70, 0xca, 0x1b}));
+    CHECK_EQ(vex_bytes(make(op::psraw, {xuse_def(3), imm8(2)})),
+             expect({0xc5, 0xe1, 0x71, 0xe3, 0x02}));
+    CHECK_EQ(vex_bytes(make(op::pextrw, {def32(rax), x(9), imm8(3)})),
+             expect({0xc4, 0xc1, 0x79, 0xc5, 0xc1, 0x03}));
+    CHECK_EQ(vex_bytes(make(op::movq, {operand::def_reg(xmm(0), 8), reg64(rax)})),
+             expect({0xc4, 0xe1, 0xf9, 0x6e, 0xc0}));
+    CHECK_EQ(vex_bytes(make(op::movq, {operand::def_reg(xmm(1), 4), reg32(rcx)})),
+             expect({0xc5, 0xf9, 0x6e, 0xc9}));
+    CHECK_EQ(vex_bytes(make(op::movq, {def64(rax), operand::use_reg(xmm(3), 8)})),
+             expect({0xc4, 0xe1, 0xf9, 0x7e, 0xd8}));
+    // vmovq xmm2, xmm10 in its load form (llvm-mc picks the store form, 66 0F D6).
+    CHECK_EQ(vex_bytes(make(op::movq, {operand::def_reg(xmm(2), 8), operand::use_reg(xmm(10), 8)})),
+             expect({0xc4, 0xc1, 0x7a, 0x7e, 0xd2}));
+    CHECK_EQ(vex_bytes(make(op::addf, {xuse_def(1, 8), operand::use_reg(xmm(2), 8)})),
+             expect({0xc5, 0xf3, 0x58, 0xca}));
+    CHECK_EQ(vex_bytes(make(op::addf, {xuse_def(8, 4), operand::use_reg(xmm(2), 4)})),
+             expect({0xc5, 0x3a, 0x58, 0xc2}));
+    CHECK_EQ(
+        vex_bytes(make(op::ucomif, {operand::use_reg(xmm(0), 8), operand::use_reg(xmm(9), 8)})),
+        expect({0xc4, 0xc1, 0x79, 0x2e, 0xc1}));
+    CHECK_EQ(vex_bytes(make(op::cvtsi2f, {xuse_def(0, 8), reg64(rax)})),
+             expect({0xc4, 0xe1, 0xfb, 0x2a, 0xc0}));
+    CHECK_EQ(vex_bytes(make(op::cvttf2si, {def64(rax), operand::use_reg(xmm(1), 8)})),
+             expect({0xc4, 0xe1, 0xfb, 0x2c, 0xc1}));
+    CHECK_EQ(vex_bytes(make(op::cvtf2f, {xuse_def(0, 8), operand::use_reg(xmm(1), 4)})),
+             expect({0xc5, 0xfa, 0x5a, 0xc1}));
+    // Without ymm registers in the function, legacy SSE: pmulld is SSE4.1's 66 0F 38 40.
+    CHECK_EQ(bytes_of(make(op::pmulld, {xuse_def(9), x(1)})),
+             expect({0x66, 0x44, 0x0f, 0x38, 0x40, 0xc9}));
+    CHECK_EQ(bytes_of(make(op::paddd, {xuse_def(0), x(1)})), expect({0x66, 0x0f, 0xfe, 0xc1}));
+}

@@ -4,7 +4,7 @@
 //   alpine lil fmt <file>                  parse, verify and print a LIL file
 //   alpine lil verify <file>               parse and verify a LIL file
 //   alpine lil run <file> [@func] [ints]   interpret a function (default @main)
-//   alpine lil opt <file> [-O<n>|--passes=<pipeline>]
+//   alpine lil opt <file> [-O<n>|--passes=<pipeline>] [-march=<cpu>]
 //                                          optimize a LIL file and print it (default -O1)
 //   alpine hil fmt <file>                  parse a HIL file and print it in canonical form
 //   alpine hil check <file>                parse and type-check a HIL file
@@ -12,7 +12,7 @@
 //   alpine hil run <file> [func] [ints]    interpret a HIL function (default main)
 //   alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] [-l<name>]
 //                [-L<dir>] -o <out> [--emit=exe|obj|asm|lib|shared] [--soname=<name>] [--strip]
-//                [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>]
+//                [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>] [-march=<cpu>]
 //                                          compile, and link an x86-64 Linux executable (static,
 //                                          or dynamic when shared libraries are used), a static
 //                                          library or a shared library
@@ -54,7 +54,7 @@ int usage() {
                  "  alpine lil fmt <file>\n"
                  "  alpine lil verify <file>\n"
                  "  alpine lil run <file> [@function] [integer arguments...]\n"
-                 "  alpine lil opt <file> [-O<level>|--passes=<pipeline>]\n"
+                 "  alpine lil opt <file> [-O<level>|--passes=<pipeline>] [-march=<cpu>]\n"
                  "  alpine hil fmt <file>\n"
                  "  alpine hil check <file>\n"
                  "  alpine hil lower <file>\n"
@@ -63,7 +63,9 @@ int usage() {
                  "[-l<name>] [-L<dir>]\n"
                  "               -o <output> [--emit=exe|obj|asm|lib|shared] "
                  "[--soname=<name>] [--strip]\n"
-                 "               [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>]\n"
+                 "               [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>] "
+                 "[-march=<cpu>]\n"
+                 "  (cpu: x86-64, x86-64-v2, x86-64-v3, x86-64-v4 or native)\n"
                  "  alpine archive <output.a> <objects.o...>\n");
     return 2;
 }
@@ -185,6 +187,19 @@ bool pipeline_option(const std::string& a, std::string& pipeline) {
         return true;
     }
     return false;
+}
+
+/// Reads -march=<cpu> into c; prints the error and sets ok to false for an unknown CPU.
+bool march_option(const std::string& a, std::optional<cpu>& c, bool& ok) {
+    if (!a.starts_with("-march=")) {
+        return false;
+    }
+    c = cpu::parse(a.substr(7));
+    if (!c) {
+        std::fprintf(stderr, "alpine: unknown CPU '%s'\n", a.substr(7).c_str());
+        ok = false;
+    }
+    return true;
 }
 
 /// Runs a pipeline over m, verifying after each pass; prints the error and returns false on
@@ -335,9 +350,11 @@ int build_command(const std::vector<std::string>& args) {
     library_loader loader;
     link::options link_options;
     std::string pipeline = "O0";
+    std::optional<cpu> march;
+    bool march_ok = true;
     for (usize i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
-        if (pipeline_option(a, pipeline)) {
+        if (pipeline_option(a, pipeline) || march_option(a, march, march_ok)) {
             continue;
         }
         if (a == "-o" && i + 1 < args.size()) {
@@ -381,6 +398,12 @@ int build_command(const std::vector<std::string>& args) {
     if (m == nullptr) {
         std::fputs(diags.render().c_str(), stderr);
         return 1;
+    }
+    if (!march_ok) {
+        return 1;
+    }
+    if (march) {
+        m->set_cpu(*march);
     }
     if (!optimize(*m, pipeline)) {
         return 1;
@@ -522,10 +545,18 @@ int lil_command(const std::vector<std::string>& args) {
     }
     if (command == "opt") {
         std::string pipeline = "O1";
+        std::optional<cpu> march;
+        bool ok = true;
         for (usize i = 2; i < args.size(); ++i) {
-            if (!pipeline_option(args[i], pipeline)) {
+            if (!pipeline_option(args[i], pipeline) && !march_option(args[i], march, ok)) {
                 return usage();
             }
+        }
+        if (!ok) {
+            return 1;
+        }
+        if (march) {
+            m->set_cpu(*march);
         }
         if (!optimize(*m, pipeline)) {
             return 1;

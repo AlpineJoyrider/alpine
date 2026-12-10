@@ -2,6 +2,7 @@
 
 #include "alpine/x86/x86.hpp"
 
+#include <algorithm>
 #include <optional>
 
 namespace alpine::x86 {
@@ -19,6 +20,8 @@ std::unexpected<std::string> fail(std::string message) {
 struct packed_info {
     u8 prefix;
     u8 opcode;
+    /// One source (the r/m operand): VEX encodes no first source for it.
+    bool unary = false;
 };
 
 std::optional<packed_info> packed(op o) {
@@ -84,9 +87,9 @@ std::optional<packed_info> packed(op o) {
     case op::divpd:
         return packed_info{0x66, 0x5e};
     case op::cvtdq2ps:
-        return packed_info{0, 0x5b};
+        return packed_info{0, 0x5b, true};
     case op::cvttps2dq:
-        return packed_info{0xf3, 0x5b};
+        return packed_info{0xf3, 0x5b, true};
     default:
         return std::nullopt;
     }
@@ -170,6 +173,9 @@ public:
     std::expected<void, std::string> instruction(const mir::instr& i) {
         usize start = code.size();
         pending_pc_ = std::nullopt;
+        wide_ = std::ranges::any_of(i.ops, [](const operand& o) {
+            return (o.kind == operand_kind::reg_ref || o.kind == operand_kind::mem) && o.size == 32;
+        });
         auto result = dispatch(i);
         if (!result) {
             code.resize(start);
@@ -183,8 +189,13 @@ public:
         return {};
     }
 
+    /// Encode SSE instructions with VEX prefixes (set for functions that use ymm registers).
+    bool vex = false;
+
 private:
     std::optional<usize> pending_pc_;
+    /// Whether the instruction being encoded has a 32-byte operand: VEX.L = 1.
+    bool wide_ = false;
 
     void byte(u8 b) { code.push_back(b); }
     void imm(i64 v, u8 size) {
@@ -204,10 +215,27 @@ private:
         if (size == 2) {
             byte(0x66);
         }
-        u8 rex = 0;
+        auto bits = rex_bits(reg_field, reg_field_is_reg, rm_op);
+        if (!bits) {
+            return std::unexpected(bits.error());
+        }
+        u8 rex = *bits;
         if (size == 8 && !no_w) {
             rex |= 0x08;
         }
+        if (rex != 0 || force_rex || needs_rex_for_byte(rm_op)) {
+            byte(0x40 | rex);
+        }
+        for (u8 b : opcode) {
+            byte(b);
+        }
+        return modrm(reg_field, rm_op);
+    }
+
+    /// The REX.R, REX.X and REX.B bits for reg_field and the r/m operand.
+    static std::expected<u8, std::string> rex_bits(u8 reg_field, bool reg_field_is_reg,
+                                                   const operand& rm_op) {
+        u8 rex = 0;
         if (reg_field_is_reg && reg_field >= 8) {
             rex |= 0x04;
         }
@@ -232,12 +260,10 @@ private:
         } else {
             return fail("expected a register or memory operand");
         }
-        if (rex != 0 || force_rex || needs_rex_for_byte(rm_op)) {
-            byte(0x40 | rex);
-        }
-        for (u8 b : opcode) {
-            byte(b);
-        }
+        return rex;
+    }
+
+    std::expected<void, std::string> modrm(u8 reg_field, const operand& rm_op) {
         u8 r = reg_field & 7;
         if (rm_op.kind == operand_kind::reg_ref) {
             byte(static_cast<u8>(0xc0 | (r << 3) | (hw(rm_op.r) & 7)));
@@ -301,13 +327,61 @@ private:
         }
     }
 
-    /// An SSE instruction: mandatory prefix (0 for none), REX, 0F opcode, ModRM.
+    /// The opcode maps: 0F, 0F 38 and 0F 3A, numbered as VEX numbers them.
+    static constexpr u8 map_0f = 1;
+    static constexpr u8 map_0f38 = 2;
+    static constexpr u8 map_0f3a = 3;
+    /// No first source register: VEX.vvvv is 1111.
+    static constexpr u8 no_source = 0xff;
+
+    /// An SSE instruction: mandatory prefix (0 for none), REX, the opcode in its map, ModRM.
+    /// With VEX (in a function that uses ymm registers, or for a 32-byte operand) the prefix,
+    /// REX bits and map go into a VEX prefix, and source (a register number, or no_source)
+    /// into VEX.vvvv: for the two-operand forms it is the destination, which is also the
+    /// first source.
     std::expected<void, std::string> sse(u8 prefix, u8 opcode, u8 reg_field, const operand& rm_op,
-                                         bool w) {
+                                         bool w, u8 source = no_source, u8 map = map_0f,
+                                         bool reg_field_is_reg = true) {
+        if (vex || wide_) {
+            return vex_rm(prefix, map, opcode, reg_field, reg_field_is_reg, rm_op, w, source);
+        }
         if (prefix != 0) {
             byte(prefix);
         }
-        return rm({0x0f, opcode}, reg_field, true, rm_op, w ? 8 : 4);
+        if (map == map_0f38) {
+            return rm({0x0f, 0x38, opcode}, reg_field, reg_field_is_reg, rm_op, w ? 8 : 4);
+        }
+        if (map == map_0f3a) {
+            return rm({0x0f, 0x3a, opcode}, reg_field, reg_field_is_reg, rm_op, w ? 8 : 4);
+        }
+        return rm({0x0f, opcode}, reg_field, reg_field_is_reg, rm_op, w ? 8 : 4);
+    }
+
+    /// A VEX-encoded instruction: the two-byte form (C5) where it can say everything, else
+    /// the three-byte form (C4). VEX.L is set for a 32-byte operand.
+    std::expected<void, std::string> vex_rm(u8 prefix, u8 map, u8 opcode, u8 reg_field,
+                                            bool reg_field_is_reg, const operand& rm_op, bool w,
+                                            u8 source) {
+        auto bits = rex_bits(reg_field, reg_field_is_reg, rm_op);
+        if (!bits) {
+            return std::unexpected(bits.error());
+        }
+        u8 pp = prefix == 0x66 ? 1 : prefix == 0xf3 ? 2 : prefix == 0xf2 ? 3 : 0;
+        u8 vvvv = static_cast<u8>(~(source == no_source ? 0 : source) & 15);
+        u8 tail = static_cast<u8>((vvvv << 3) | (wide_ ? 4 : 0) | pp);
+        bool r = (*bits & 0x04) != 0;
+        bool x = (*bits & 0x02) != 0;
+        bool b = (*bits & 0x01) != 0;
+        if (map == map_0f && !w && !x && !b) {
+            byte(0xc5);
+            byte(static_cast<u8>((r ? 0 : 0x80) | tail));
+        } else {
+            byte(0xc4);
+            byte(static_cast<u8>((r ? 0 : 0x80) | (x ? 0 : 0x40) | (b ? 0 : 0x20) | map));
+            byte(static_cast<u8>((w ? 0x80 : 0) | tail));
+        }
+        byte(opcode);
+        return modrm(reg_field, rm_op);
     }
 
     std::expected<void, std::string> expect_xmm_dst(const mir::instr& i) {
@@ -596,7 +670,8 @@ private:
             }
             u8 prefix = o == op::cmpps ? 0 : 0x66;
             u8 opcode = o == op::pshufd ? 0x70 : 0xc2;
-            if (auto r = sse(prefix, opcode, hw(i.ops[0].r), i.ops[1], false); !r) {
+            u8 source = o == op::pshufd ? no_source : hw(i.ops[0].r);
+            if (auto r = sse(prefix, opcode, hw(i.ops[0].r), i.ops[1], false, source); !r) {
                 return r;
             }
             imm(i.ops[2].imm, 1);
@@ -617,9 +692,11 @@ private:
                 i.ops[1].kind != operand_kind::imm) {
                 return fail(std::string(op_name(o)) + " needs xmm, imm8");
             }
+            // VEX puts the destination in vvvv and shifts the r/m operand: the same register.
             shift_info s = *packed_shift(o);
-            byte(0x66);
-            if (auto r = rm({0x0f, s.opcode}, s.digit, false, i.ops[0], 4); !r) {
+            if (auto r =
+                    sse(0x66, s.opcode, s.digit, i.ops[0], false, hw(i.ops[0].r), map_0f, false);
+                !r) {
                 return r;
             }
             imm(i.ops[1].imm, 1);
@@ -642,6 +719,65 @@ private:
             imm(i.ops[2].imm, 1);
             return {};
         }
+        case op::pmulld:
+            if (auto r = expect_xmm_dst(i); !r) {
+                return r;
+            }
+            return sse(0x66, 0x40, hw(i.ops[0].r), i.ops[1], false, hw(i.ops[0].r), map_0f38);
+        case op::vpbroadcastb:
+        case op::vpbroadcastw:
+        case op::vpbroadcastd:
+        case op::vpbroadcastq: {
+            if (auto r = expect_xmm_dst(i); !r) {
+                return r;
+            }
+            u8 opcode = o == op::vpbroadcastb   ? 0x78
+                        : o == op::vpbroadcastw ? 0x79
+                        : o == op::vpbroadcastd ? 0x58
+                                                : 0x59;
+            return vex_rm(0x66, map_0f38, opcode, hw(i.ops[0].r), true, i.ops[1], false, no_source);
+        }
+        case op::vextracti128: {
+            // vextracti128 xmm/m128, ymm, imm8: the source in ModRM.reg.
+            if (auto r = expect_ops(i, 3); !r) {
+                return r;
+            }
+            const operand& src = i.ops[1];
+            if (src.kind != operand_kind::reg_ref || !is_xmm(src.r) ||
+                i.ops[2].kind != operand_kind::imm) {
+                return fail("vextracti128 needs xmm/m128, ymm, imm8");
+            }
+            wide_ = true;
+            if (auto r = vex_rm(0x66, map_0f3a, 0x39, hw(src.r), true, i.ops[0], false, no_source);
+                !r) {
+                return r;
+            }
+            imm(i.ops[2].imm, 1);
+            return {};
+        }
+        case op::vinserti128: {
+            // vinserti128 ymm, ymm, xmm/m128, imm8 with the destination as the first source.
+            if (auto r = expect_ops(i, 3); !r) {
+                return r;
+            }
+            if (i.ops[0].kind != operand_kind::reg_ref || !is_xmm(i.ops[0].r) ||
+                i.ops[2].kind != operand_kind::imm) {
+                return fail("vinserti128 needs ymm, xmm/m128, imm8");
+            }
+            wide_ = true;
+            if (auto r = vex_rm(0x66, map_0f3a, 0x38, hw(i.ops[0].r), true, i.ops[1], false,
+                                hw(i.ops[0].r));
+                !r) {
+                return r;
+            }
+            imm(i.ops[2].imm, 1);
+            return {};
+        }
+        case op::vzeroupper:
+            byte(0xc5);
+            byte(0xf8);
+            byte(0x77);
+            return {};
         case op::movq:
             return sse_move(i);
         case op::addf:
@@ -652,7 +788,8 @@ private:
                 return r;
             }
             u8 opcode = o == op::addf ? 0x58 : o == op::subf ? 0x5c : o == op::mulf ? 0x59 : 0x5e;
-            return sse(i.ops[0].size == 4 ? 0xf3 : 0xf2, opcode, hw(i.ops[0].r), i.ops[1], false);
+            return sse(i.ops[0].size == 4 ? 0xf3 : 0xf2, opcode, hw(i.ops[0].r), i.ops[1], false,
+                       hw(i.ops[0].r));
         }
         case op::ucomif:
             if (auto r = expect_xmm_dst(i); !r) {
@@ -664,7 +801,7 @@ private:
                 return r;
             }
             return sse(i.ops[0].size == 4 ? 0xf3 : 0xf2, 0x2a, hw(i.ops[0].r), i.ops[1],
-                       i.ops[1].size == 8);
+                       i.ops[1].size == 8, hw(i.ops[0].r));
         case op::cvttf2si: {
             if (auto r = expect_ops(i, 2); !r) {
                 return r;
@@ -679,13 +816,15 @@ private:
             if (auto r = expect_xmm_dst(i); !r) {
                 return r;
             }
-            return sse(i.ops[1].size == 4 ? 0xf3 : 0xf2, 0x5a, hw(i.ops[0].r), i.ops[1], false);
+            return sse(i.ops[1].size == 4 ? 0xf3 : 0xf2, 0x5a, hw(i.ops[0].r), i.ops[1], false,
+                       hw(i.ops[0].r));
         default:
             if (auto p = packed(o)) {
                 if (auto r = expect_xmm_dst(i); !r) {
                     return r;
                 }
-                return sse(p->prefix, p->opcode, hw(i.ops[0].r), i.ops[1], false);
+                return sse(p->prefix, p->opcode, hw(i.ops[0].r), i.ops[1], false,
+                           p->unary ? no_source : hw(i.ops[0].r));
             }
             return fail("cannot encode " + std::string(op_name(o)));
         }
@@ -830,6 +969,16 @@ std::expected<encoded_function, std::string> encode(const mir::function& f) {
         bool long_form = false;
     };
     emitter e;
+    // A function that uses ymm registers is all VEX: legacy SSE code after 256-bit AVX code
+    // pays for the upper halves it must keep.
+    for (const mir::block& b : f.blocks()) {
+        for (const mir::instr& i : b.instrs) {
+            e.vex = e.vex || std::ranges::any_of(i.ops, [](const operand& o) {
+                        return (o.kind == operand_kind::reg_ref || o.kind == operand_kind::mem) &&
+                               o.size == 32;
+                    });
+        }
+    }
     std::vector<item> items;
     std::vector<usize> block_first(f.blocks().size() + 1, 0);
     for (usize b = 0; b < f.blocks().size(); ++b) {

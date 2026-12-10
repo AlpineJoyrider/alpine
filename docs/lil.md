@@ -42,6 +42,7 @@ of that byte count (at most 16): `i5` is 1 byte, `i24` is 4 bytes, `i80` is 16 b
 ```
 module "name"
 target "x86_64-linux-gnu"
+cpu "x86-64-v3"                              ; optional: the CPU level code is made for
 
 global @counter : i32 = 0                    ; internal, mutable
 export const @msg : [3 x i8] = c"hi\00"      ; exported, read-only
@@ -54,6 +55,10 @@ export func @main() -> i32 { ... }           ; exported definition
 func @helper(i32 %x) { ... }                 ; internal, returns void
 noinline func @slow(i64 %n) -> i64 { ... }   ; never inlined
 ```
+
+`cpu` names an x86-64 microarchitecture level: `"x86-64"` (the default, SSE2), `"x86-64-v2"`,
+`"x86-64-v3"` (AVX2) or `"x86-64-v4"`. From `"x86-64-v3"` up, the vectorizers make 256-bit
+vectors and the backend keeps them in ymm registers; the program then needs a CPU with AVX2.
 
 A byte string `c"..."` can initialize a global of any type whose size (padding included) is the
 string's length, such as a struct laid out in memory: `const @p : {i8, i32} = c"\01\00\00\00\02\00\00\00"`.

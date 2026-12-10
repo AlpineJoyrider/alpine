@@ -567,12 +567,14 @@ jumps to the second body, and the second latch jumps back to the first header.
 
 ### `loop-vectorize`: loop vectorization
 
-Runs innermost loops VF trips at a time in 128-bit vectors. A candidate has one block that
+Runs innermost loops VF trips at a time in 128-bit vectors, or 256-bit ones when the module's
+CPU has AVX2 (`cpu "x86-64-v3"`, or `-march=x86-64-v3` or later). A candidate has one block that
 tests at the bottom (as `loop-rotate` leaves it), a preheader, an induction variable that steps
 by one and is compared after the step against an invariant bound (`slt`, `ult` or `ne`, either
 way round), and only that variable and reductions as header parameters. Every vector value has
-the same lane width W of 8, 16, 32 or 64 bits (integers, `f32` or `f64`), so VF is 128 / W;
-compares give masks of W-bit lanes.
+the same lane width W of 8, 16, 32 or 64 bits (integers, `f32` or `f64`), so VF is 128 / W, or
+256 / W with AVX2; compares give masks of W-bit lanes. The backend keeps masks 128 bits wide, so
+a loop with compares stays at 128 / W lanes even with AVX2.
 
 - **Addresses** stay scalar: the integer arithmetic on the induction variable that leads to
   them is copied into the vector loop for the first lane of each vector trip.
@@ -589,7 +591,8 @@ compares give masks of W-bit lanes.
 - **Reductions**: a header parameter updated only by `add`, `mul`, `and`, `or` or `xor` with
   another value (or `fadd` and `fmul` with the `reassoc` flag) accumulates VF partial results
   in a vector that starts as `<init, identity, ...>`. After the loop, shuffles that move the
-  upper half down combine them in log2(VF) steps.
+  upper half of the lanes still in use down (leaving the rest poison) combine them in log2(VF)
+  steps: with AVX2 the first is one `vextracti128`, and the others are `pshufd`.
 
 Memory dependences between trips must be absent: a store and another access through the same
 base must touch the same element in each trip (`a[i] = a[i] + 1`, not `a[i + 1] = a[i]`).
@@ -616,7 +619,7 @@ Turns groups of scalar operations in one block that do the same thing to neighbo
 into vector operations. Seeds are VF stores (VF = 128 / W for W-bit integers, `f32` or `f64`)
 to consecutive addresses: the same base and non-constant offsets, with constant offsets one
 element apart. Each store of a block starts a seed with the nearest stores to the next
-elements.
+elements. With AVX2, seeds of 256 / W stores are tried first, then seeds of 128 / W.
 
 From the stored values a tree of bundles grows through the operands, one value per lane:
 
@@ -627,7 +630,8 @@ From the stored values a tree of bundles grows through the operands, one value p
   load of the next element counts most).
 - Loads from consecutive addresses become one vector load.
 - Constants become a vector constant, one value in every lane is splatted, and anything else
-  is gathered with `insertelement`, one per lane. Bundles deeper than 12 are gathered.
+  is gathered with `insertelement`, one per lane (three instructions per lane in a 256-bit
+  vector, which the backend inserts through memory). Bundles deeper than 12 are gathered.
 
 The tree is vectorized when it has fewer instructions than the scalar code it replaces.
 Each vector instruction goes where the last scalar of its bundle was, and the vector store
