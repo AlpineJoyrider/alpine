@@ -45,11 +45,14 @@ public:
     [[nodiscard]] bool is_struct() const { return kind_ == type_kind::structure; }
     /// A union: every field starts at offset 0.
     [[nodiscard]] bool is_union() const;
+    /// A packed struct: its fields are bit fields of one integer.
+    [[nodiscard]] bool is_packed() const;
     [[nodiscard]] bool is_enum() const { return kind_ == type_kind::enumeration; }
     [[nodiscard]] bool is_function() const { return kind_ == type_kind::function; }
     [[nodiscard]] bool is_numeric() const { return is_integer() || is_float(); }
-    /// Arrays and structs: values that live in memory and are copied as a whole.
-    [[nodiscard]] bool is_aggregate() const { return is_array() || is_struct(); }
+    /// Arrays, structs and unions: values that live in memory and are copied as a whole.
+    /// Packed structs are not aggregates: they are stored and passed like integers.
+    [[nodiscard]] bool is_aggregate() const { return is_array() || (is_struct() && !is_packed()); }
     /// A type a variable, field or element can have.
     [[nodiscard]] bool is_object() const {
         return !is_void() && !is_never() && !is_function() && !is_error();

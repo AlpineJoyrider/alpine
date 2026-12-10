@@ -277,13 +277,17 @@ struct field_decl {
     source_location location;
     type_expr* type_syntax = nullptr;
     const type* ty = nullptr; ///< Set by the checker.
+    u32 bit_offset = 0;       ///< Set by the checker in packed structs: the lowest bit.
 };
 
-/// A struct, or a union when is_union is set.
+/// A struct, or a union when is_union is set. A packed struct's fields are bit fields of one
+/// integer, the first field in the lowest bits.
 struct struct_decl final : decl {
     struct_decl(source_location l, std::string_view n) : decl(decl_kind::structure, l, n) {}
     std::vector<field_decl> fields;
     bool is_union = false;
+    bool is_packed = false;
+    u32 bit_width = 0; ///< Set by the checker for packed structs: the sum of the field widths.
     const type* ty = nullptr; ///< Set by the checker.
     /// Set by the checker once the field types are known; used to find recursive structs.
     enum class state : u8 { unresolved, resolving, resolved } status = state::unresolved;

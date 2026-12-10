@@ -139,7 +139,8 @@ private:
         switch (d->kind) {
         case decl_kind::structure: {
             const auto* s = static_cast<const struct_decl*>(d);
-            out_ += (s->is_union ? "union " : "struct ") + std::string(s->name) + " {\n";
+            out_ += s->is_union ? "union " : s->is_packed ? "packed struct " : "struct ";
+            out_ += std::string(s->name) + " {\n";
             for (const field_decl& f : s->fields) {
                 out_ += "    ";
                 print_type(f.type_syntax);

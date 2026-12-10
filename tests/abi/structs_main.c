@@ -20,6 +20,7 @@ typedef union { float v[3]; int64_t n; } U3;
 typedef struct { int32_t tag; UF u; } SU;
 typedef union { int32_t v[5]; int64_t n; } UBig;
 typedef uint8_t Mode;
+typedef uint16_t PK;
 
 I2 swap_i2(I2 s);
 D2 scale_d2(D2 s, double k);
@@ -38,6 +39,7 @@ U3 rev_u3(U3 u);
 SU su(SU s);
 UBig ubig(UBig u);
 Mode flip(Mode m);
+PK pk(PK p, int32_t k);
 int64_t many(I2 a, I2 b, I2 c, I2 d, I2 e, I2 f, I2 g, Mixed h);
 double many_d(D2 a, D2 b, D2 c, D2 d, D2 e, double x);
 int32_t call_c(void);
@@ -100,6 +102,7 @@ int main(void) {
     UBig ub = ubig((UBig){.v = {1, 2, 3, 4, 5}});
     CHECK(19, ub.v[0] == 5 && ub.v[2] == 3 && ub.v[4] == 1);
     CHECK(20, flip(7) == 0 && flip(0) == 7);
+    CHECK(21, pk(0x1232, 5) == 0x1283);
     I2 z = {0, 0};
     CHECK(12, many(z, z, z, z, z, z, (I2){3, 0}, (Mixed){100, 2.5}) == 3102);
     D2 one = {1, 0};

@@ -6,6 +6,7 @@
 #include "alpine/lil/dominators.hpp"
 #include "alpine/lil/verifier.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -82,6 +83,9 @@ private:
         case type_kind::array:
             return t_.array(lil_type(t->element()), t->count());
         case type_kind::structure: {
+            if (t->is_packed()) {
+                return t_.integer(t->decl()->bit_width);
+            }
             std::vector<const lil::type*> fields;
             for (const field_decl& f : t->decl()->fields) {
                 fields.push_back(lil_type(f.ty));
@@ -186,10 +190,25 @@ private:
             return intrinsic_constant(e->as<intrinsic_expr>());
         case expr_kind::field:
             return enum_constant(e->as<field_expr>());
+        case expr_kind::aggregate:
+            return m_.get_int(lil_type(t), packed_constant(e->as<aggregate_expr>()));
         default:
             break;
         }
         ALPINE_UNREACHABLE("not a constant expression");
+    }
+
+    /// The bits of a constant packed struct literal.
+    apint packed_constant(const aggregate_expr& a) {
+        const struct_decl* d = a.ty->decl();
+        apint bits = apint::zero(d->bit_width);
+        for (const auto& element : a.elements) {
+            const field_decl& f = d->fields[element.index];
+            lil::value* v = constant(element.value, f.ty);
+            apint field = static_cast<lil::constant_int*>(v)->get();
+            bits = bits.bit_or(field.zext(d->bit_width).shl(f.bit_offset));
+        }
+        return bits;
     }
 
     lil::value* intrinsic_constant(const intrinsic_expr& i) {
@@ -200,7 +219,7 @@ private:
 
     /// Writes the bytes of a constant into a global's initializer.
     void encode(std::string& out, u64 offset, const type* t, const expr* e) {
-        if (e->kind == expr_kind::aggregate) {
+        if (e->kind == expr_kind::aggregate && !t->is_packed()) {
             const auto& a = e->as<aggregate_expr>();
             for (const auto& element : a.elements) {
                 if (t->is_array()) {
@@ -448,6 +467,21 @@ private:
 
     void lower_assign(const assign_stmt& a) {
         const type* t = a.target->ty;
+        if (is_packed_field(a.target)) {
+            if (!a.compound) {
+                lil::value* v = value_as(a.value, t);
+                if (!a.value->ty->is_never()) {
+                    write_packed(read_packed(a.target->as<field_expr>()), v);
+                }
+                return;
+            }
+            packed_place p = read_packed(a.target->as<field_expr>());
+            lil::value* rhs = a.op == binary_op::shl || a.op == binary_op::shr
+                                  ? value(a.value)
+                                  : value_as(a.value, t);
+            write_packed(p, arithmetic(a.op, p.values.back(), rhs, t, a.value->ty));
+            return;
+        }
         lil::value* target = address(a.target);
         if (!a.compound) {
             store_value(target, t, a.value, true);
@@ -554,7 +588,7 @@ private:
         if (t->is_bool()) {
             return m_.get_bool(false);
         }
-        if (t->is_integer() || t->is_enum()) {
+        if (t->is_integer() || t->is_enum() || t->is_packed()) {
             return m_.get_int(lil_type(t), 0);
         }
         if (t->is_float()) {
@@ -624,6 +658,102 @@ private:
         default:
             return address(e);
         }
+    }
+
+    // -- Packed structs -----------------------------------------------------------------------
+
+    /// The struct or union a field belongs to.
+    static const type* container(const field_expr& f) {
+        return f.through_pointer ? f.base->ty->pointee() : f.base->ty;
+    }
+
+    /// Field `index` of a packed struct value: its bits, shifted down and truncated.
+    lil::value* extract(lil::value* whole, const type* s, u32 index) {
+        const struct_decl* d = s->decl();
+        const field_decl& f = d->fields[index];
+        if (f.bit_offset != 0) {
+            whole = b_.binary(opcode::lshr, whole, m_.get_int(lil_type(s), f.bit_offset));
+        }
+        const lil::type* ft = lil_type(f.ty);
+        return ft == lil_type(s) ? whole : b_.cast(opcode::trunc, whole, ft);
+    }
+
+    /// A packed struct value with field `index` replaced by v.
+    lil::value* insert(lil::value* whole, const type* s, u32 index, lil::value* v) {
+        const struct_decl* d = s->decl();
+        const field_decl& f = d->fields[index];
+        const lil::type* st = lil_type(s);
+        u32 bits = d->bit_width;
+        u32 field_bits = lil_type(f.ty)->integer_width();
+        if (field_bits == bits) {
+            return v;
+        }
+        apint mask = apint::all_ones(field_bits).zext(bits).shl(f.bit_offset).bit_not();
+        lil::value* kept = b_.binary(opcode::and_, whole, m_.get_int(st, mask));
+        lil::value* wide = b_.cast(opcode::zext, v, st);
+        if (f.bit_offset != 0) {
+            wide = b_.binary(opcode::shl, wide, m_.get_int(st, f.bit_offset));
+        }
+        return b_.binary(opcode::or_, kept, wide);
+    }
+
+    /// A field of a packed struct as a place: the address of the integer that holds it, and
+    /// the fields from that integer's struct down to this one (packed structs may nest).
+    struct packed_place {
+        lil::value* address = nullptr;
+        const type* root = nullptr;
+        std::vector<const field_expr*> chain;
+        std::vector<lil::value*> values; ///< The root's value, then each field's value in turn.
+    };
+
+    static bool is_packed_field(const expr* e) {
+        return e->kind == expr_kind::field && !e->as<field_expr>().enum_member &&
+               container(e->as<field_expr>())->is_packed();
+    }
+
+    /// Finds the stored integer (evaluating the base expression once) and reads it.
+    packed_place read_packed(const field_expr& f) {
+        packed_place p;
+        const field_expr* cur = &f;
+        while (true) {
+            p.chain.push_back(cur);
+            if (cur->through_pointer) {
+                p.address = value(cur->base);
+                p.root = container(*cur);
+                break;
+            }
+            if (is_packed_field(cur->base)) {
+                cur = &cur->base->as<field_expr>();
+                continue;
+            }
+            p.address = address(cur->base);
+            p.root = cur->base->ty;
+            break;
+        }
+        std::ranges::reverse(p.chain);
+        p.values.push_back(b_.load(lil_type(p.root), p.address));
+        for (const field_expr* field : p.chain) {
+            p.values.push_back(extract(p.values.back(), container(*field), field->field_index));
+        }
+        return p;
+    }
+
+    /// Writes v as the innermost field of a place read by read_packed.
+    void write_packed(const packed_place& p, lil::value* v) {
+        for (usize i = p.chain.size(); i-- > 0;) {
+            v = insert(p.values[i], container(*p.chain[i]), p.chain[i]->field_index, v);
+        }
+        b_.store(v, p.address);
+    }
+
+    lil::value* packed_literal(const aggregate_expr& a) {
+        lil::value* result = m_.get_int(lil_type(a.ty), 0);
+        for (const auto& element : a.elements) {
+            const type* ft = a.ty->decl()->fields[element.index].ty;
+            lil::value* v = value_as(element.value, ft);
+            result = insert(result, a.ty, element.index, v);
+        }
+        return result;
     }
 
     // -- Places -------------------------------------------------------------------------------
@@ -706,17 +836,27 @@ private:
             return binary(e->as<binary_expr>());
         case expr_kind::call:
             return call(e->as<call_expr>(), nullptr);
-        case expr_kind::field:
-            if (e->as<field_expr>().enum_member) {
-                return enum_constant(e->as<field_expr>());
+        case expr_kind::field: {
+            const auto& f = e->as<field_expr>();
+            if (f.enum_member) {
+                return enum_constant(f);
+            }
+            if (const type* s = container(f); s->is_packed()) {
+                lil::value* whole =
+                    f.through_pointer ? b_.load(lil_type(s), value(f.base)) : value(f.base);
+                return extract(whole, s, f.field_index);
             }
             return b_.load(lil_type(e->ty), address(e));
+        }
         case expr_kind::index:
         case expr_kind::deref:
             return b_.load(lil_type(e->ty), address(e));
         case expr_kind::cast:
             return cast(e->as<cast_expr>());
         case expr_kind::aggregate:
+            if (e->ty->is_packed()) {
+                return packed_literal(e->as<aggregate_expr>());
+            }
             return aggregate_address(e);
         case expr_kind::intrinsic: {
             const auto& i = e->as<intrinsic_expr>();

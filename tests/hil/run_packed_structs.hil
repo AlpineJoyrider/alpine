@@ -1,0 +1,95 @@
+// RUN: run main
+// Packed structs are bit fields of one integer, the first field in the lowest bits.
+
+extern void print_i64(i64 v);
+
+enum Mode : u2 { off, read, write, both }
+
+packed struct Header {   // 16 bits: stored like a u16
+    u4 version;
+    Mode mode;
+    bool urgent;
+    i9 delta;
+}
+
+packed struct Inner { u3 a; u5 b; }
+
+packed struct Outer {
+    bool flag;
+    Inner inner;         // bits 1 to 8
+    u7 rest;
+}
+
+struct Holder {
+    u8 before;
+    Header header;
+    [2]Outer pairs;
+}
+
+Header make(i9 delta) {
+    return Header{version: 3, mode: Mode.write, delta: delta};
+}
+
+void bump(^Header h) {
+    h.version += 1;
+    h.delta -= 2;
+}
+
+const Header fixed = Header{version: 15, mode: Mode.both, urgent: true, delta: -1};
+Holder holder;
+
+i32 calls = 0;
+usize index() {
+    calls += 1;
+    return 1;
+}
+
+export i32 main() {
+    Header h = make(-5);
+    print_i64(h.version as i64 * 100 + h.mode as i64 * 10 + h.urgent as i64);
+    print_i64(h.delta as i64);
+    print_i64(h as u16 as i64);                  // 3 | 2 << 4 | -5 << 7
+    bump(&h);
+    print_i64(h.version as i64 * 1000 + h.delta as i64);
+    h.urgent = true;
+    h.delta = 255;
+    print_i64(h as u16 as i64);
+    print_i64(fixed as u16 as i64);
+    print_i64(@sizeof(Header) as i64 * 10 + @sizeof(Outer) as i64);
+
+    Header raw = 0xffff as u16 as Header;
+    print_i64(raw.delta as i64 * 100 + raw.mode as i64);
+    print_i64((raw == fixed) as i64);
+    raw.delta = 0;
+    print_i64((raw == fixed) as i64);
+
+    // Nested packed structs and a packed struct inside a plain one.
+    Outer o = Outer{flag: true, inner: Inner{a: 5, b: 17}, rest: 99};
+    o.inner.b = 30;
+    o.inner.a += 1;
+    print_i64(o.inner.a as i64 * 100 + o.inner.b as i64);
+    print_i64(o as u16 as i64);
+    holder.pairs[index()].inner.b = 9;          // index() runs once
+    holder.pairs[index()].rest += 3;
+    holder.header.mode = Mode.read;
+    print_i64(calls as i64);
+    print_i64(holder.pairs[1] as u16 as i64);
+    print_i64(holder.header as u16 as i64);
+    return 0;
+}
+
+// CHECK: print: 320
+// CHECK-NEXT: print: -5
+// CHECK-NEXT: print: 64931
+// CHECK-NEXT: print: 3993
+// CHECK-NEXT: print: 32740
+// CHECK-NEXT: print: 65535
+// CHECK-NEXT: print: 22
+// CHECK-NEXT: print: -97
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 630
+// CHECK-NEXT: print: 51181
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: print: 1680
+// CHECK-NEXT: print: 16

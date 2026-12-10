@@ -2,6 +2,7 @@
 
 #include "alpine/hil/parser.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -278,8 +279,54 @@ private:
             f.ty = resolve_value(f.type_syntax, "a field");
             ok = ok && !f.ty->is_error();
         }
+        if (ok && s->is_packed) {
+            ok = lay_out_packed(s);
+        }
         s->status = struct_decl::state::resolved;
         s->ty = ok ? t_.structure(s) : t_.error();
+    }
+
+    /// The bits a value of t takes in a packed struct, or 0 if it cannot be a packed field.
+    static u32 packed_bits(const type* t) {
+        if (t->is_integer()) {
+            return t->width();
+        }
+        if (t->is_bool()) {
+            return 1;
+        }
+        if (t->is_enum()) {
+            return t->backing()->width();
+        }
+        if (t->is_packed()) {
+            return t->decl()->bit_width;
+        }
+        return 0;
+    }
+
+    /// Gives each field of a packed struct its bits, the first field in the lowest ones.
+    bool lay_out_packed(struct_decl* s) {
+        u64 offset = 0;
+        bool ok = true;
+        for (field_decl& f : s->fields) {
+            u32 bits = packed_bits(f.ty);
+            if (bits == 0) {
+                error(
+                    f.type_syntax->location,
+                    "a packed struct field must be an integer, bool, enum or packed struct, not " +
+                        quote(f.ty));
+                ok = false;
+                continue;
+            }
+            f.bit_offset = static_cast<u32>(std::min<u64>(offset, 65535));
+            offset += bits;
+        }
+        if (ok && offset > 65535) {
+            error(s->location, "packed struct '" + std::string(s->name) + "' has " +
+                                   std::to_string(offset) + " bits; the limit is 65535");
+            ok = false;
+        }
+        s->bit_width = static_cast<u32>(offset);
+        return ok;
     }
 
     /// Resolves an enum's backing type and the values of its members.
@@ -638,6 +685,14 @@ private:
         }
     }
 
+    static bool is_packed_field(const field_expr& f) {
+        if (f.enum_member || f.base->ty == nullptr) {
+            return false;
+        }
+        const type* s = f.through_pointer ? f.base->ty->pointee() : f.base->ty;
+        return s->is_packed();
+    }
+
     const type* check_unary(unary_expr& u, const type* expected) {
         if (u.op == unary_op::neg && u.operand->kind == expr_kind::int_literal) {
             auto& lit = u.operand->as<int_literal_expr>();
@@ -650,6 +705,11 @@ private:
                 return t;
             }
             place_info p = place_of(u.operand);
+            if (u.operand->kind == expr_kind::field &&
+                is_packed_field(u.operand->as<field_expr>())) {
+                error(u.location, "cannot take the address of a field of a packed struct");
+                return t_.error();
+            }
             if (!p.is_place && u.operand->kind == expr_kind::name) {
                 error(u.location,
                       "'" + std::string(u.operand->as<name_expr>().name) +
@@ -744,7 +804,7 @@ private:
         if (comparison) {
             bool ordered = b.op != binary_op::eq && b.op != binary_op::ne;
             if (common->is_numeric() || common->is_pointer() || common->is_enum() ||
-                (!ordered && common->is_bool())) {
+                (!ordered && (common->is_bool() || common->is_packed()))) {
                 return t_.boolean();
             }
             error(b.location, "values of type " + quote(common) + " cannot be compared with '" +
@@ -885,10 +945,23 @@ private:
                  from->is_enum();
         } else if (to->is_enum()) {
             ok = from->is_integer();
+        }
+        // A packed struct and an integer of the same width convert bit for bit.
+        if (to->is_packed() && from->is_integer()) {
+            ok = from->width() == to->decl()->bit_width;
+        } else if (from->is_packed() && to->is_integer()) {
+            ok = to->width() == from->decl()->bit_width;
         } else if (to->is_float()) {
             ok = from->is_integer() || from->is_float();
         } else if (to->is_pointer()) {
             ok = from->is_pointer() || from->is_integer();
+        }
+        if (!ok && (from->is_packed() || to->is_packed())) {
+            const type* packed = from->is_packed() ? from : to;
+            error(c.location, "cannot cast " + quote(from) + " to " + quote(to) + "; " +
+                                  quote(packed) + " converts only to and from integers of its " +
+                                  std::to_string(packed->decl()->bit_width) + " bits");
+            return t_.error();
         }
         if (!ok) {
             error(c.location, "cannot cast " + quote(from) + " to " + quote(to));
@@ -905,7 +978,7 @@ private:
             }
             return t;
         }
-        if (!t->is_aggregate()) {
+        if (!t->is_aggregate() && !t->is_packed()) {
             error(a.location, "only structs, unions and arrays can be written as literals with "
                               "'{', not " +
                                   quote(t));
