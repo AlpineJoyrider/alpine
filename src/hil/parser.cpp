@@ -1122,7 +1122,7 @@ private:
         const token& t = advance();
         std::string_view name = t.text.substr(1);
         std::optional<intrinsic_kind> kind;
-        for (u8 k = 0; k <= static_cast<u8>(intrinsic_kind::va_end); ++k) {
+        for (u8 k = 0; k <= static_cast<u8>(intrinsic_kind::cpu_has); ++k) {
             if (intrinsic_name(static_cast<intrinsic_kind>(k)) == name) {
                 kind = static_cast<intrinsic_kind>(k);
             }

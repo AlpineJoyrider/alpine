@@ -1,0 +1,17 @@
+// RUN: fail
+// @cpu_has errors.
+
+bool at_start = @cpu_has(avx2);
+
+export i32 main() {
+    bool a = @cpu_has(avx3);
+    bool b = @cpu_has("avx2");
+    bool c = @cpu_has(avx2, fma);
+    @cpu_has(sse2);
+    return 0;
+}
+// CHECK: 4:17: error: a global's initializer must be a constant
+// CHECK: 7:23: error: unknown CPU feature 'avx3'; @cpu_has knows sse2, sse3, ssse3, sse4_1, sse4_2, popcnt, cx16, avx, avx2, fma, f16c, bmi1, bmi2, lzcnt, movbe, avx512f, avx512bw, avx512cd, avx512dq, avx512vl, aes, pclmul, rdrand, sha
+// CHECK: 8:14: error: @cpu_has takes one feature name, as in @cpu_has(avx2)
+// CHECK: 9:14: error: @cpu_has takes one feature name, as in @cpu_has(avx2)
+// CHECK: 10:5: error: this expression has no effect

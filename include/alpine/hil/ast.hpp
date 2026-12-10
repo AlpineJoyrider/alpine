@@ -6,6 +6,7 @@
 #include "alpine/support/source.hpp"
 #include "alpine/target/triple.hpp"
 
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -255,7 +256,22 @@ enum class intrinsic_kind : u8 {
     va_start, ///< @va_start(list): list reaches the first variadic argument
     va_arg,   ///< @va_arg(T, list): the next variadic argument, as a T
     va_end,   ///< @va_end(list): done with list
+    cpu_has,  ///< @cpu_has(avx2): whether the CPU running the program has the feature
 };
+
+/// Where cpuid reports a CPU feature that @cpu_has can test.
+struct cpu_feature {
+    std::string_view name;
+    u8 level;    ///< The x86-64 level that guarantees it (1 to 4), or 0 if none does.
+    u32 leaf;    ///< cpuid leaf (the subleaf is 0).
+    u8 reg;      ///< 0 eax, 1 ebx, 2 ecx, 3 edx.
+    u8 bit;      ///< The bit in that register.
+    u8 os_state; ///< 0, or 1 if the OS must save AVX state, 2 if AVX-512 state.
+};
+
+/// The features @cpu_has knows, in a fixed order (their index is their bit in the runtime
+/// feature mask).
+[[nodiscard]] std::span<const cpu_feature> cpu_features();
 
 /// The name after '@'.
 [[nodiscard]] std::string_view intrinsic_name(intrinsic_kind k);

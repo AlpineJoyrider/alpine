@@ -249,6 +249,8 @@ std::string_view intrinsic_name(intrinsic_kind k) {
         return "va_arg";
     case intrinsic_kind::va_end:
         return "va_end";
+    case intrinsic_kind::cpu_has:
+        return "cpu_has";
     }
     ALPINE_UNREACHABLE("bad intrinsic");
 }
@@ -256,6 +258,24 @@ std::string_view intrinsic_name(intrinsic_kind k) {
 bool intrinsic_takes_type(intrinsic_kind k) {
     return k == intrinsic_kind::size_of || k == intrinsic_kind::align_of ||
            k == intrinsic_kind::splat || k == intrinsic_kind::va_arg;
+}
+
+std::span<const cpu_feature> cpu_features() {
+    static constexpr cpu_feature table[] = {
+        {"sse2", 1, 1, 3, 26, 0},     {"sse3", 2, 1, 2, 0, 0},
+        {"ssse3", 2, 1, 2, 9, 0},     {"sse4_1", 2, 1, 2, 19, 0},
+        {"sse4_2", 2, 1, 2, 20, 0},   {"popcnt", 2, 1, 2, 23, 0},
+        {"cx16", 2, 1, 2, 13, 0},     {"avx", 3, 1, 2, 28, 1},
+        {"avx2", 3, 7, 1, 5, 1},      {"fma", 3, 1, 2, 12, 1},
+        {"f16c", 3, 1, 2, 29, 1},     {"bmi1", 3, 7, 1, 3, 0},
+        {"bmi2", 3, 7, 1, 8, 0},      {"lzcnt", 3, 0x80000001, 2, 5, 0},
+        {"movbe", 3, 1, 2, 22, 0},    {"avx512f", 4, 7, 1, 16, 2},
+        {"avx512bw", 4, 7, 1, 30, 2}, {"avx512cd", 4, 7, 1, 28, 2},
+        {"avx512dq", 4, 7, 1, 17, 2}, {"avx512vl", 4, 7, 1, 31, 2},
+        {"aes", 0, 1, 2, 25, 0},      {"pclmul", 0, 1, 2, 1, 0},
+        {"rdrand", 0, 1, 2, 30, 0},   {"sha", 0, 7, 1, 29, 0},
+    };
+    return table;
 }
 
 std::string_view spelling(binary_op op) {

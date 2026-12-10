@@ -2107,10 +2107,75 @@ private:
         return {};
     }
 
+    /// @alpine.cpuid: cpuid writes eax, ebx, ecx and edx. rbx is callee-saved, so its value is
+    /// kept in a register meanwhile.
+    std::expected<void, std::string> select_cpuid(const lil::instruction& i) {
+        auto leaf = value_reg(i.call_arg(0));
+        if (!leaf) {
+            return std::unexpected(leaf.error());
+        }
+        auto subleaf = value_reg(i.call_arg(1));
+        if (!subleaf) {
+            return std::unexpected(subleaf.error());
+        }
+        u64 which = static_cast<const lil::constant_int*>(i.call_arg(2))->get().low_u64();
+        constexpr reg results[] = {rax, rbx, rcx, rdx};
+        reg kept = fresh();
+        emit(make(op::mov, {def(kept), use(rbx)}));
+        emit(make(op::mov, {def(rax, 4), use(*leaf, 4)}));
+        emit(make(op::mov, {def(rcx, 4), use(*subleaf, 4)}));
+        mir::instr c = make(op::cpuid, {});
+        c.implicit_uses = {rax, rcx};
+        c.implicit_defs = {rax, rbx, rcx, rdx};
+        emit(std::move(c));
+        reg r = fresh();
+        emit(make(op::mov, {def(r, 4), use(results[which], 4)}));
+        emit(make(op::mov, {def(rbx), use(kept)}));
+        values_[&i] = r;
+        return {};
+    }
+
+    /// @alpine.xgetbv: xgetbv reads the register ecx names into edx:eax.
+    std::expected<void, std::string> select_xgetbv(const lil::instruction& i) {
+        auto index = value_reg(i.call_arg(0));
+        if (!index) {
+            return std::unexpected(index.error());
+        }
+        emit(make(op::mov, {def(rcx, 4), use(*index, 4)}));
+        mir::instr x = make(op::xgetbv, {});
+        x.implicit_uses = {rcx};
+        x.implicit_defs = {rax, rdx};
+        emit(std::move(x));
+        reg low = fresh();
+        emit(make(op::mov, {def(low, 4), use(rax, 4)}));
+        reg r = fresh();
+        emit(make(op::mov, {def(r), use(rdx)}));
+        emit(make(op::shl, {use_def(r), imm(32, 1)}));
+        emit(make(op::or_, {use_def(r), use(low)}));
+        values_[&i] = r;
+        return {};
+    }
+
     std::expected<void, std::string> select_call(const lil::instruction& i) {
-        if (i.callee()->kind() == lil::value_kind::function &&
-            i.callee()->name() == lil::va_start_name) {
-            return select_va_start(i);
+        if (i.callee()->kind() == lil::value_kind::function) {
+            std::string_view name = i.callee()->name();
+            if (name == lil::va_start_name) {
+                return select_va_start(i);
+            }
+            if (name == lil::cpuid_name) {
+                return select_cpuid(i);
+            }
+            if (name == lil::xgetbv_name) {
+                return select_xgetbv(i);
+            }
+            if (name == lil::cpu_at_least_name) {
+                reg r = fresh();
+                bool known = module_.cpu().level >=
+                             static_cast<const lil::constant_int*>(i.call_arg(0))->get().low_u64();
+                emit(make(op::mov, {def(r, 4), imm(known ? 1 : 0, 4)}));
+                values_[&i] = r;
+                return {};
+            }
         }
         std::vector<reg> args;
         std::vector<reg> highs; // the high halves of wide arguments, or no_reg
@@ -3025,7 +3090,7 @@ std::expected<mir::module, std::string> select_instructions(const lil::module& m
         return std::unexpected(r.error());
     }
     for (const lil::function* f : m.functions()) {
-        if (f->name() != lil::va_start_name) { // built in: no symbol
+        if (!lil::is_builtin_name(f->name())) { // built-ins have no symbol
             out.symbol(f->name());
         }
     }

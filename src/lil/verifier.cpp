@@ -345,6 +345,46 @@ private:
         }
     }
 
+    /// The signatures and constant arguments of @alpine.cpuid, @alpine.xgetbv and
+    /// @alpine.cpu_at_least.
+    void check_cpu_builtin(const instruction& i, const type* sig) {
+        std::string_view name = i.callee()->name();
+        auto i32_params = [&](usize n) {
+            if (sig->params().size() != n) {
+                return false;
+            }
+            for (const type* p : sig->params()) {
+                if (!p->is_integer(32)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        auto constant_below = [&](usize arg, u64 limit) {
+            const value* v = i.call_arg(arg);
+            return v->kind() == value_kind::constant_int &&
+                   static_cast<const constant_int*>(v)->get().ult(apint(32, limit));
+        };
+        if (name == cpuid_name) {
+            if (!i32_params(3) || !sig->return_type()->is_integer(32)) {
+                fail(i, "'@" + std::string(name) + "' takes three i32 and returns i32");
+            } else if (!constant_below(2, 4)) {
+                fail(i,
+                     "the register of '@" + std::string(name) + "' must be a constant from 0 to 3");
+            }
+        } else if (name == xgetbv_name) {
+            if (!i32_params(1) || !sig->return_type()->is_integer(64)) {
+                fail(i, "'@" + std::string(name) + "' takes an i32 and returns i64");
+            }
+        } else if (name == cpu_at_least_name) {
+            if (!i32_params(1) || !sig->return_type()->is_bool()) {
+                fail(i, "'@" + std::string(name) + "' takes an i32 and returns i1");
+            } else if (i.call_arg(0)->kind() != value_kind::constant_int) {
+                fail(i, "the level of '@" + std::string(name) + "' must be a constant");
+            }
+        }
+    }
+
     void check_call(const function& f, const instruction& i) {
         const type* sig = i.aux_type();
         if (sig == nullptr || !sig->is_function()) {
@@ -377,6 +417,9 @@ private:
                 !sig->return_type()->is_void()) {
                 fail(i, "'@" + std::string(va_start_name) + "' takes one ptr and returns void");
             }
+        }
+        if (i.callee() != nullptr && i.callee()->kind() == value_kind::function) {
+            check_cpu_builtin(i, sig);
         }
         if (i.callee() != nullptr && i.callee()->kind() == value_kind::function) {
             const type* declared = static_cast<const function*>(i.callee())->signature();

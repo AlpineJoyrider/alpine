@@ -1,0 +1,23 @@
+// @cpu_has against the system C compiler's __builtin_cpu_supports: cpu_has_main.c compares
+// the bit each feature sets here with what the C library reports for the same CPU.
+
+export u64 features() {
+    u64 m = 0;
+    if (@cpu_has(sse2)) { m |= 1 << 0; }
+    if (@cpu_has(sse3)) { m |= 1 << 1; }
+    if (@cpu_has(ssse3)) { m |= 1 << 2; }
+    if (@cpu_has(sse4_1)) { m |= 1 << 3; }
+    if (@cpu_has(sse4_2)) { m |= 1 << 4; }
+    if (@cpu_has(popcnt)) { m |= 1 << 5; }
+    if (@cpu_has(avx)) { m |= 1 << 6; }
+    if (@cpu_has(avx2)) { m |= 1 << 7; }
+    if (@cpu_has(fma)) { m |= 1 << 8; }
+    if (@cpu_has(bmi1)) { m |= 1 << 9; }
+    if (@cpu_has(bmi2)) { m |= 1 << 10; }
+    if (@cpu_has(avx512f)) { m |= 1 << 11; }
+    if (@cpu_has(avx512bw)) { m |= 1 << 12; }
+    if (@cpu_has(avx512vl)) { m |= 1 << 13; }
+    if (@cpu_has(aes)) { m |= 1 << 14; }
+    if (@cpu_has(pclmul)) { m |= 1 << 15; }
+    return m;
+}

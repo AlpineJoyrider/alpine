@@ -72,7 +72,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
   # C ABI cross-tests against the system C compiler, when there is one.
   find_program(ALPINE_TEST_CC NAMES cc gcc clang)
   if(ALPINE_TEST_CC)
-    foreach(abi_name IN ITEMS structs variadic)
+    foreach(abi_name IN ITEMS structs variadic cpu_has)
       foreach(level IN ITEMS O0 O1 O2)
         set(abi_test abi/${abi_name}_${level})
         set(opt_flag -${level})

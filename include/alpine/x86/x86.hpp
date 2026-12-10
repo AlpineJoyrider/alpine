@@ -134,7 +134,9 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
     X(vpbroadcastq)                                                                                \
     X(vextracti128)                                                                                \
     X(vinserti128)                                                                                 \
-    X(vzeroupper)
+    X(vzeroupper)                                                                                  \
+    X(cpuid)                                                                                       \
+    X(xgetbv)
 
 /// x86-64 instructions. The operand kinds and sizes select the encoding, the way an
 /// assembler picks between forms such as "add r/m, r" and "add r/m, imm8".

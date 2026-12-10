@@ -1,0 +1,35 @@
+// RUN: run main
+// @cpu_has tests a feature of the CPU the program runs on. Features the target level
+// guarantees are known at compile time; the rest are read once with cpuid. The results here
+// hold on every x86-64 CPU, whatever its features.
+
+extern void print_i64(i64 v);
+
+i64 flag(bool b) { return b as i64; }
+
+// Each level includes the one below.
+bool implies(bool a, bool b) { return !a || b; }
+
+export i32 main() {
+    print_i64(flag(@cpu_has(sse2)));            // every x86-64 CPU
+    print_i64(flag(implies(@cpu_has(avx2), @cpu_has(avx))));
+    print_i64(flag(implies(@cpu_has(avx), @cpu_has(sse4_2) && @cpu_has(ssse3))));
+    print_i64(flag(implies(@cpu_has(avx512vl), @cpu_has(avx512f))));
+    print_i64(flag(implies(@cpu_has(fma), @cpu_has(avx))));
+    // Asking again gives the same answer.
+    print_i64(flag(@cpu_has(avx2) == @cpu_has(avx2) && @cpu_has(aes) == @cpu_has(aes)));
+    // A dispatch on a feature.
+    i64 lanes = 4;
+    if (@cpu_has(avx2)) {
+        lanes = 8;
+    }
+    print_i64(flag(lanes == 4 || lanes == 8));
+    return 0;
+}
+// CHECK: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
