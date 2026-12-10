@@ -36,7 +36,7 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | `O1` | simplification, `inline`, simplification |
 | `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes; more come in later parts of milestone 6 |
 | `O3` | the O2 pipeline with a larger inlining threshold and unrolling budget, and partial unrolling |
-| `Os`, `Oz` | the O2 pipeline without `loop-unswitch` and `loop-unroll`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
+| `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, `loop-vectorize` and `loop-unroll`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
 
 Simplification is `simplify-cfg`, `mem2reg`, `sccp`, `simplify-cfg`, `instcombine`, `cse`, `dce`,
 `simplify-cfg`. From `O2` it also has `sroa` in front of `mem2reg`, `tailcallelim` after
@@ -49,12 +49,15 @@ and out of functions, `globalopt` folds loads of globals that are never written 
 globals that are never read, and `deadargelim` removes the parameters and results that this
 leaves unused. The inliner then measures callees that are already smaller.
 
-The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, `indvars`, `loop-unroll`, then a
+The loop passes are `loop-rotate`, `licm`, `loop-unswitch`, `indvars`, `loop-vectorize`,
+`loop-unroll`, then a
 cleanup: `sccp`, `simplify-cfg`, `instcombine`, `jump-threading`, `simplify-cfg`, `gvn`, `dse`,
 and finally `loop-strength-reduce`, `dce`, `simplify-cfg`. Rotation comes first so that the
 first block of each loop runs whenever the loop does, which lets LICM move its loads out;
 unswitching comes after LICM, which may have made a condition invariant. `indvars` runs before
 unrolling so that loops it deletes are not unrolled, and the cleanup folds the unrolled copies.
+The vectorizer comes before unrolling, which would otherwise copy the body it needs to see as
+one trip; the vector loop it makes can then be unrolled.
 Strength reduction comes last, because the multiplications it replaces are what GVN and
 instcombine simplify best.
 
@@ -420,6 +423,51 @@ Innermost loops go first, so an inner loop unrolled fully can make its outer loo
 to unroll. The loop is put in loop-closed SSA form first so that each copy passes its own
 values to the exit.
 
+### `loop-vectorize`: loop vectorization
+
+Runs innermost loops VF trips at a time in 128-bit vectors. A candidate has one block that
+tests at the bottom (as `loop-rotate` leaves it), a preheader, an induction variable that steps
+by one and is compared after the step against an invariant bound (`slt`, `ult` or `ne`, either
+way round), and only that variable and reductions as header parameters. Every vector value has
+the same lane width W of 8, 16, 32 or 64 bits (integers, `f32` or `f64`), so VF is 128 / W;
+compares give masks of W-bit lanes.
+
+- **Addresses** stay scalar: the integer arithmetic on the induction variable that leads to
+  them is copied into the vector loop for the first lane of each vector trip.
+- **Loads and stores** must be consecutive: the address, walked back through `ptradd`s to an
+  invariant base, must grow by the access's own size each trip. They become vector loads and
+  stores with the scalar access's alignment.
+- **Arithmetic** becomes the same operation on vectors: `add`, `sub`, `and`, `or`, `xor`,
+  `mul` (16 and 32 bits), shifts by a constant, float arithmetic, compares, `select` on a mask
+  from a compare, `zext` and `sext` of a mask, bitcasts and `i32`/`f32` conversions. These are
+  what SSE2 does in a few instructions; anything else (64-bit multiplies, shifts by varying
+  amounts, divisions, calls, volatile accesses) leaves the loop alone. Invariant operands are
+  splatted in front of the loop, and the induction variable used as a value is carried as a
+  vector `<i, i+1, ...>`.
+- **Reductions**: a header parameter updated only by `add`, `mul`, `and`, `or` or `xor` with
+  another value (or `fadd` and `fmul` with the `reassoc` flag) accumulates VF partial results
+  in a vector that starts as `<init, identity, ...>`. After the loop, shuffles that move the
+  upper half down combine them in log2(VF) steps.
+
+Memory dependences between trips must be absent: a store and another access through the same
+base must touch the same element in each trip (`a[i] = a[i] + 1`, not `a[i + 1] = a[i]`).
+Accesses through different bases that alias analysis cannot separate are checked at run time,
+up to eight pairs: their address ranges over the whole loop must not overlap.
+
+The vector loop goes in front of the original, which runs the remaining trips:
+
+```
+preheader:      count = n - start; vector loop if start < n, count >= VF and no overlap
+vector.ph:      end = start + count rounded down to VF; splats; initial accumulators
+vector(j, ...): one vector trip; j += VF until j == end
+middle(...):    reduce; leave if count is a multiple of VF, else scalar.ph(end, reduced...)
+scalar.ph(...): the original loop from there
+```
+
+Values the loop passes out (the induction variable before or after its step, reductions and
+invariants) are computed in `middle` for the exit. The pass runs at `O2` and `O3`, not when
+optimizing for size.
+
 ### `loop-strength-reduce`: strength reduction
 
 Values that grow by a constant each trip become induction variables of their own, so the loop
@@ -494,7 +542,8 @@ Alpine at `-O0` to `-O3`, and its C version in `bench/c/` with the C compiler at
 `-O1` and `-O2`, runs every build, and prints a Markdown table of the best run times. It fails
 if any build prints a different result. The benchmarks are small programs, each stressing one
 thing: recursive calls (`fib`), integer loops (`collatz`), byte arrays in memory (`sieve`),
-floating point in nested loops (`matmul`) and structs passed by value (`particles`).
+floating point in nested loops (`matmul`), structs passed by value (`particles`) and
+element-wise loops over integer arrays that the loop vectorizer handles (`arrays`).
 
 CI runs it on every push in the `benchmarks` job, against GCC 14, and shows the table in the
 job summary. Timings are informative only; the job fails only on a wrong result.

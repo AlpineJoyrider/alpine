@@ -126,8 +126,15 @@ private:
     std::vector<u32> count_; ///< Instructions in each block.
     std::vector<std::vector<u32>> succ_;
     std::vector<bool> in_loop_;
-    std::vector<std::vector<bool>> live_in_;
-    std::vector<std::vector<bool>> live_out_;
+    /// A set of virtual register indexes, 64 to a word, for the liveness data flow.
+    struct reg_set {
+        std::vector<u64> words;
+        explicit reg_set(usize n = 0) : words((n + 63) / 64) {}
+        [[nodiscard]] bool test(usize i) const { return (words[i / 64] >> (i % 64) & 1) != 0; }
+        void set(usize i) { words[i / 64] |= u64{1} << (i % 64); }
+    };
+    std::vector<reg_set> live_in_;
+    std::vector<reg_set> live_out_;
     std::vector<interval> intervals_;
     std::map<reg, std::multimap<u32, occupant>> occupied_; ///< By start position.
     std::vector<reg> assigned_; ///< By virtual register index: physical register or none.
@@ -184,43 +191,44 @@ private:
     void liveness() {
         usize nb = f_.blocks().size();
         usize nv = f_.vreg_count();
-        std::vector<std::vector<bool>> gen(nb, std::vector<bool>(nv));
-        std::vector<std::vector<bool>> kill(nb, std::vector<bool>(nv));
+        std::vector<reg_set> gen(nb, reg_set(nv));
+        std::vector<reg_set> kill(nb, reg_set(nv));
         for (usize b = 0; b < nb; ++b) {
             for (const mir::instr& i : f_.blocks()[b].instrs) {
                 visit_regs(
                     i,
                     [&](reg r) {
-                        if (mir::is_virtual(r) && !kill[b][vindex(r)]) {
-                            gen[b][vindex(r)] = true;
+                        if (mir::is_virtual(r) && !kill[b].test(vindex(r))) {
+                            gen[b].set(vindex(r));
                         }
                     },
                     [&](reg r) {
                         if (mir::is_virtual(r)) {
-                            kill[b][vindex(r)] = true;
+                            kill[b].set(vindex(r));
                         }
                     });
             }
         }
-        live_in_.assign(nb, std::vector<bool>(nv));
-        live_out_.assign(nb, std::vector<bool>(nv));
+        live_in_.assign(nb, reg_set(nv));
+        live_out_.assign(nb, reg_set(nv));
+        usize nw = live_in_.empty() ? 0 : live_in_[0].words.size();
         for (bool changed = true; changed;) {
             changed = false;
             for (usize b = nb; b-- > 0;) {
+                std::vector<u64>& out = live_out_[b].words;
                 for (u32 s : succ_[b]) {
-                    for (usize v = 0; v < nv; ++v) {
-                        if (live_in_[s][v] && !live_out_[b][v]) {
-                            live_out_[b][v] = true;
-                            changed = true;
-                        }
+                    const std::vector<u64>& in = live_in_[s].words;
+                    for (usize w = 0; w < nw; ++w) {
+                        u64 merged = out[w] | in[w];
+                        changed = changed || merged != out[w];
+                        out[w] = merged;
                     }
                 }
-                for (usize v = 0; v < nv; ++v) {
-                    bool in = gen[b][v] || (live_out_[b][v] && !kill[b][v]);
-                    if (in && !live_in_[b][v]) {
-                        live_in_[b][v] = true;
-                        changed = true;
-                    }
+                std::vector<u64>& in = live_in_[b].words;
+                for (usize w = 0; w < nw; ++w) {
+                    u64 next = gen[b].words[w] | (out[w] & ~kill[b].words[w]);
+                    changed = changed || next != in[w];
+                    in[w] = next;
                 }
             }
         }
@@ -242,7 +250,7 @@ private:
             // range ends, or ~0 when v is not live.
             std::map<reg, u32> live_end;
             for (usize v = 0; v < nv; ++v) {
-                if (live_out_[b][v]) {
+                if (live_out_[b].test(v)) {
                     live_end[mir::first_virtual + static_cast<reg>(v)] = block_end(b);
                 }
             }

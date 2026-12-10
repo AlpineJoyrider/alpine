@@ -1,0 +1,29 @@
+// Loops over arrays of integers: element-wise arithmetic and sums, which the loop vectorizer
+// runs four 32-bit lanes at a time.
+
+extern void print_i64(i64 v);
+
+[4096]i32 xs = [4096]i32{};
+[4096]i32 ys = [4096]i32{};
+
+export i32 main() {
+    usize n = 4096;
+    for (usize i = 0; i < n; i += 1) {
+        xs[i] = ((i * 7 + 3) % 1000) as i32;
+        ys[i] = ((i * 13 + 5) % 777) as i32;
+    }
+    i64 checksum = 0;
+    for (usize round = 0; round < 40000; round += 1) {
+        i32 k = (round % 7) as i32 - 3;
+        for (usize i = 0; i < n; i += 1) {
+            ys[i] = ys[i] + xs[i] * k;
+        }
+        i32 sum = 0;
+        for (usize i = 0; i < n; i += 1) {
+            sum += ys[i] ~ xs[i];
+        }
+        checksum += sum as i64;
+    }
+    print_i64(checksum);
+    return 0;
+}

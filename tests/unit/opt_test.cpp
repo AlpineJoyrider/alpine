@@ -108,12 +108,12 @@ ALPINE_TEST(opt, parse_pipeline) {
 
     CHECK((opt::registered_passes() ==
            std::vector<std::string_view>{
-               "cse",          "dce",           "deadargelim",   "dse",
-               "globalopt",    "gvn",           "indvars",       "inline",
-               "inline-cost",  "instcombine",   "ipsccp",        "jump-threading",
-               "licm",         "loop-rotate",   "loop-simplify", "loop-strength-reduce",
-               "loop-unroll",  "loop-unswitch", "mem2reg",       "sccp",
-               "simplify-cfg", "sroa",          "tailcallelim"}));
+               "cse",         "dce",           "deadargelim",    "dse",
+               "globalopt",   "gvn",           "indvars",        "inline",
+               "inline-cost", "instcombine",   "ipsccp",         "jump-threading",
+               "licm",        "loop-rotate",   "loop-simplify",  "loop-strength-reduce",
+               "loop-unroll", "loop-unswitch", "loop-vectorize", "mem2reg",
+               "sccp",        "simplify-cfg",  "sroa",           "tailcallelim"}));
     // O2 adds SROA in front of each mem2reg, tail recursion elimination after instcombine,
     // replaces CSE with GVN and DSE, runs the interprocedural passes before the inliner (with
     // its cost model), and ends with the loop passes.
@@ -140,16 +140,17 @@ ALPINE_TEST(opt, parse_pipeline) {
         }
     }
     for (std::string_view name :
-         {"loop-rotate", "licm", "loop-unswitch", "indvars", "loop-unroll", "sccp", "simplify-cfg",
-          "instcombine", "jump-threading", "simplify-cfg", "gvn", "dse", "loop-strength-reduce",
-          "dce", "simplify-cfg"}) {
+         {"loop-rotate", "licm", "loop-unswitch", "indvars", "loop-vectorize", "loop-unroll",
+          "sccp", "simplify-cfg", "instcombine", "jump-threading", "simplify-cfg", "gvn", "dse",
+          "loop-strength-reduce", "dce", "simplify-cfg"}) {
         o2_expected.push_back(name);
     }
     CHECK(o2 == o2_expected);
-    // Os leaves out unswitching and unrolling, which grow the code.
+    // Os leaves out unswitching, vectorization and unrolling, which grow the code.
     std::vector<std::string_view> os = opt::default_pipeline(opt::level::os).pass_names();
     CHECK(std::ranges::find(os, "loop-unswitch") == os.end());
     CHECK(std::ranges::find(os, "loop-unroll") == os.end());
+    CHECK(std::ranges::find(os, "loop-vectorize") == os.end());
     CHECK(std::ranges::find(os, "licm") != os.end());
     CHECK(std::ranges::find(os, "indvars") != os.end());
 }

@@ -75,6 +75,7 @@ add_library(alpine
   src/opt/loop_rotate.cpp
   src/opt/loop_unroll.cpp
   src/opt/loop_unswitch.cpp
+  src/opt/loop_vectorize.cpp
   src/opt/loop_utils.cpp
   src/opt/loops.cpp
   src/opt/lsr.cpp

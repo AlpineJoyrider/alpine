@@ -1,0 +1,282 @@
+; RUN: opt loop-vectorize
+; The loop vectorizer on loops as loop-rotate leaves them. A sum of i32 becomes a vector
+; accumulator reduced after the loop; y[i] += x[i] * k gets a check that the two arrays do
+; not overlap, and splats k in front of the loop. Both keep the scalar loop for the last
+; trips. Loops are left alone when a trip depends on an earlier one, when values of
+; different widths would need vectors of different lengths, when a float sum may not be
+; reassociated, and when the loop calls a function.
+
+extern func @g(i32)
+
+func @sum(ptr %a, i64 %n) -> i32 {
+entry:
+    %c = icmp.sgt i64 %n, 0
+    br %c, body(0, 0), exit(0)
+body(i64 %i, i32 %acc):
+    %off = shl i64 %i, 2
+    %p = ptradd %a, i64 %off
+    %v = load i32, %p, align 4
+    %acc2 = add i32 %acc, %v
+    %i2 = add i64 %i, 1
+    %c.1 = icmp.slt i64 %i2, %n
+    br %c.1, body(%i2, %acc2), exit(%acc2)
+exit(i32 %r):
+    ret %r
+}
+
+func @saxpy(ptr %x, ptr %y, i32 %k, i64 %n) {
+entry:
+    %c = icmp.ugt i64 %n, 0
+    br %c, body(0), exit
+body(i64 %i):
+    %off = shl i64 %i, 2
+    %px = ptradd %x, i64 %off
+    %py = ptradd %y, i64 %off
+    %vx = load i32, %px, align 4
+    %vy = load i32, %py, align 4
+    %m = mul i32 %vx, %k
+    %s = add i32 %m, %vy
+    store i32 %s, %py, align 4
+    %i2 = add i64 %i, 1
+    %c.1 = icmp.ult i64 %i2, %n
+    br %c.1, body(%i2), exit
+exit:
+    ret
+}
+
+func @carried(ptr %a, i64 %n) {
+entry:
+    jmp body(0)
+body(i64 %i):
+    %off = shl i64 %i, 2
+    %p = ptradd %a, i64 %off
+    %q = ptradd %p, i64 4
+    %v = load i32, %p, align 4
+    store i32 %v, %q, align 4
+    %i2 = add i64 %i, 1
+    %c = icmp.ult i64 %i2, %n
+    br %c, body(%i2), exit
+exit:
+    ret
+}
+
+func @widths(ptr %a, ptr %b, i64 %n) {
+entry:
+    jmp body(0)
+body(i64 %i):
+    %o2 = shl i64 %i, 1
+    %o4 = shl i64 %i, 2
+    %pa = ptradd %a, i64 %o2
+    %pb = ptradd %b, i64 %o4
+    %v = load i16, %pa, align 2
+    %w = sext i16 %v to i32
+    store i32 %w, %pb, align 4
+    %i2 = add i64 %i, 1
+    %c = icmp.ult i64 %i2, %n
+    br %c, body(%i2), exit
+exit:
+    ret
+}
+
+func @ordered(ptr %a, i64 %n) -> f64 {
+entry:
+    jmp body(0, 0.0)
+body(i64 %i, f64 %acc):
+    %off = shl i64 %i, 3
+    %p = ptradd %a, i64 %off
+    %v = load f64, %p, align 8
+    %acc2 = fadd f64 %acc, %v
+    %i2 = add i64 %i, 1
+    %c = icmp.ult i64 %i2, %n
+    br %c, body(%i2, %acc2), exit(%acc2)
+exit(f64 %r):
+    ret %r
+}
+
+func @calls(ptr %a, i64 %n) {
+entry:
+    jmp body(0)
+body(i64 %i):
+    %off = shl i64 %i, 2
+    %p = ptradd %a, i64 %off
+    %v = load i32, %p, align 4
+    call void @g(i32 %v)
+    %i2 = add i64 %i, 1
+    %c = icmp.ult i64 %i2, %n
+    br %c, body(%i2), exit
+exit:
+    ret
+}
+
+; CHECK: func @sum(ptr %a, i64 %n) -> i32 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %c = icmp.sgt i64 %n, 0
+; CHECK-NEXT:     br %c, body.preheader(0, 0), exit(0)
+; CHECK-NEXT: body.preheader(i64 %i, i32 %acc):
+; CHECK-NEXT:     %0 = sub i64 %n, %i
+; CHECK-NEXT:     %1 = icmp.uge i64 %0, 4
+; CHECK-NEXT:     %2 = icmp.slt i64 %i, %n
+; CHECK-NEXT:     %3 = and i1 %1, %2
+; CHECK-NEXT:     br %3, body.vector.ph, body.scalar.ph(%i, %acc)
+; CHECK-NEXT: body.vector.ph:
+; CHECK-NEXT:     %4 = and i64 %0, 3
+; CHECK-NEXT:     %5 = sub i64 %0, %4
+; CHECK-NEXT:     %6 = add i64 %i, %5
+; CHECK-NEXT:     %7 = insertelement <4 x i32> <0, 0, 0, 0>, i32 %acc, i64 0
+; CHECK-NEXT:     jmp body.vector(%i, %7)
+; CHECK-NEXT: body.vector(i64 %vec.index, <4 x i32> %vec.acc):
+; CHECK-NEXT:     %off = shl i64 %vec.index, 2
+; CHECK-NEXT:     %p = ptradd %a, i64 %off
+; CHECK-NEXT:     %8 = load <4 x i32>, %p, align 4
+; CHECK-NEXT:     %9 = add <4 x i32> %vec.acc, %8
+; CHECK-NEXT:     %10 = add i64 %vec.index, 4
+; CHECK-NEXT:     %11 = icmp.ne i64 %10, %6
+; CHECK-NEXT:     br %11, body.vector(%10, %9), body.middle(%9)
+; CHECK-NEXT: body.middle(<4 x i32> %12):
+; CHECK-NEXT:     %13 = shufflevector <4 x i32> %12, poison, <4 x i32> <2, 3, 0, 1>
+; CHECK-NEXT:     %14 = add <4 x i32> %12, %13
+; CHECK-NEXT:     %15 = shufflevector <4 x i32> %14, poison, <4 x i32> <1, 2, 3, 0>
+; CHECK-NEXT:     %16 = add <4 x i32> %14, %15
+; CHECK-NEXT:     %17 = extractelement <4 x i32> %16, i64 0
+; CHECK-NEXT:     %18 = icmp.eq i64 %4, 0
+; CHECK-NEXT:     br %18, exit.exit(%17), body.scalar.ph(%6, %17)
+; CHECK-NEXT: body.scalar.ph(i64 %i.1, i32 %acc.1):
+; CHECK-NEXT:     jmp body(%i.1, %acc.1)
+; CHECK-NEXT: body(i64 %i.2, i32 %acc.2):
+; CHECK-NEXT:     %off.1 = shl i64 %i.2, 2
+; CHECK-NEXT:     %p.1 = ptradd %a, i64 %off.1
+; CHECK-NEXT:     %v = load i32, %p.1, align 4
+; CHECK-NEXT:     %acc2 = add i32 %acc.2, %v
+; CHECK-NEXT:     %i2 = add i64 %i.2, 1
+; CHECK-NEXT:     %c.1 = icmp.slt i64 %i2, %n
+; CHECK-NEXT:     br %c.1, body(%i2, %acc2), exit.exit(%acc2)
+; CHECK-NEXT: exit.exit(i32 %r):
+; CHECK-NEXT:     jmp exit(%r)
+; CHECK-NEXT: exit(i32 %r.1):
+; CHECK-NEXT:     ret %r.1
+; CHECK-NEXT: }
+; CHECK: func @saxpy(ptr %x, ptr %y, i32 %k, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     %c = icmp.ugt i64 %n, 0
+; CHECK-NEXT:     br %c, body.preheader(0), exit
+; CHECK-NEXT: body.preheader(i64 %i):
+; CHECK-NEXT:     %0 = sub i64 %n, %i
+; CHECK-NEXT:     %1 = icmp.uge i64 %0, 4
+; CHECK-NEXT:     %2 = icmp.ult i64 %i, %n
+; CHECK-NEXT:     %3 = and i1 %1, %2
+; CHECK-NEXT:     %off = shl i64 %i, 2
+; CHECK-NEXT:     %py = ptradd %y, i64 %off
+; CHECK-NEXT:     %off.1 = shl i64 %n, 2
+; CHECK-NEXT:     %py.1 = ptradd %y, i64 %off.1
+; CHECK-NEXT:     %4 = ptrtoint ptr %py to i64
+; CHECK-NEXT:     %5 = ptrtoint ptr %py.1 to i64
+; CHECK-NEXT:     %px = ptradd %x, i64 %off
+; CHECK-NEXT:     %px.1 = ptradd %x, i64 %off.1
+; CHECK-NEXT:     %6 = ptrtoint ptr %px to i64
+; CHECK-NEXT:     %7 = ptrtoint ptr %px.1 to i64
+; CHECK-NEXT:     %8 = icmp.ule i64 %7, %4
+; CHECK-NEXT:     %9 = icmp.ule i64 %5, %6
+; CHECK-NEXT:     %10 = or i1 %9, %8
+; CHECK-NEXT:     %11 = and i1 %3, %10
+; CHECK-NEXT:     br %11, body.vector.ph, body.scalar.ph(%i)
+; CHECK-NEXT: body.vector.ph:
+; CHECK-NEXT:     %12 = and i64 %0, 3
+; CHECK-NEXT:     %13 = sub i64 %0, %12
+; CHECK-NEXT:     %14 = add i64 %i, %13
+; CHECK-NEXT:     %15 = insertelement <4 x i32> poison, i32 %k, i64 0
+; CHECK-NEXT:     %16 = shufflevector <4 x i32> %15, poison, <4 x i32> <0, 0, 0, 0>
+; CHECK-NEXT:     jmp body.vector(%i)
+; CHECK-NEXT: body.vector(i64 %vec.index):
+; CHECK-NEXT:     %off.2 = shl i64 %vec.index, 2
+; CHECK-NEXT:     %px.2 = ptradd %x, i64 %off.2
+; CHECK-NEXT:     %17 = load <4 x i32>, %px.2, align 4
+; CHECK-NEXT:     %py.2 = ptradd %y, i64 %off.2
+; CHECK-NEXT:     %18 = load <4 x i32>, %py.2, align 4
+; CHECK-NEXT:     %19 = mul <4 x i32> %17, %16
+; CHECK-NEXT:     %20 = add <4 x i32> %19, %18
+; CHECK-NEXT:     store <4 x i32> %20, %py.2, align 4
+; CHECK-NEXT:     %21 = add i64 %vec.index, 4
+; CHECK-NEXT:     %22 = icmp.ne i64 %21, %14
+; CHECK-NEXT:     br %22, body.vector(%21), body.middle
+; CHECK-NEXT: body.middle:
+; CHECK-NEXT:     %23 = icmp.eq i64 %12, 0
+; CHECK-NEXT:     br %23, exit.exit, body.scalar.ph(%14)
+; CHECK-NEXT: body.scalar.ph(i64 %i.1):
+; CHECK-NEXT:     jmp body(%i.1)
+; CHECK-NEXT: body(i64 %i.2):
+; CHECK-NEXT:     %off.3 = shl i64 %i.2, 2
+; CHECK-NEXT:     %px.3 = ptradd %x, i64 %off.3
+; CHECK-NEXT:     %py.3 = ptradd %y, i64 %off.3
+; CHECK-NEXT:     %vx = load i32, %px.3, align 4
+; CHECK-NEXT:     %vy = load i32, %py.3, align 4
+; CHECK-NEXT:     %m = mul i32 %vx, %k
+; CHECK-NEXT:     %s = add i32 %m, %vy
+; CHECK-NEXT:     store i32 %s, %py.3, align 4
+; CHECK-NEXT:     %i2 = add i64 %i.2, 1
+; CHECK-NEXT:     %c.1 = icmp.ult i64 %i2, %n
+; CHECK-NEXT:     br %c.1, body(%i2), exit.exit
+; CHECK-NEXT: exit.exit:
+; CHECK-NEXT:     jmp exit
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @carried(ptr %a, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp body(0)
+; CHECK-NEXT: body(i64 %i):
+; CHECK-NEXT:     %off = shl i64 %i, 2
+; CHECK-NEXT:     %p = ptradd %a, i64 %off
+; CHECK-NEXT:     %q = ptradd %p, i64 4
+; CHECK-NEXT:     %v = load i32, %p, align 4
+; CHECK-NEXT:     store i32 %v, %q, align 4
+; CHECK-NEXT:     %i2 = add i64 %i, 1
+; CHECK-NEXT:     %c = icmp.ult i64 %i2, %n
+; CHECK-NEXT:     br %c, body(%i2), exit
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @widths(ptr %a, ptr %b, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp body(0)
+; CHECK-NEXT: body(i64 %i):
+; CHECK-NEXT:     %o2 = shl i64 %i, 1
+; CHECK-NEXT:     %o4 = shl i64 %i, 2
+; CHECK-NEXT:     %pa = ptradd %a, i64 %o2
+; CHECK-NEXT:     %pb = ptradd %b, i64 %o4
+; CHECK-NEXT:     %v = load i16, %pa, align 2
+; CHECK-NEXT:     %w = sext i16 %v to i32
+; CHECK-NEXT:     store i32 %w, %pb, align 4
+; CHECK-NEXT:     %i2 = add i64 %i, 1
+; CHECK-NEXT:     %c = icmp.ult i64 %i2, %n
+; CHECK-NEXT:     br %c, body(%i2), exit
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
+; CHECK: func @ordered(ptr %a, i64 %n) -> f64 {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp body(0, 0.0)
+; CHECK-NEXT: body(i64 %i, f64 %acc):
+; CHECK-NEXT:     %off = shl i64 %i, 3
+; CHECK-NEXT:     %p = ptradd %a, i64 %off
+; CHECK-NEXT:     %v = load f64, %p, align 8
+; CHECK-NEXT:     %acc2 = fadd f64 %acc, %v
+; CHECK-NEXT:     %i2 = add i64 %i, 1
+; CHECK-NEXT:     %c = icmp.ult i64 %i2, %n
+; CHECK-NEXT:     br %c, body(%i2, %acc2), exit(%acc2)
+; CHECK-NEXT: exit(f64 %r):
+; CHECK-NEXT:     ret %r
+; CHECK-NEXT: }
+; CHECK: func @calls(ptr %a, i64 %n) {
+; CHECK-NEXT: entry:
+; CHECK-NEXT:     jmp body(0)
+; CHECK-NEXT: body(i64 %i):
+; CHECK-NEXT:     %off = shl i64 %i, 2
+; CHECK-NEXT:     %p = ptradd %a, i64 %off
+; CHECK-NEXT:     %v = load i32, %p, align 4
+; CHECK-NEXT:     call void @g(i32 %v)
+; CHECK-NEXT:     %i2 = add i64 %i, 1
+; CHECK-NEXT:     %c = icmp.ult i64 %i2, %n
+; CHECK-NEXT:     br %c, body(%i2), exit
+; CHECK-NEXT: exit:
+; CHECK-NEXT:     ret
+; CHECK-NEXT: }
