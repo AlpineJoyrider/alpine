@@ -37,6 +37,12 @@ export U3 rev_u3(U3 u) { return U3{v: [3]f32{u.v[2], u.v[1], u.v[0]}}; }
 export SU su(SU s) { return SU{s.tag + 1, UF{a: s.u.a + 1.0}}; }
 export UBig ubig(UBig u) { return UBig{v: [5]i32{u.v[4], u.v[3], u.v[2], u.v[1], u.v[0]}}; }
 export PK pk(PK p, i32 k) { return PK{lo: p.lo + 1, hi: p.hi + k as u12}; }
+export i64 slice_sum([]const i64 s) {
+    i64 total = 0;
+    for (usize i = 0; i < s.len; i += 1) { total += s[i]; }
+    return total;
+}
+export []const i64 tail([]const i64 s) { return s[1..]; }
 export Mode flip(Mode m) { if (m == Mode.on) { return Mode.off; } return Mode.on; }
 
 // Six I2 fill rdi..r9, so the seventh goes on the stack, and Mixed, which needs an integer

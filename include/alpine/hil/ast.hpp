@@ -16,7 +16,7 @@ namespace alpine::hil {
 // ---------------------------------------------------------------------------------------------
 // Type syntax
 
-enum class type_expr_kind : u8 { named, pointer, array, function };
+enum class type_expr_kind : u8 { named, pointer, array, slice, function };
 
 /// A type as written in the source. The checker resolves it to a hil::type.
 struct type_expr {
@@ -24,7 +24,7 @@ struct type_expr {
     source_location location;
     std::string_view name;          ///< named: a primitive ("i32", "usize") or a struct name.
     bool nullable = false;          ///< pointer: ?^T
-    bool is_const = false;          ///< pointer: ^const T
+    bool is_const = false;          ///< pointer: ^const T; slice: []const T
     type_expr* element = nullptr;   ///< pointer: the pointee; array: the element; function: the
                                     ///< return type, or null for void.
     u64 count = 0;                  ///< array: the length.
@@ -46,6 +46,7 @@ enum class expr_kind : u8 {
     binary,
     call,
     index,
+    slice,
     field,
     deref,
     cast,
@@ -177,7 +178,18 @@ struct index_expr final : expr {
     expr* index;
 };
 
-/// s.f on a struct, or p.f on a pointer to a struct.
+/// base[low..high]: a slice of an array, a slice or a pointer. low defaults to 0 and high to
+/// the length; a pointer needs high.
+struct slice_expr final : expr {
+    static constexpr expr_kind static_kind = expr_kind::slice;
+    slice_expr(source_location l, expr* b, expr* lo, expr* hi)
+        : expr(static_kind, l), base(b), low(lo), high(hi) {}
+    expr* base;
+    expr* low;  ///< May be null.
+    expr* high; ///< May be null.
+};
+
+/// s.f on a struct, or p.f on a pointer to a struct; s.ptr and s.len on a slice.
 struct field_expr final : expr {
     static constexpr expr_kind static_kind = expr_kind::field;
     field_expr(source_location l, expr* b, std::string_view n)
@@ -187,6 +199,7 @@ struct field_expr final : expr {
     u32 field_index = 0;          ///< Set by the checker; for enum members, the member index.
     bool through_pointer = false; ///< Set by the checker: base is a pointer to the struct.
     bool enum_member = false;     ///< Set by the checker: Name.member names an enum constant.
+    bool slice_field = false;     ///< Set by the checker: .ptr (index 0) or .len (1) of a slice.
 };
 
 /// p^: the value p points to.

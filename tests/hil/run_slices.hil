@@ -1,0 +1,93 @@
+// RUN: run main
+// Slices: a pointer and a length. Made by slicing arrays, slices and pointers, and from
+// strings; indexed, passed and returned by value, and stored in globals.
+
+extern void print_i64(i64 v);
+
+i64 sum([]const i64 values) {
+    i64 total = 0;
+    for (usize i = 0; i < values.len; i += 1) {
+        total += values[i];
+    }
+    return total;
+}
+
+void fill([]i64 values, i64 start) {
+    for (usize i = 0; i < values.len; i += 1) {
+        values[i] = start + i as i64;
+    }
+}
+
+// Returns the part after the first space.
+[]const u8 rest([]const u8 text) {
+    for (usize i = 0; i < text.len; i += 1) {
+        if (text[i] == ' ') {
+            return text[i + 1..];
+        }
+    }
+    return text[text.len..];
+}
+
+struct Buffer {
+    [8]i64 storage;
+    []i64 used;
+}
+
+[5]i64 primes = [5]i64{2, 3, 5, 7, 11};
+[]const i64 middle = primes[1..4];
+[]const u8 greeting = "hello world";
+[]i64 empty;
+
+export i32 main() {
+    [6]i64 xs;
+    fill(xs[..], 1);                       // 1..6
+    print_i64(sum(xs[..]));
+    print_i64(sum(xs[2..]));
+    print_i64(sum(xs[..2]));
+    print_i64(sum(xs[1..5][1..3]));        // slices of slices: 3 + 4
+
+    []i64 view = xs[3..];
+    view[0] = 100;                         // writes through to xs
+    print_i64(xs[3]);
+    print_i64(view.len as i64);
+    print_i64((view.ptr == &xs[3]) as i64);
+
+    ^i64 p = &xs[0];
+    []i64 from_pointer = p[1..3];
+    print_i64(sum(from_pointer));
+
+    []const u8 s = "alpha beta gamma";
+    []const u8 r = rest(rest(s));
+    print_i64(r.len as i64 * 1000 + r[0] as i64);
+    print_i64(rest("nospace").len as i64);
+
+    print_i64(sum(middle));
+    print_i64(greeting.len as i64 * 1000 + greeting[6] as i64);
+    print_i64(empty.len as i64 + ((empty.ptr == null) as i64) * 10);
+
+    Buffer b;
+    b.used = b.storage[2..5];
+    fill(b.used, 40);
+    print_i64(b.storage[2] + b.storage[4] * 100);
+    ^Buffer pb = &b;
+    print_i64(pb.used.len as i64);
+    print_i64(@sizeof([]u8) as i64);
+    return 0;
+}
+
+// CHECK: print: 21
+// CHECK-NEXT: print: 18
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: 100
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 5
+// CHECK-NEXT: print: 5103
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 15
+// CHECK-NEXT: print: 11119
+// CHECK-NEXT: print: 10
+// CHECK-NEXT: print: 4240
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 16

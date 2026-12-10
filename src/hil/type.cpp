@@ -42,6 +42,8 @@ std::string type::to_string() const {
     }
     case type_kind::array:
         return "[" + std::to_string(count_) + "]" + element_->to_string();
+    case type_kind::slice:
+        return std::string(const_ ? "[]const " : "[]") + element_->to_string();
     case type_kind::structure:
         return std::string(decl_->name);
     case type_kind::enumeration:
@@ -132,6 +134,17 @@ const type* type_table::array(const type* element, u64 count) {
         type* t = make(type_kind::array);
         t->element_ = element;
         t->count_ = count;
+        it->second = t;
+    }
+    return it->second;
+}
+
+const type* type_table::slice(const type* element, bool is_const) {
+    auto [it, inserted] = slices_.try_emplace({element, is_const}, nullptr);
+    if (inserted) {
+        type* t = make(type_kind::slice);
+        t->element_ = element;
+        t->const_ = is_const;
         it->second = t;
     }
     return it->second;

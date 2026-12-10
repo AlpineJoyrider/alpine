@@ -28,10 +28,10 @@ struct token {
     source_location location;
 };
 
-constexpr std::array<std::string_view, 44> punctuators = {
-    "<<=", ">>=", "->", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=",
-    "%=",  "&=",  "|=", "~=", "(",  ")",  "{",  "}",  "[",  "]",  ",",  ";",  ":",  ".",  "^",
-    "?",   "=",   "<",  ">",  "+",  "-",  "*",  "/",  "%",  "&",  "|",  "~",  "!",  "@"};
+constexpr std::array<std::string_view, 45> punctuators = {
+    "<<=", ">>=", "->", "..", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=",
+    "/=",  "%=",  "&=", "|=", "~=", "(",  ")",  "{",  "}",  "[",  "]",  ",",  ";",  ":",  ".",
+    "^",   "?",   "=",  "<",  ">",  "+",  "-",  "*",  "/",  "%",  "&",  "|",  "~",  "!",  "@"};
 
 constexpr std::array<std::string_view, 17> keywords = {
     "struct", "union", "enum",     "extern", "export", "const", "if",    "else", "while",
@@ -541,6 +541,12 @@ private:
             return result->element == nullptr ? nullptr : result;
         }
         if (accept_punct("[")) {
+            if (accept_punct("]")) {
+                result->kind = type_expr_kind::slice;
+                result->is_const = accept_word("const");
+                result->element = parse_type();
+                return result->element == nullptr ? nullptr : result;
+            }
             result->kind = type_expr_kind::array;
             const token& n = peek();
             if (n.kind != token_kind::integer) {
@@ -910,8 +916,28 @@ private:
                 }
                 e = call;
             } else if (accept_punct("[")) {
-                expr* i = parse_expr();
-                if (i == nullptr || !expect_punct("]")) {
+                expr* i = nullptr;
+                if (!is_punct("..")) {
+                    i = parse_expr();
+                    if (i == nullptr) {
+                        return nullptr;
+                    }
+                }
+                if (accept_punct("..")) {
+                    expr* high = nullptr;
+                    if (!is_punct("]")) {
+                        high = parse_expr();
+                        if (high == nullptr) {
+                            return nullptr;
+                        }
+                    }
+                    if (!expect_punct("]")) {
+                        return nullptr;
+                    }
+                    e = m_.make<slice_expr>(at, e, i, high);
+                    continue;
+                }
+                if (!expect_punct("]")) {
                     return nullptr;
                 }
                 e = m_.make<index_expr>(at, e, i);

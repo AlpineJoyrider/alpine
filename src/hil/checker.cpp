@@ -211,6 +211,17 @@ private:
             }
             return t_.array(element, te->count);
         }
+        case type_expr_kind::slice: {
+            const type* element = resolve(te->element);
+            if (element->is_error()) {
+                return element;
+            }
+            if (!element->is_object()) {
+                error(te->element->location, "a slice cannot hold " + quote(element));
+                return t_.error();
+            }
+            return t_.slice(element, te->is_const);
+        }
         case type_expr_kind::function: {
             const type* result = te->element == nullptr ? t_.void_type() : resolve(te->element);
             std::vector<const type*> params;
@@ -449,8 +460,8 @@ private:
         }
         case expr_kind::field: {
             const auto& f = e->as<field_expr>();
-            return !f.through_pointer && !f.enum_member && !f.base->ty->is_packed() &&
-                   is_constant_place(f.base);
+            return !f.through_pointer && !f.enum_member && !f.slice_field &&
+                   !f.base->ty->is_packed() && is_constant_place(f.base);
         }
         case expr_kind::index: {
             const auto& ix = e->as<index_expr>();
@@ -460,6 +471,11 @@ private:
         default:
             return false;
         }
+    }
+
+    static u64 literal_u64(const expr* e) {
+        const apint& v = e->as<int_literal_expr>().value;
+        return v.fits_u64() ? v.low_u64() : ~u64{0};
     }
 
     /// Global initializers must be known when the program is linked.
@@ -511,6 +527,22 @@ private:
                 check_constant(element.value);
             }
             return;
+        case expr_kind::slice: {
+            // A slice of a global array with literal bounds.
+            const auto& sl = e->as<slice_expr>();
+            bool literal_bounds = (sl.low == nullptr || sl.low->kind == expr_kind::int_literal) &&
+                                  (sl.high == nullptr || sl.high->kind == expr_kind::int_literal);
+            if (sl.base->ty->is_array() && is_constant_place(sl.base) && literal_bounds) {
+                u64 count = sl.base->ty->count();
+                u64 low = sl.low == nullptr ? 0 : literal_u64(sl.low);
+                u64 high = sl.high == nullptr ? count : literal_u64(sl.high);
+                if (low > high || high > count) {
+                    error(sl.location, "the bounds are outside " + quote(sl.base->ty));
+                }
+                return;
+            }
+            break;
+        }
         default:
             break;
         }
@@ -527,6 +559,9 @@ private:
         if (from->is_pointer() && to->is_pointer() && from->pointee() == to->pointee()) {
             return (!from->is_nullable() || to->is_nullable()) &&
                    (!from->is_const() || to->is_const());
+        }
+        if (from->is_slice() && to->is_slice() && from->element() == to->element()) {
+            return !from->is_const() || to->is_const();
         }
         return false;
     }
@@ -591,6 +626,10 @@ private:
             error(e->location, "null needs a nullable pointer type from its context");
             return t_.error();
         case expr_kind::string_literal:
+            // Like other literals, a string adapts to its context: []const u8 or ^const u8.
+            if (expected != nullptr && expected == t_.slice(t_.integer(8, false), true)) {
+                return expected;
+            }
             return t_.pointer(t_.integer(8, false), false, true);
         case expr_kind::name:
             return check_name(e->as<name_expr>());
@@ -602,6 +641,8 @@ private:
             return check_call(e->as<call_expr>());
         case expr_kind::index:
             return check_index(e->as<index_expr>());
+        case expr_kind::slice:
+            return check_slice(e->as<slice_expr>());
         case expr_kind::field:
             return check_field(e->as<field_expr>());
         case expr_kind::deref: {
@@ -681,13 +722,16 @@ private:
         }
         case expr_kind::index: {
             const expr* base = e->as<index_expr>().base;
-            if (base->ty->is_pointer()) {
+            if (base->ty->is_pointer() || base->ty->is_slice()) {
                 return {true, !base->ty->is_const()};
             }
             return place_of(base);
         }
         case expr_kind::field: {
             const auto& f = e->as<field_expr>();
+            if (f.slice_field || f.enum_member) {
+                return {}; // .ptr and .len are read-only
+            }
             if (f.through_pointer) {
                 return {true, !f.base->ty->is_const()};
             }
@@ -876,13 +920,54 @@ private:
             error(ix.index->location, "an index must be an integer, not " + quote(index));
             return t_.error();
         }
-        if (base->is_array()) {
+        if (base->is_array() || base->is_slice()) {
             return base->element();
         }
         if (base->is_pointer() && base->pointee()->is_object()) {
             return base->pointee();
         }
         error(ix.location, "cannot index a value of type " + quote(base));
+        return t_.error();
+    }
+
+    const type* check_slice(slice_expr& sl) {
+        const type* base = check_expr(sl.base, nullptr);
+        bool bad = base->is_error();
+        for (expr* bound : {sl.low, sl.high}) {
+            if (bound == nullptr) {
+                continue;
+            }
+            const type* t = check_expr(bound, t_.usize());
+            if (!t->is_error() && !t->is_integer()) {
+                error(bound->location, "a slice bound must be an integer, not " + quote(t));
+                bad = true;
+            }
+            bad = bad || t->is_error();
+        }
+        if (bad) {
+            return t_.error();
+        }
+        if (base->is_slice()) {
+            return base;
+        }
+        if (base->is_array()) {
+            place_info p = place_of(sl.base);
+            if (!p.is_place) {
+                error(sl.base->location,
+                      "only an array variable, field or element can be sliced; store the "
+                      "array in a variable first");
+                return t_.error();
+            }
+            return t_.slice(base->element(), !p.writable);
+        }
+        if (base->is_pointer() && base->pointee()->is_object()) {
+            if (sl.high == nullptr) {
+                error(sl.location, "slicing a pointer needs an end, as in p[0..n]");
+                return t_.error();
+            }
+            return t_.slice(base->pointee(), base->is_const());
+        }
+        error(sl.location, "cannot slice a value of type " + quote(base));
         return t_.error();
     }
 
@@ -924,9 +1009,23 @@ private:
             return base;
         }
         const type* s = base;
-        if (base->is_pointer() && base->pointee()->is_struct()) {
+        if (base->is_pointer() && (base->pointee()->is_struct() || base->pointee()->is_slice())) {
             s = base->pointee();
             f.through_pointer = true;
+        }
+        if (s->is_slice()) {
+            f.slice_field = true;
+            if (f.name == "ptr") {
+                f.field_index = 0;
+                return t_.pointer(s->element(), true, s->is_const());
+            }
+            if (f.name == "len") {
+                f.field_index = 1;
+                return t_.usize();
+            }
+            error(f.location,
+                  "a slice has the fields 'ptr' and 'len', not '" + std::string(f.name) + "'");
+            return t_.error();
         }
         if (!s->is_struct()) {
             error(f.location, "a value of type " + quote(base) + " has no fields");
@@ -1217,6 +1316,9 @@ private:
             if (a.target->kind == expr_kind::name) {
                 error(a.target->location, "cannot assign to constant '" +
                                               std::string(a.target->as<name_expr>().name) + "'");
+            } else if (a.target->kind == expr_kind::index &&
+                       a.target->as<index_expr>().base->ty->is_slice()) {
+                error(a.target->location, "cannot assign to an element of a const slice");
             } else {
                 error(a.target->location, "cannot assign through a pointer to const");
             }

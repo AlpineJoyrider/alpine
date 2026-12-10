@@ -15,6 +15,7 @@ export i32 main() {
     if (b) x = -(-x); else if (x > 9) { x = ~x; } else x += 1;
     for (i32 i = 0; ; i <<= 1) { if (i > 100) break; continue; }
     while (false) {}
+    []const u8 text = "abc"; []const u8 part = text[(1)..x as usize][..];
     Pair p = Pair{name: "a\tb\n\"q\"", values: [2]i16{-1, 'x'}};
     u8 c = (x as u8 + 1) as u8;
     p.next = &p;
@@ -65,6 +66,8 @@ export i32 main() {
 // CHECK-NEXT:     }
 // CHECK-NEXT:     while (false) {
 // CHECK-NEXT:     }
+// CHECK-NEXT:     []const u8 text = "abc";
+// CHECK-NEXT:     []const u8 part = text[1..x as usize][..];
 // CHECK-NEXT:     Pair p = Pair{name: "a\tb\n\"q\"", values: [2]i16{-1, 'x'}};
 // CHECK-NEXT:     u8 c = (x as u8 + 1) as u8;
 // CHECK-NEXT:     p.next = &p;

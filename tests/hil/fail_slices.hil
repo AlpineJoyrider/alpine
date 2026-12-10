@@ -1,0 +1,38 @@
+// RUN: fail
+// Slice errors.
+
+[4]i32 table;
+[]i32 bad_global = table[1..9];
+usize n = 2;
+[]i32 not_constant = table[..n];
+
+[4]i32 make() { return [4]i32{}; }
+
+export i32 main() {
+    [3]i32 a;
+    []i32 s = a[..];
+    []const i32 c = s;            // fine: adds const
+    []i32 back = c;
+    c[0] = 1;
+    s.len = 2;
+    []i32 t = make()[..];
+    ^i32 p = &a[0];
+    []i32 u = p[1..];
+    i32 x = 5;
+    []i32 v = x[0..1];
+    []i32 w = a[0.5..];
+    ^const u8 z = s.data;
+    []u8 str = "text";
+    return 0;
+}
+// CHECK: 5:25: error: the bounds are outside '[4]i32'
+// CHECK: 7:27: error: a global's initializer must be a constant
+// CHECK: 15:18: error: the initializer has type '[]const i32', but '[]i32' is expected
+// CHECK: 16:6: error: cannot assign to an element of a const slice
+// CHECK: 17:7: error: cannot assign to this expression
+// CHECK: 18:19: error: only an array variable, field or element can be sliced; store the array in a variable first
+// CHECK: 20:16: error: slicing a pointer needs an end, as in p[0..n]
+// CHECK: 22:16: error: cannot slice a value of type 'i32'
+// CHECK: 23:17: error: a slice bound must be an integer, not 'f64'
+// CHECK: 24:21: error: a slice has the fields 'ptr' and 'len', not 'data'
+// CHECK: 25:16: error: the initializer has type '^const u8', but '[]u8' is expected
