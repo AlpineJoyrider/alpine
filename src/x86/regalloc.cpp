@@ -379,9 +379,12 @@ private:
     }
 
     /// A register-to-register copy within one class.
+    /// Bytes of a virtual register's spill slot: 16 for whole vectors, else 8.
+    [[nodiscard]] u8 spill_size(reg v) const { return f_.vreg_size(v) == 16 ? 16 : 8; }
+
     [[nodiscard]] bool is_copy(const mir::instr& i) const {
         auto o = static_cast<op>(i.op);
-        if ((o != op::mov && o != op::movq) || i.ops.size() != 2 ||
+        if ((o != op::mov && o != op::movq && o != op::movups) || i.ops.size() != 2 ||
             i.ops[0].kind != operand_kind::reg_ref || i.ops[1].kind != operand_kind::reg_ref) {
             return false;
         }
@@ -456,7 +459,7 @@ private:
 
     void spill(interval& it) {
         assigned_[vindex(it.v)] = mir::no_reg;
-        slot_[vindex(it.v)] = f_.add_frame_object(8, 8);
+        slot_[vindex(it.v)] = f_.add_frame_object(spill_size(it.v), spill_size(it.v));
     }
 
     std::expected<void, std::string> rewrite() {
@@ -473,7 +476,7 @@ private:
         auto slot_memory = [&](reg v) {
             mir::memory m;
             m.frame = slot_[vindex(v)];
-            return operand::mem_ref(m, 8);
+            return operand::mem_ref(m, spill_size(v));
         };
         for (mir::block& b : f_.blocks()) {
             std::vector<mir::instr> out;
@@ -494,7 +497,7 @@ private:
                     }
                     if (slot_[vindex(v)] < 0) {
                         // Never live: a definition nobody reads. Any scratch register will do.
-                        slot_[vindex(v)] = f_.add_frame_object(8, 8);
+                        slot_[vindex(v)] = f_.add_frame_object(spill_size(v), spill_size(v));
                     }
                     reg s = mir::no_reg;
                     for (const auto& [virt, phys] : spilled) {
@@ -547,11 +550,13 @@ private:
                     return mir::no_reg;
                 };
                 auto move_op = [&](reg v) {
-                    return f_.vreg_class(v) == xmm_class ? op::movq : op::mov;
+                    return spill_size(v) == 16             ? op::movups
+                           : f_.vreg_class(v) == xmm_class ? op::movq
+                                                           : op::mov;
                 };
                 for (reg v : loads) {
-                    out.push_back(
-                        make(move_op(v), {operand::def_reg(scratch_of(v), 8), slot_memory(v)}));
+                    out.push_back(make(move_op(v), {operand::def_reg(scratch_of(v), spill_size(v)),
+                                                    slot_memory(v)}));
                 }
                 // A copy between equal registers does nothing (except a 4-byte general-purpose
                 // one, which clears the upper half; for xmm registers only the low bits
@@ -565,7 +570,8 @@ private:
                 }
                 for (reg v : stores) {
                     out.push_back(
-                        make(move_op(v), {slot_memory(v), operand::use_reg(scratch_of(v), 8)}));
+                        make(move_op(v),
+                             {slot_memory(v), operand::use_reg(scratch_of(v), spill_size(v))}));
                 }
             }
             b.instrs = std::move(out);

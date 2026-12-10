@@ -210,6 +210,23 @@ constant_poison* module::get_poison(const type* t) {
     return c;
 }
 
+constant_vector* module::get_vector(const type* t, std::span<value* const> elements) {
+    ALPINE_ASSERT(t->is_vector() && elements.size() == t->count());
+    std::pair<const type*, std::vector<value*>> key{t, {elements.begin(), elements.end()}};
+    auto it = vectors_.find(key);
+    if (it != vectors_.end()) {
+        return it->second;
+    }
+    auto* c = arena_.make<constant_vector>(t, key.second);
+    vectors_.emplace(std::move(key), c);
+    return c;
+}
+
+constant_vector* module::get_splat(const type* t, value* element) {
+    std::vector<value*> elements(t->count(), element);
+    return get_vector(t, elements);
+}
+
 function* module::create_function(std::string_view name, const type* signature, lil::linkage l) {
     ALPINE_ASSERT(signature->is_function() && !name.empty() && !symbols_.contains(name));
     auto* f = arena_.make<function>(types().ptr(), this, l, signature);

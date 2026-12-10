@@ -65,6 +65,15 @@ public:
                         std::string_view name = {});
     instruction* freeze(value* v, std::string_view name = {});
 
+    // Vector lanes.
+    /// Lane index of vector v; an index past the end gives poison.
+    instruction* extract_element(value* v, value* index, std::string_view name = {});
+    /// v with lane index replaced by element; an index past the end gives poison.
+    instruction* insert_element(value* v, value* element, value* index, std::string_view name = {});
+    /// Lanes of a and b (numbered 0 to 2N-1, a first) picked by a constant mask of i32 lanes; a
+    /// poison mask lane gives a poison lane. The result has as many lanes as the mask.
+    instruction* shuffle_vector(value* a, value* b, value* mask, std::string_view name = {});
+
     // Memory.
     instruction* alloca_(const type* t, u64 align = 0, std::string_view name = {});
     instruction* load(const type* t, value* pointer, u64 align = 0, u16 flags = 0,

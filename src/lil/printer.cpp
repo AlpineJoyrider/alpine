@@ -292,6 +292,16 @@ private:
         case value_kind::constant_null:
             out_ += "null";
             return;
+        case value_kind::constant_vector: {
+            const auto* c = static_cast<const constant_vector*>(v);
+            out_ += '<';
+            for (usize n = 0; n < c->count(); ++n) {
+                out_ += n == 0 ? "" : ", ";
+                print_operand(c->element(n));
+            }
+            out_ += '>';
+            return;
+        }
         case value_kind::constant_poison:
             out_ += "poison";
             return;
@@ -403,6 +413,25 @@ private:
             print_typed(i.operand(1));
             out_ += ", ";
             print_operand(i.operand(2));
+            return;
+        case opcode_category::vector:
+            // extractelement <4 x i32> %v, i64 %i
+            // insertelement <4 x i32> %v, i32 %x, i64 %i
+            // shufflevector <4 x i32> %a, %b, <2 x i32> <0, 5>
+            out_ += ' ';
+            print_typed(i.operand(0));
+            out_ += ", ";
+            if (i.op() == opcode::shufflevector) {
+                print_operand(i.operand(1));
+                out_ += ", ";
+                print_typed(i.operand(2));
+                return;
+            }
+            print_typed(i.operand(1));
+            if (i.op() == opcode::insertelement) {
+                out_ += ", ";
+                print_typed(i.operand(2));
+            }
             return;
         case opcode_category::memory:
             print_memory(i);

@@ -29,6 +29,11 @@ Structs and arrays can also be values, but only to move between memory, calls an
 them, and nothing else does. Each backend passes them as its target's C ABI says, so
 `func @f({i32, f32} %s) -> {f64, f64}` is the C function `struct B f(struct A s)`.
 
+Arithmetic, compares, casts, `select` and `freeze` work lane by lane on vectors; comparing
+vectors gives a vector of `i1`, and `select` takes either one `i1` (choosing a whole vector) or a
+vector of `i1` (choosing lane by lane). In memory, a vector's lanes follow each other from lane 0,
+each taking its element's store size.
+
 Integers take their width rounded up to whole bytes in memory, aligned to the next power of two
 of that byte count (at most 16): `i5` is 1 byte, `i24` is 4 bytes, `i80` is 16 bytes.
 
@@ -71,7 +76,8 @@ uses), and every block ends with exactly one terminator.
 Integer literals are decimal or `0x` hex and may be negative; they take the type the operand
 position requires. `true` and `false` are `i1`. Floats are written in decimal (`1.5`, `-0.0`,
 `1e-9`, `inf`, `nan`) or as raw bits in hex (`0x3c00` for an `f16` 1.0). `null` is the null
-pointer and `poison` is a poison value of any type.
+pointer and `poison` is a poison value of any type. A vector constant lists one constant per lane
+in angle brackets, `<1, 2, poison, 4>`, each of the element type.
 
 ## Instructions
 
@@ -88,9 +94,12 @@ Flags and predicates are written as dotted suffixes on the opcode, for example `
 | `fneg` | `%r = fneg T %a` | |
 | `icmp.P` | `%r = icmp.slt T %a, %b` | `eq ne ult ule ugt uge slt sle sgt sge`; works on pointers too. Result `i1`. |
 | `fcmp.P` | `%r = fcmp.olt T %a, %b` | `oeq one olt ole ogt oge ord ueq une ult ule ugt uge uno`. |
-| casts | `%r = zext T %a to U` | `trunc zext sext fptrunc fpext fptoui fptosi uitofp sitofp ptrtoint inttoptr bitcast`. Out-of-range float-to-int is poison. |
+| casts | `%r = zext T %a to U` | `trunc zext sext fptrunc fpext fptoui fptosi uitofp sitofp ptrtoint inttoptr bitcast`. Out-of-range float-to-int is poison. On vectors, casts work lane by lane and keep the lane count, except `bitcast`, which only keeps the total size (`<16 x i8>` to `<2 x i64>`; lane 0 holds the lowest bits). |
 | `select` | `%r = select i1 %c, T %a, %b` | |
 | `freeze` | `%r = freeze T %a` | Turns poison into an arbitrary fixed value. |
+| `extractelement` | `%x = extractelement <4 x i32> %v, i64 %i` | Lane `%i` of `%v`. An index past the end gives poison. |
+| `insertelement` | `%w = insertelement <4 x i32> %v, i32 %x, i64 %i` | `%v` with lane `%i` replaced. An index past the end gives poison. |
+| `shufflevector` | `%s = shufflevector <4 x i32> %a, %b, <2 x i32> <7, 0>` | Picks lanes of `%a` (0 to N-1) and `%b` (N to 2N-1) by a constant `i32` mask; a poison mask lane gives a poison lane. The result has one lane per mask lane. |
 | `alloca` | `%p = alloca T, align N` | Stack memory, freed when the function returns. |
 | `load` | `%v = load T, %p, align N` | `volatile` flag. |
 | `store` | `store T %v, %p, align N` | `volatile` flag. |

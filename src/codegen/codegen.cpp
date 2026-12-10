@@ -6,7 +6,7 @@
 
 namespace alpine::codegen {
 
-std::expected<obj::object_file, std::string> compile(const lil::module& m, const options& opts) {
+std::expected<obj::object_file, std::string> compile(lil::module& m, const options& opts) {
     const triple& target = m.target();
     if (target.arch == arch::x86_64) {
         x86::compile_options x;

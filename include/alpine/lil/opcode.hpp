@@ -44,6 +44,9 @@ namespace alpine::lil {
     X(bitcast, "bitcast", cast)                                                                    \
     X(select, "select", select)                                                                    \
     X(freeze, "freeze", freeze)                                                                    \
+    X(extractelement, "extractelement", vector)                                                    \
+    X(insertelement, "insertelement", vector)                                                      \
+    X(shufflevector, "shufflevector", vector)                                                      \
     X(alloca, "alloca", memory)                                                                    \
     X(load, "load", memory)                                                                        \
     X(store, "store", memory)                                                                      \
@@ -71,6 +74,7 @@ enum class opcode_category : u8 {
     cast,
     select,
     freeze,
+    vector,
     memory,
     call,
     terminator,
