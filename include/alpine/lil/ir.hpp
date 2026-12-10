@@ -162,11 +162,20 @@ private:
     lil::linkage linkage_;
 };
 
+/// A pointer inside a byte initializer: the address of target plus addend, written over the
+/// pointer-sized zero bytes at offset.
+struct pointer_fixup {
+    u64 offset = 0;
+    global_value* target = nullptr;
+    i64 addend = 0;
+};
+
 struct initializer {
     enum class kind : u8 { none, zero, constant, bytes };
     initializer::kind which = kind::none;
     value* constant = nullptr; ///< For kind::constant: a constant or a global's address.
     std::string_view bytes;    ///< For kind::bytes: raw contents, exactly the global's size.
+    std::span<const pointer_fixup> pointers; ///< For kind::bytes: pointers, by offset.
 };
 
 class global_variable final : public global_value {

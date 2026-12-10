@@ -248,6 +248,19 @@ private:
         case initializer::kind::bytes:
             out_ += " = c";
             print_quoted(out_, init.bytes);
+            if (!init.pointers.empty()) {
+                out_ += " with [";
+                for (usize i = 0; i < init.pointers.size(); ++i) {
+                    const pointer_fixup& p = init.pointers[i];
+                    out_ += i == 0 ? "" : ", ";
+                    out_ += std::to_string(p.offset) + ": ";
+                    print_operand(p.target);
+                    if (p.addend != 0) {
+                        out_ += " + " + std::to_string(p.addend);
+                    }
+                }
+                out_ += "]";
+            }
             break;
         }
         if (g.align() != 0) {

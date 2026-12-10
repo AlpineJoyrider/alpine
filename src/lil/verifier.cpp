@@ -83,13 +83,31 @@ private:
                 fail({}, where + "initializer must be a constant or the address of a global");
             }
             break;
-        case initializer::kind::bytes:
+        case initializer::kind::bytes: {
             if (init.bytes.size() != m.layout().alloc_size(g.value_type())) {
                 fail({}, where + "byte initializer has " + std::to_string(init.bytes.size()) +
                              " bytes, but the global is " +
                              std::to_string(m.layout().alloc_size(g.value_type())) + " bytes");
+                break;
+            }
+            u64 pointer_bytes = m.layout().pointer_bytes();
+            u64 end = 0;
+            for (const pointer_fixup& p : init.pointers) {
+                if (p.target == nullptr) {
+                    fail({}, where + "a pointer in the initializer has no target");
+                } else if (p.offset < end || p.offset + pointer_bytes > init.bytes.size()) {
+                    fail({}, where + "pointers in the initializer must be in order, must not "
+                                     "overlap and must lie inside the global");
+                } else if (p.offset % pointer_bytes != 0) {
+                    fail({}, where + "a pointer in the initializer must be aligned");
+                } else if (init.bytes.substr(p.offset, pointer_bytes).find_first_not_of('\0') !=
+                           std::string_view::npos) {
+                    fail({}, where + "the bytes under a pointer in the initializer must be zero");
+                }
+                end = p.offset + pointer_bytes;
             }
             break;
+        }
         }
     }
 

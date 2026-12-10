@@ -2876,6 +2876,9 @@ private:
         }
         if (init.which == lil::initializer::kind::bytes) {
             std::copy(init.bytes.begin(), init.bytes.end(), d.bytes.begin());
+            for (const lil::pointer_fixup& p : init.pointers) {
+                d.pointers.push_back({p.offset, out_.symbol(p.target->name()), p.addend});
+            }
         } else if (init.which == lil::initializer::kind::constant) {
             const lil::value* c = init.constant;
             if (c->is_global()) {
@@ -2892,6 +2895,11 @@ private:
                         shift < bits.width() ? static_cast<u8>(bits.lshr(shift).low_u64()) : 0;
                 }
             }
+        }
+        if (d.section == mir::data_object::kind::rodata && !d.pointers.empty()) {
+            // Position-independent programs relocate the pointers at load time, so they cannot
+            // live in .rodata.
+            d.section = mir::data_object::kind::relro;
         }
         out_.symbol(g.name());
         out_.data.push_back(std::move(d));

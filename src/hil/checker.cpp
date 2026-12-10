@@ -434,23 +434,42 @@ private:
         }
         coerce(v->init, v->ty, "the initializer");
         if (!v->init->ty->is_error()) {
-            check_constant(v->init, false);
+            check_constant(v->init);
+        }
+    }
+
+    /// A place whose address is known when the program is linked: a global variable, or a
+    /// field or constant-index element of one.
+    static bool is_constant_place(const expr* e) {
+        switch (e->kind) {
+        case expr_kind::name: {
+            const decl* d = e->as<name_expr>().target;
+            return d != nullptr && d->kind == decl_kind::variable &&
+                   static_cast<const variable_decl*>(d)->which == variable_kind::global;
+        }
+        case expr_kind::field: {
+            const auto& f = e->as<field_expr>();
+            return !f.through_pointer && !f.enum_member && !f.base->ty->is_packed() &&
+                   is_constant_place(f.base);
+        }
+        case expr_kind::index: {
+            const auto& ix = e->as<index_expr>();
+            return ix.base->ty->is_array() && ix.index->kind == expr_kind::int_literal &&
+                   is_constant_place(ix.base);
+        }
+        default:
+            return false;
         }
     }
 
     /// Global initializers must be known when the program is linked.
-    void check_constant(const expr* e, bool inside_aggregate) {
+    void check_constant(const expr* e) {
         switch (e->kind) {
         case expr_kind::int_literal:
         case expr_kind::float_literal:
         case expr_kind::bool_literal:
         case expr_kind::null_literal:
-            return;
         case expr_kind::string_literal:
-            if (inside_aggregate) {
-                error(e->location,
-                      "pointers inside global structs and arrays are not supported yet");
-            }
             return;
         case expr_kind::intrinsic:
             if (e->as<intrinsic_expr>().which != intrinsic_kind::trap) {
@@ -459,43 +478,37 @@ private:
             break;
         case expr_kind::unary: {
             const auto& u = e->as<unary_expr>();
-            if (u.op == unary_op::neg && u.operand->kind == expr_kind::int_literal) {
+            if (u.op == unary_op::neg && (u.operand->kind == expr_kind::int_literal ||
+                                          u.operand->kind == expr_kind::float_literal)) {
                 return;
             }
-            if (u.op == unary_op::address_of && u.operand->kind == expr_kind::name &&
-                u.operand->as<name_expr>().target != nullptr &&
-                u.operand->as<name_expr>().target->kind == decl_kind::variable &&
-                static_cast<variable_decl*>(u.operand->as<name_expr>().target)->which ==
-                    variable_kind::global) {
-                if (inside_aggregate) {
-                    error(e->location,
-                          "pointers inside global structs and arrays are not supported yet");
+            if (u.op == unary_op::address_of && is_constant_place(u.operand)) {
+                if (u.operand->kind == expr_kind::index) {
+                    const auto& ix = u.operand->as<index_expr>();
+                    const auto& lit = ix.index->as<int_literal_expr>();
+                    if (!lit.value.fits_u64() || lit.value.low_u64() >= ix.base->ty->count()) {
+                        error(ix.index->location,
+                              "the index is past the end of " + quote(ix.base->ty));
+                    }
                 }
-                return;
-            }
-            if (u.op == unary_op::neg && u.operand->kind == expr_kind::float_literal) {
                 return;
             }
             break;
         }
+        case expr_kind::name:
+            if (e->as<name_expr>().target != nullptr &&
+                e->as<name_expr>().target->kind == decl_kind::function) {
+                return;
+            }
+            break;
         case expr_kind::field:
             if (e->as<field_expr>().enum_member) {
                 return;
             }
             break;
-        case expr_kind::name:
-            if (e->as<name_expr>().target != nullptr &&
-                e->as<name_expr>().target->kind == decl_kind::function) {
-                if (inside_aggregate) {
-                    error(e->location,
-                          "pointers inside global structs and arrays are not supported yet");
-                }
-                return;
-            }
-            break;
         case expr_kind::aggregate:
             for (const auto& element : e->as<aggregate_expr>().elements) {
-                check_constant(element.value, true);
+                check_constant(element.value);
             }
             return;
         default:

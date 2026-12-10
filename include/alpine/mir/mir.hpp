@@ -147,7 +147,8 @@ private:
 
 /// A data object placed in a data section.
 struct data_object {
-    enum class kind : u8 { data, rodata, bss };
+    /// relro: read-only after relocation (.data.rel.ro), for constants that hold pointers.
+    enum class kind : u8 { data, rodata, relro, bss };
     std::string name;
     data_object::kind section = kind::data;
     bool global = false;

@@ -226,6 +226,11 @@ interpreter::interpreter(const module& m, interpreter_options options)
                 a.bytes[i] = static_cast<u8>(init.bytes[i]);
                 a.poison[i] = 0;
             }
+            for (const pointer_fixup& p : init.pointers) {
+                u64 target = addresses_.at(p.target) + static_cast<u64>(p.addend);
+                write_bytes(a, p.offset, apint(layout.pointer_bits(), target),
+                            layout.pointer_bytes(), false);
+            }
             break;
         case initializer::kind::constant: {
             frame empty;

@@ -1,0 +1,75 @@
+// RUN: run main
+// Pointers inside global structs and arrays: strings, functions, globals, and fields and
+// elements of globals. The linker fills them in.
+
+extern void print_i64(i64 v);
+
+struct Command {
+    ^const u8 name;
+    ^fun(i64) -> i64 run;
+    i32 id;
+}
+
+i64 twice(i64 x) { return x * 2; }
+i64 square(i64 x) { return x * x; }
+
+const [3]Command commands = [3]Command{
+    Command{name: "twice", run: twice, id: 1},
+    Command{run: square, name: "square", id: 2},  // out of order: still sorted by offset
+    Command{name: "none", run: twice},
+};
+
+struct Node {
+    i64 value;
+    ?^Node next;
+}
+
+Node third = Node{value: 3};
+Node second = Node{value: 2, next: &third};
+Node first = Node{value: 1, next: &second};
+
+[4]i64 numbers = [4]i64{10, 20, 30, 40};
+^i64 third_number = &numbers[2];               // a scalar pointer with an offset
+[2]^i64 ends = [2]^i64{&numbers[0], &numbers[3]};
+?^Node loop = &first;
+^i64 deep = &first.value;
+^?^Node link = &second.next;
+
+i64 length(^const u8 s) {
+    i64 n = 0;
+    while (s[n] != 0) {
+        n += 1;
+    }
+    return n;
+}
+
+export i32 main() {
+    for (usize i = 0; i < 3; i += 1) {
+        print_i64(commands[i].id as i64 * 1000 + length(commands[i].name) * 100 +
+                  commands[i].run(7));
+    }
+    i64 sum = 0;
+    ?^Node n = loop;
+    while (n != null) {
+        sum = sum * 10 + n.value;
+        n = n.next;
+    }
+    print_i64(sum);
+    print_i64(third_number^);
+    third_number^ = 33;
+    print_i64(numbers[2]);
+    print_i64(ends[0]^ * 100 + ends[1]^);
+    print_i64(deep^);
+    print_i64(link^.value);
+    return 0;
+}
+
+// CHECK: print: 1514
+// CHECK-NEXT: print: 2649
+// CHECK-NEXT: print: 414
+// CHECK-NEXT: print: 123
+// CHECK-NEXT: print: 30
+// CHECK-NEXT: print: 33
+// CHECK-NEXT: print: 1040
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 3

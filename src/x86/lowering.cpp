@@ -311,6 +311,7 @@ std::expected<obj::object_file, std::string> emit_object(const mir::module& m, s
     };
     const data_section kinds[] = {
         {mir::data_object::kind::rodata, ".rodata", obj::section_kind::rodata},
+        {mir::data_object::kind::relro, ".data.rel.ro", obj::section_kind::data},
         {mir::data_object::kind::data, ".data", obj::section_kind::data},
         {mir::data_object::kind::bss, ".bss", obj::section_kind::bss},
     };

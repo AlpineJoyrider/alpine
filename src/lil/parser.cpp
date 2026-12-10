@@ -34,6 +34,7 @@ enum class token_kind : u8 {
     equals,
     arrow,
     ellipsis,
+    plus,
     error,
 };
 
@@ -264,6 +265,10 @@ private:
             pos_ += 2;
             return make(token_kind::arrow, start);
         }
+        if (c == '+' && !is_digit(next_char)) {
+            ++pos_;
+            return make(token_kind::plus, start);
+        }
         if (c == '.' && text_.substr(pos_, 3) == "...") {
             pos_ += 3;
             return make(token_kind::ellipsis, start);
@@ -338,6 +343,8 @@ const char* describe(token_kind kind) {
         return "'->'";
     case token_kind::ellipsis:
         return "'...'";
+    case token_kind::plus:
+        return "'+'";
     case token_kind::error:
         return "invalid token";
     }
@@ -715,7 +722,14 @@ private:
             }
             pending.init_start = pos_;
             // Skip to the end of the initializer; it is parsed once every symbol is known.
-            while (!at_statement_end() && !at(token_kind::comma)) {
+            // Commas inside brackets (a list of pointers) belong to the initializer.
+            int depth = 0;
+            while (!at_statement_end() && (depth > 0 || !at(token_kind::comma))) {
+                if (at(token_kind::lbracket)) {
+                    ++depth;
+                } else if (at(token_kind::rbracket)) {
+                    --depth;
+                }
                 advance();
             }
         } else if (!is_extern) {
@@ -969,6 +983,13 @@ private:
             }
             init.which = initializer::kind::bytes;
             init.bytes = module_->intern(s.text);
+            if (accept_word("with")) {
+                std::vector<pointer_fixup> pointers;
+                if (!parse_pointer_fixups(pointers)) {
+                    return false;
+                }
+                init.pointers = module_->memory().copy_array<pointer_fixup>(pointers);
+            }
         } else {
             if (!t->is_scalar()) {
                 return error("a " + t->to_string() + " global needs 'zeroinit' or a byte string");
@@ -982,6 +1003,46 @@ private:
         }
         g.var->set_initializer(init);
         return true;
+    }
+
+    /// [offset: @global, offset: @global + addend, ...] after a byte string.
+    bool parse_pointer_fixups(std::vector<pointer_fixup>& out) {
+        if (!expect(token_kind::lbracket)) {
+            return false;
+        }
+        do {
+            pointer_fixup p;
+            const token& at = peek();
+            std::optional<u64> offset = parse_count();
+            if (!offset || !expect(token_kind::colon)) {
+                return false;
+            }
+            p.offset = *offset;
+            const token& name = peek();
+            if (name.kind != token_kind::global) {
+                return error_at(name, "expected '@name' for a pointer in the initializer");
+            }
+            p.target = module_->find_global(name.text);
+            if (p.target == nullptr) {
+                return error_at(name, "unknown global '@" + name.text + "'");
+            }
+            advance();
+            if (accept(token_kind::plus)) {
+                const token& n = peek();
+                i64 addend = 0;
+                auto [end, ec] =
+                    std::from_chars(n.text.data(), n.text.data() + n.text.size(), addend);
+                if (n.kind != token_kind::number || ec != std::errc{} ||
+                    end != n.text.data() + n.text.size()) {
+                    return error_at(n, "expected an integer addend");
+                }
+                advance();
+                p.addend = addend;
+            }
+            (void)at;
+            out.push_back(p);
+        } while (accept(token_kind::comma));
+        return expect(token_kind::rbracket);
     }
 
     // ---- Function bodies -----------------------------------------------------------------

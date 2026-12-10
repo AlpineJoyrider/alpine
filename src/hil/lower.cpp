@@ -149,15 +149,72 @@ private:
             return;
         }
         auto* g = static_cast<lil::global_variable*>(variables_.at(v));
+        lil::initializer init;
         if (v->init == nullptr) {
-            g->set_initializer({lil::initializer::kind::zero, nullptr, {}});
-        } else if (v->ty->is_aggregate()) {
+            init.which = lil::initializer::kind::zero;
+        } else if (v->ty->is_aggregate() || (v->ty->is_pointer() && has_addend(v->init))) {
+            // Bytes, with the pointers inside them filled in by the linker.
             std::string bytes(size_of(v->ty), '\0');
+            fixups_.clear();
             encode(bytes, 0, v->ty, v->init);
-            g->set_initializer({lil::initializer::kind::bytes, nullptr, m_.intern(bytes)});
+            init.which = lil::initializer::kind::bytes;
+            init.bytes = m_.intern(bytes);
+            std::ranges::sort(fixups_, {}, &lil::pointer_fixup::offset);
+            init.pointers = m_.memory().copy_array<lil::pointer_fixup>(fixups_);
         } else {
-            g->set_initializer({lil::initializer::kind::constant, constant(v->init, v->ty), {}});
+            init.which = lil::initializer::kind::constant;
+            init.constant = constant(v->init, v->ty);
         }
+        g->set_initializer(init);
+    }
+
+    /// The global a constant pointer expression points into, and the byte offset into it;
+    /// null for a null pointer.
+    lil::global_value* pointer_target(const expr* e, i64& addend) {
+        addend = 0;
+        switch (e->kind) {
+        case expr_kind::null_literal:
+            return nullptr;
+        case expr_kind::string_literal:
+            return string_global(e->as<string_literal_expr>().value);
+        case expr_kind::name:
+            return functions_.at(static_cast<const function_decl*>(e->as<name_expr>().target));
+        case expr_kind::unary:
+            return place_target(e->as<unary_expr>().operand, addend);
+        default:
+            break;
+        }
+        ALPINE_UNREACHABLE("not a constant pointer");
+    }
+
+    /// A global place (a global, or a field or constant element of one) as a global and offset.
+    lil::global_value* place_target(const expr* e, i64& addend) {
+        switch (e->kind) {
+        case expr_kind::name:
+            return static_cast<lil::global_value*>(
+                variables_.at(static_cast<const variable_decl*>(e->as<name_expr>().target)));
+        case expr_kind::field: {
+            const auto& f = e->as<field_expr>();
+            lil::global_value* g = place_target(f.base, addend);
+            addend += static_cast<i64>(field_offset(f.base->ty, f.field_index));
+            return g;
+        }
+        case expr_kind::index: {
+            const auto& ix = e->as<index_expr>();
+            lil::global_value* g = place_target(ix.base, addend);
+            u64 i = ix.index->as<int_literal_expr>().value.low_u64();
+            addend += static_cast<i64>(i * size_of(e->ty));
+            return g;
+        }
+        default:
+            break;
+        }
+        ALPINE_UNREACHABLE("not a constant place");
+    }
+
+    bool has_addend(const expr* e) {
+        i64 addend = 0;
+        return pointer_target(e, addend) != nullptr && addend != 0;
     }
 
     /// The value of a constant scalar expression (the checker allows only these in globals).
@@ -178,8 +235,10 @@ private:
         case expr_kind::unary: {
             const auto& u = e->as<unary_expr>();
             if (u.op == unary_op::address_of) {
-                return variables_.at(
-                    static_cast<const variable_decl*>(u.operand->as<name_expr>().target));
+                i64 addend = 0;
+                lil::global_value* g = place_target(u.operand, addend);
+                ALPINE_ASSERT(addend == 0); // pointers with offsets are encoded as bytes
+                return g;
             }
             if (u.operand->kind == expr_kind::int_literal) {
                 return int_literal(u.operand->as<int_literal_expr>(), t);
@@ -232,6 +291,13 @@ private:
             }
             return;
         }
+        if (t->is_pointer()) {
+            i64 addend = 0;
+            if (lil::global_value* g = pointer_target(e, addend)) {
+                fixups_.push_back({offset, g, addend});
+            }
+            return; // the bytes stay zero
+        }
         lil::value* v = constant(e, t);
         apint bits = apint::zero(1);
         if (v->kind() == lil::value_kind::constant_int) {
@@ -248,7 +314,7 @@ private:
         }
     }
 
-    lil::value* string_global(std::string_view text) {
+    lil::global_variable* string_global(std::string_view text) {
         auto found = strings_.find(std::string(text));
         if (found != strings_.end()) {
             return found->second;
@@ -258,7 +324,10 @@ private:
         std::string name = ".str." + std::to_string(strings_.size());
         lil::global_variable* g =
             m_.create_global(name, t_.array(t_.i8(), bytes.size()), lil::linkage::internal, true);
-        g->set_initializer({lil::initializer::kind::bytes, nullptr, m_.intern(bytes)});
+        lil::initializer init;
+        init.which = lil::initializer::kind::bytes;
+        init.bytes = m_.intern(bytes);
+        g->set_initializer(init);
         strings_.emplace(std::string(text), g);
         return g;
     }
@@ -1178,6 +1247,7 @@ private:
     std::unordered_map<const function_decl*, lil::function*> functions_;
     std::unordered_map<const variable_decl*, lil::value*> variables_;
     std::map<std::string, lil::global_variable*> strings_;
+    std::vector<lil::pointer_fixup> fixups_; ///< The pointers in the global being encoded.
     std::vector<loop_targets> loops_;
     lil::function* fn_ = nullptr;
     const function_decl* current_ = nullptr;

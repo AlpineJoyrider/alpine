@@ -1,0 +1,18 @@
+// RUN: fail
+// Global initializers must be known when the program is linked.
+
+struct Pair { i32 a; ^i32 p; }
+
+i32 x = 1;
+[4]i32 xs;
+^Pair pp = &pair;
+Pair pair = Pair{1, &x};
+^i32 past = &xs[4];
+^i32 through = &pp.a;
+usize i = 2;
+^i32 variable_index = &xs[i];
+i32 copy = x;
+// CHECK: 10:17: error: the index is past the end of '[4]i32'
+// CHECK: 11:16: error: a global's initializer must be a constant
+// CHECK: 13:23: error: a global's initializer must be a constant
+// CHECK: 14:12: error: a global's initializer must be a constant

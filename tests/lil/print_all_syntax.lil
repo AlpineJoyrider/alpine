@@ -8,6 +8,7 @@ global @counter : i32 = 0
 export const @greeting : [6 x i8] = c"hello\00", align 16
 global @pair : {i32, ptr} = zeroinit
 global @either : union {i32, [3 x f32]} = zeroinit
+const @table : [2 x ptr] = c"\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00" with [0: @pair, 8: @either + 4], align 16
 global @self_ref : ptr = @counter
 extern global @errno : i32
 global @half : f16 = 0x3c00
@@ -112,6 +113,7 @@ entry:
 ; CHECK-NEXT: export const @greeting : [6 x i8] = c"hello\00", align 16
 ; CHECK-NEXT: global @pair : {i32, ptr} = zeroinit
 ; CHECK-NEXT: global @either : union {i32, [3 x f32]} = zeroinit
+; CHECK-NEXT: const @table : [2 x ptr] = c"\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00" with [0: @pair, 8: @either + 4], align 16
 ; CHECK-NEXT: global @self_ref : ptr = @counter
 ; CHECK-NEXT: extern global @errno : i32
 ; CHECK-NEXT: global @half : f16 = 0x3c00
