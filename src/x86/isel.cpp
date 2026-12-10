@@ -2896,6 +2896,11 @@ private:
                 }
             }
         }
+        if (d.section == mir::data_object::kind::rodata && !d.pointers.empty()) {
+            // Position-independent programs relocate the pointers at load time, so they cannot
+            // live in .rodata.
+            d.section = mir::data_object::kind::relro;
+        }
         out_.symbol(g.name());
         out_.data.push_back(std::move(d));
         return {};
