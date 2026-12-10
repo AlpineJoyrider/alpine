@@ -31,6 +31,8 @@ int precedence(const expr* e) {
             return prec_compare;
         case binary_op::add:
         case binary_op::sub:
+        case binary_op::add_wrap:
+        case binary_op::sub_wrap:
         case binary_op::bit_or:
         case binary_op::bit_xor:
             return prec_add;

@@ -8,6 +8,7 @@
 #include "alpine/lil/interpreter.hpp"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 using namespace alpine;
@@ -147,4 +148,107 @@ ALPINE_TEST(hil_lower, runs_in_the_interpreter) {
     auto result = interp.call(*gcd, args);
     REQUIRE(result.has_value());
     CHECK_EQ(result->bits.low_u64(), u64{21});
+}
+
+namespace {
+
+/// Runs f(a, b) in the interpreter: the result, or nothing when it trapped.
+std::optional<apint> run_binary(lil::interpreter& interp, const lil::function& f, const apint& a,
+                                const apint& b) {
+    lil::rt_value args[] = {lil::rt_value::of(a), lil::rt_value::of(b)};
+    auto result = interp.call(f, args);
+    if (!result) {
+        return std::nullopt;
+    }
+    return result->bits;
+}
+
+} // namespace
+
+// Under safety=checks, + - * trap exactly when the result does not fit: every 8-bit value
+// against the values near the edges of the range (the widening check), and edge values at
+// 72 bits (the division check). The wrapping forms never trap.
+ALPINE_TEST(hil_lower, overflow_checks_are_exact) {
+    struct op_info {
+        const char* name;
+        const char* symbol;
+    };
+    const op_info ops[] = {{"add", "+"}, {"sub", "-"}, {"mul", "*"}};
+    const char* types[] = {"i8", "u8", "i72", "u72"};
+    std::string source;
+    for (const char* t : types) {
+        for (const op_info& op : ops) {
+            source += std::string("export ") + t + " " + op.name + "_" + t + "(" + t + " a, " + t +
+                      " b) { return a " + op.symbol + " b; }\n";
+            source += std::string("export ") + t + " " + op.name + "_wrap_" + t + "(" + t + " a, " +
+                      t + " b) { return a " + op.symbol + "% b; }\n";
+        }
+    }
+    context ctx;
+    source_manager sources;
+    diagnostic_engine diags(&sources);
+    u32 file = sources.add_buffer("overflow.hil", source);
+    hil::lower_options options;
+    options.safety = hil::safety::checks;
+    auto m = hil::compile(ctx, sources, file, diags, options);
+    REQUIRE(m != nullptr);
+    lil::interpreter interp(*m);
+
+    auto values_of = [](u32 width) {
+        std::vector<apint> values;
+        if (width == 8) {
+            for (u32 v = 0; v < 256; ++v) {
+                values.emplace_back(8, v);
+            }
+            return values;
+        }
+        for (u64 v : {u64{0}, u64{1}, u64{2}, u64{3}, u64{1} << 35, u64{1} << 36,
+                      (u64{1} << 36) + 1, u64{0xffffffffff}}) {
+            values.push_back(apint(width, v));
+            values.push_back(apint(width, v).neg());
+        }
+        values.push_back(apint::signed_min(width));
+        values.push_back(apint::signed_max(width));
+        values.push_back(apint::signed_min(width).add(apint(width, 1)));
+        return values;
+    };
+    u64 checked = 0;
+    for (const char* t : types) {
+        bool is_signed = t[0] == 'i';
+        u32 width = t[1] == '8' ? 8 : 72;
+        std::vector<apint> values = values_of(width);
+        std::vector<apint> others;
+        for (const apint& v : values) {
+            u64 low = v.low_u64() & 0xff;
+            if (width != 8 || low < 6 || (low > 123 && low < 133) || low > 250 || low % 37 == 0) {
+                others.push_back(v);
+            }
+        }
+        for (const op_info& op : ops) {
+            const lil::function* f = m->find_function(std::string(op.name) + "_" + t);
+            const lil::function* wrap = m->find_function(std::string(op.name) + "_wrap_" + t);
+            REQUIRE(f != nullptr && wrap != nullptr);
+            for (const apint& a : values) {
+                for (const apint& b : others) {
+                    std::string_view name = op.name;
+                    bool overflows =
+                        name == "add"
+                            ? (is_signed ? a.add_overflows_signed(b) : a.add_overflows_unsigned(b))
+                        : name == "sub"
+                            ? (is_signed ? a.sub_overflows_signed(b) : a.sub_overflows_unsigned(b))
+                            : (is_signed ? a.mul_overflows_signed(b) : a.mul_overflows_unsigned(b));
+                    apint expected = name == "add" ? a.add(b) : name == "sub" ? a.sub(b) : a.mul(b);
+                    std::optional<apint> r = run_binary(interp, *f, a, b);
+                    CHECK_EQ(r.has_value(), !overflows);
+                    if (r) {
+                        CHECK(r->eq(expected));
+                    }
+                    std::optional<apint> w = run_binary(interp, *wrap, a, b);
+                    CHECK(w.has_value() && w->eq(expected));
+                    ++checked;
+                }
+            }
+        }
+    }
+    CHECK(checked > 10000);
 }

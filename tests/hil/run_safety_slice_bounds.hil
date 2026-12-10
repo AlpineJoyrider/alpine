@@ -1,0 +1,19 @@
+// RUN: run main
+// SAFETY: checks
+// Slicing past the end, or with low > high, traps under safety=checks.
+
+extern void print_i64(i64 v);
+
+[]const u8 tail([]const u8 s, usize from) { return s[from..]; }
+[]const u8 middle([]const u8 s, usize low, usize high) { return s[low..high]; }
+
+export i32 main() {
+    print_i64(tail("hello", 5).len as i64);
+    print_i64(middle("hello", 1, 4).len as i64);
+    print_i64(middle("hello", 3, 2).len as i64); // traps
+    return 0;
+}
+
+// CHECK: print: 0
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: error:

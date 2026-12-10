@@ -8,11 +8,13 @@
 //                                          optimize a LIL file and print it (default -O1)
 //   alpine hil fmt <file>                  parse a HIL file and print it in canonical form
 //   alpine hil check <file>                parse and type-check a HIL file
-//   alpine hil lower <file>                print the LIL a HIL file lowers to
-//   alpine hil run <file> [func] [ints]    interpret a HIL function (default main)
+//   alpine hil lower <file> [--safety=...] print the LIL a HIL file lowers to
+//   alpine hil run <file> [func] [ints]    interpret a HIL function (default main); also
+//                                          takes --safety=none|checks
 //   alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] [-l<name>]
 //                [-L<dir>] -o <out> [--emit=exe|obj|asm|lib|shared] [--soname=<name>] [--strip]
 //                [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>] [-march=<cpu>]
+//                [--safety=none|checks]
 //                                          compile, and link an x86-64 Linux executable (static,
 //                                          or dynamic when shared libraries are used), a static
 //                                          library or a shared library
@@ -57,14 +59,15 @@ int usage() {
                  "  alpine lil opt <file> [-O<level>|--passes=<pipeline>] [-march=<cpu>]\n"
                  "  alpine hil fmt <file>\n"
                  "  alpine hil check <file>\n"
-                 "  alpine hil lower <file>\n"
-                 "  alpine hil run <file> [function] [integer arguments...]\n"
+                 "  alpine hil lower <file> [--safety=none|checks]\n"
+                 "  alpine hil run <file> [function] [integer arguments...] [--safety=...]\n"
                  "  alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] "
                  "[-l<name>] [-L<dir>]\n"
                  "               -o <output> [--emit=exe|obj|asm|lib|shared] "
                  "[--soname=<name>] [--strip]\n"
                  "               [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>] "
                  "[-march=<cpu>]\n"
+                 "               [--safety=none|checks]\n"
                  "  (cpu: x86-64, x86-64-v2, x86-64-v3, x86-64-v4 or native)\n"
                  "  alpine archive <output.a> <objects.o...>\n");
     return 2;
@@ -100,9 +103,10 @@ bool write_file(const std::string& path, std::span<const u8> bytes, bool executa
 
 /// Parses a LIL file, or compiles a HIL file (by its .hil extension), to verified LIL.
 std::unique_ptr<lil::module> load(context& ctx, source_manager& sources, u32 file,
-                                  diagnostic_engine& diags) {
+                                  diagnostic_engine& diags,
+                                  const hil::lower_options& options = {}) {
     if (sources.name(file).ends_with(".hil")) {
-        return hil::compile(ctx, sources, file, diags);
+        return hil::compile(ctx, sources, file, diags, options);
     }
     std::unique_ptr<lil::module> m = lil::parse(ctx, sources, file, diags);
     if (m == nullptr || !lil::verify(*m, diags)) {
@@ -187,6 +191,24 @@ bool pipeline_option(const std::string& a, std::string& pipeline) {
         return true;
     }
     return false;
+}
+
+/// Reads --safety=none|checks into options; prints the error and sets ok to false otherwise.
+bool safety_option(const std::string& a, hil::lower_options& options, bool& ok) {
+    if (!a.starts_with("--safety=")) {
+        return false;
+    }
+    std::string level = a.substr(9);
+    if (level == "none") {
+        options.safety = hil::safety::none;
+    } else if (level == "checks") {
+        options.safety = hil::safety::checks;
+    } else {
+        std::fprintf(stderr, "alpine: unknown safety level '%s' (use none or checks)\n",
+                     level.c_str());
+        ok = false;
+    }
+    return true;
 }
 
 /// Reads -march=<cpu> into c; prints the error and sets ok to false for an unknown CPU.
@@ -352,9 +374,11 @@ int build_command(const std::vector<std::string>& args) {
     std::string pipeline = "O0";
     std::optional<cpu> march;
     bool march_ok = true;
+    hil::lower_options lower_options;
     for (usize i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
-        if (pipeline_option(a, pipeline) || march_option(a, march, march_ok)) {
+        if (pipeline_option(a, pipeline) || march_option(a, march, march_ok) ||
+            safety_option(a, lower_options, march_ok)) {
             continue;
         }
         if (a == "-o" && i + 1 < args.size()) {
@@ -394,7 +418,7 @@ int build_command(const std::vector<std::string>& args) {
     source_manager sources;
     diagnostic_engine diags(&sources);
     u32 file = sources.add_buffer(input, std::move(*text));
-    std::unique_ptr<lil::module> m = load(ctx, sources, file, diags);
+    std::unique_ptr<lil::module> m = load(ctx, sources, file, diags, lower_options);
     if (m == nullptr) {
         std::fputs(diags.render().c_str(), stderr);
         return 1;
@@ -596,7 +620,18 @@ int hil_command(const std::vector<std::string>& args) {
     if (command != "lower" && command != "run") {
         return usage();
     }
-    std::unique_ptr<lil::module> m = hil::compile(ctx, sources, file, diags);
+    hil::lower_options options;
+    std::vector<std::string> rest(args.begin(), args.begin() + 2);
+    bool ok = true;
+    for (usize i = 2; i < args.size(); ++i) {
+        if (!safety_option(args[i], options, ok)) {
+            rest.push_back(args[i]);
+        }
+    }
+    if (!ok) {
+        return 1;
+    }
+    std::unique_ptr<lil::module> m = hil::compile(ctx, sources, file, diags, options);
     if (m == nullptr) {
         std::fputs(diags.render().c_str(), stderr);
         return 1;
@@ -605,7 +640,7 @@ int hil_command(const std::vector<std::string>& args) {
         std::fputs(lil::print(*m).c_str(), stdout);
         return 0;
     }
-    return run_function(*m, args, 2);
+    return run_function(*m, rest, 2);
 }
 
 } // namespace
