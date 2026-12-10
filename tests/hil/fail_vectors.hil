@@ -1,0 +1,47 @@
+// RUN: fail
+// Vector errors.
+
+<4>i32 not_constant = @splat(<4>i32, 1);
+<0>i32 empty;
+<4>^i32 pointers;
+<2>[2]i32 arrays;
+
+export i32 main() {
+    <4>i32 v = <4>i32{1, 2, 3, 4, 5};
+    <4>f32 f = @splat(<4>f32, 1.0);
+    <4>i32 w = v + f;
+    <8>i32 x = v;
+    i32 lane = v[4];
+    ^i32 p = &v[0];
+    <4>i32 named = <4>i32{a: 1};
+    <4>bool m = v < v;
+    <4>i32 s = @select(v, v, v);
+    <4>i32 t = @shuffle(v, v, 8);
+    <4>i32 u = @shuffle(v, v, lane);
+    i32 r = @reduce_and(f);
+    bool any = @any(v);
+    <8>i32 wrong_count = v as <8>i32;
+    <4>i32 notvec = @splat(i32, 1);
+    <4>bool b = m + m;
+    f32 bad_shift = (f << 1)[0];
+    return 0;
+}
+// CHECK: 5:1: error: a vector needs 1 to 65535 lanes
+// CHECK: 6:4: error: vector lanes must be integers, floats or bools, not '^i32'
+// CHECK: 7:4: error: vector lanes must be integers, floats or bools, not '[2]i32'
+// CHECK: 4:23: error: a global's initializer must be a constant
+// CHECK: 10:16: error: too many lanes for '<4>i32'
+// CHECK: 12:18: error: the operands of '+' have different types, '<4>i32' and '<4>f32'
+// CHECK: 13:16: error: the initializer has type '<4>i32', but '<8>i32' is expected
+// CHECK: 14:18: error: lane index out of range for '<4>i32'
+// CHECK: 15:14: error: cannot take the address of a vector lane
+// CHECK: 16:27: error: vector lanes cannot be named
+// CHECK: 18:24: error: the mask of @select must be <4>bool, not '<4>i32'
+// CHECK: 19:31: error: a lane index of @shuffle must be a literal from 0 to 7
+// CHECK: 20:31: error: a lane index of @shuffle must be a literal from 0 to 7
+// CHECK: 21:25: error: @reduce_and cannot reduce '<4>f32'
+// CHECK: 22:21: error: @any cannot reduce '<4>i32'
+// CHECK: 23:28: error: cannot cast '<4>i32' to '<8>i32'
+// CHECK: 24:28: error: @splat makes a vector, not 'i32'
+// CHECK: 25:19: error: '+' needs integer or float operands, not '<4>bool'
+// CHECK: 26:24: error: '<<' needs integer operands, not '<4>f32' and 'i32'

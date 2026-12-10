@@ -127,6 +127,10 @@ private:
             out_ += t->is_const ? "[]const " : "[]";
             print_type(t->element);
             return;
+        case type_expr_kind::vector:
+            out_ += "<" + std::to_string(t->count) + ">";
+            print_type(t->element);
+            return;
         case type_expr_kind::function:
             out_ += "fun(";
             for (usize i = 0; i < t->params.size(); ++i) {
@@ -473,21 +477,18 @@ private:
         }
         case expr_kind::intrinsic: {
             const auto& i = e->as<intrinsic_expr>();
-            switch (i.which) {
-            case intrinsic_kind::size_of:
-                out_ += "@sizeof(";
+            out_ += "@" + std::string(intrinsic_name(i.which)) + "(";
+            bool first = true;
+            if (i.type_arg != nullptr) {
                 print_type(i.type_arg);
-                out_ += ")";
-                return;
-            case intrinsic_kind::align_of:
-                out_ += "@alignof(";
-                print_type(i.type_arg);
-                out_ += ")";
-                return;
-            case intrinsic_kind::trap:
-                out_ += "@trap()";
-                return;
+                first = false;
             }
+            for (const expr* a : i.args) {
+                out_ += first ? "" : ", ";
+                first = false;
+                print_expr(a, prec_or);
+            }
+            out_ += ")";
             return;
         }
         }

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -83,6 +84,11 @@ private:
             return t_.ptr();
         case type_kind::array:
             return t_.array(lil_type(t->element()), t->count());
+        case type_kind::vector:
+            if (t->element()->is_bool()) {
+                return t_.vector(t_.integer(bool_lane_bits(t->count())), t->count());
+            }
+            return t_.vector(lil_type(t->element()), t->count());
         case type_kind::slice: {
             // Like the C struct { T* ptr; size_t len; }.
             const lil::type* fields[] = {t_.ptr(), index_type()};
@@ -158,7 +164,8 @@ private:
         lil::initializer init;
         if (v->init == nullptr) {
             init.which = lil::initializer::kind::zero;
-        } else if (v->ty->is_aggregate() || (v->ty->is_pointer() && has_addend(v->init))) {
+        } else if (v->ty->is_aggregate() || v->ty->is_vector() ||
+                   (v->ty->is_pointer() && has_addend(v->init))) {
             // Bytes, with the pointers inside them filled in by the linker.
             std::string bytes(size_of(v->ty), '\0');
             fixups_.clear();
@@ -287,7 +294,13 @@ private:
         if (e->kind == expr_kind::aggregate && !t->is_packed()) {
             const auto& a = e->as<aggregate_expr>();
             for (const auto& element : a.elements) {
-                if (t->is_array()) {
+                if (t->is_vector()) {
+                    // Lanes are packed. A bool lane is wider than a byte, and its 0 or 1 is in the
+                    // first byte.
+                    const lil::type* lane = lil_type(t)->element();
+                    u64 stride = lane->scalar_bits() / 8;
+                    encode(out, offset + element.index * stride, t->element(), element.value);
+                } else if (t->is_array()) {
                     encode(out, offset + element.index * size_of(t->element()), t->element(),
                            element.value);
                 } else {
@@ -581,6 +594,11 @@ private:
             write_packed(p, arithmetic(a.op, p.values.back(), rhs, t, a.value->ty));
             return;
         }
+        if (a.target->kind == expr_kind::index &&
+            a.target->as<index_expr>().base->ty->is_vector()) {
+            assign_lane(a);
+            return;
+        }
         lil::value* target = address(a.target);
         if (!a.compound) {
             store_value(target, t, a.value, true);
@@ -689,6 +707,13 @@ private:
         }
         if (t->is_integer() || t->is_enum() || t->is_packed()) {
             return m_.get_int(lil_type(t), 0);
+        }
+        if (t->is_vector()) {
+            const lil::type* v = lil_type(t);
+            lil::value* lane = v->element()->is_float()
+                                   ? static_cast<lil::value*>(m_.get_float(v->element(), 0.0))
+                                   : m_.get_int(v->element(), 0);
+            return m_.get_splat(v, lane);
         }
         if (t->is_float()) {
             return m_.get_float(lil_type(t), 0.0);
@@ -920,6 +945,221 @@ private:
         return slice_temporary(sl.ty, b_.ptradd(ptr, bytes), b_.sub(high, low));
     }
 
+    // -- Vectors ------------------------------------------------------------------------------
+
+    /// Bool lanes are integers holding 0 or 1, as wide as the lanes of the compare masks the
+    /// backend makes for that many lanes (a 4-lane compare fills 32-bit lanes, for example).
+    static u32 bool_lane_bits(u64 count) {
+        switch (count) {
+        case 2:
+            return 64;
+        case 4:
+            return 32;
+        case 8:
+            return 16;
+        default:
+            return 8;
+        }
+    }
+
+    /// A constant of the scalar type of t, or that constant in every lane when t is a vector.
+    lil::value* lanewise_constant(const lil::type* t, lil::value* scalar) {
+        return t->is_vector() ? static_cast<lil::value*>(m_.get_splat(t, scalar)) : scalar;
+    }
+
+    const lil::type* lane_type(const lil::type* t) { return t->is_vector() ? t->element() : t; }
+
+    /// The same number of lanes as t (when t is a vector), of type lane.
+    const lil::type* with_lanes(const lil::type* t, const lil::type* lane) {
+        return t->is_vector() ? t_.vector(lane, t->count()) : lane;
+    }
+
+    /// scalar in every lane of a vector of type t.
+    lil::value* splat(lil::value* scalar, const lil::type* t) {
+        if (scalar->kind() == lil::value_kind::constant_int ||
+            scalar->kind() == lil::value_kind::constant_float) {
+            return m_.get_splat(t, scalar);
+        }
+        lil::value* first = b_.insert_element(m_.get_poison(t), scalar, m_.get_int(t_.i32(), 0));
+        lil::value* zeros = m_.get_splat(t_.vector(t_.i32(), t->count()), m_.get_int(t_.i32(), 0));
+        return b_.shuffle_vector(first, m_.get_poison(t), zeros);
+    }
+
+    /// The i1 mask of a bool vector.
+    lil::value* mask_from_bools(lil::value* v) {
+        return b_.icmp(lil::int_predicate::ne, v,
+                       m_.get_splat(v->ty(), m_.get_int(lane_type(v->ty()), 0)));
+    }
+
+    /// The bool vector (of HIL type t) of an i1 mask.
+    lil::value* bools_from_mask(lil::value* mask, const type* t) {
+        return b_.cast(opcode::zext, mask, lil_type(t));
+    }
+
+    /// A lane read from a vector, as a value of the lane type t.
+    lil::value* lane_value(lil::value* lane, const type* t) {
+        return t->is_bool() ? b_.cast(opcode::trunc, lane, t_.i1()) : lane;
+    }
+
+    /// A value of lane type t, as stored in a vector of type vt.
+    lil::value* lane_bits(lil::value* v, const type* vt) {
+        return vt->element()->is_bool() ? b_.cast(opcode::zext, v, lil_type(vt)->element()) : v;
+    }
+
+    /// The lane index of ix, checked against the lane count.
+    lil::value* lane_index(const index_expr& ix) {
+        if (ix.index->kind == expr_kind::int_literal) {
+            // The checker has made sure a literal lane exists.
+            return m_.get_int(t_.i32(), ix.index->as<int_literal_expr>().value.low_u64());
+        }
+        return checked_index(ix.index, m_.get_int(index_type(), ix.base->ty->count()));
+    }
+
+    lil::value* vector_literal(const aggregate_expr& a) {
+        lil::value* v = zero_value(a.ty);
+        for (const auto& element : a.elements) {
+            lil::value* lane = value_as(element.value, a.ty->element());
+            v = b_.insert_element(v, lane_bits(lane, a.ty), m_.get_int(t_.i32(), element.index));
+        }
+        return v;
+    }
+
+    /// v[i] = value, and the compound forms, on a vector held in a place.
+    void assign_lane(const assign_stmt& a) {
+        const auto& ix = a.target->as<index_expr>();
+        const type* vt = ix.base->ty;
+        const type* lane = vt->element();
+        lil::value* place = address(ix.base);
+        lil::value* i = lane_index(ix);
+        lil::value* rhs = a.compound && (a.op == binary_op::shl || a.op == binary_op::shr)
+                              ? value(a.value)
+                              : value_as(a.value, lane);
+        if (a.value->ty->is_never()) {
+            return;
+        }
+        lil::value* v = b_.load(lil_type(vt), place);
+        if (a.compound) {
+            lil::value* old = lane_value(b_.extract_element(v, i), lane);
+            rhs = arithmetic(a.op, old, rhs, lane, a.value->ty);
+            v = b_.load(lil_type(vt), place); // the operand may have written to the vector
+        }
+        b_.store(b_.insert_element(v, lane_bits(rhs, vt), i), place);
+    }
+
+    /// Shifts every lane of l by the integer amount, which must be below the lane width.
+    lil::value* vector_shift(binary_op op, lil::value* l, lil::value* amount, const type* t,
+                             const type* amount_type) {
+        const type* lane = t->element();
+        lil::value* lanes = splat(shift_amount(amount, lane, amount_type), lil_type(t));
+        opcode o = op == binary_op::shl ? opcode::shl
+                   : lane->is_signed()  ? opcode::ashr
+                                        : opcode::lshr;
+        return b_.binary(o, l, lanes);
+    }
+
+    lil::value* vector_intrinsic(const intrinsic_expr& i) {
+        switch (i.which) {
+        case intrinsic_kind::splat: {
+            const type* t = i.ty;
+            lil::value* lane = value_as(i.args[0], t->element());
+            return splat(lane_bits(lane, t), lil_type(t));
+        }
+        case intrinsic_kind::select: {
+            lil::value* mask = mask_from_bools(value(i.args[0]));
+            lil::value* a = value_as(i.args[1], i.ty);
+            lil::value* b = value_as(i.args[2], i.ty);
+            return b_.select(mask, a, b);
+        }
+        case intrinsic_kind::shuffle: {
+            lil::value* a = value(i.args[0]);
+            lil::value* b = value_as(i.args[1], i.args[0]->ty);
+            std::vector<lil::value*> lanes;
+            for (usize n = 2; n < i.args.size(); ++n) {
+                lanes.push_back(
+                    m_.get_int(t_.i32(), i.args[n]->as<int_literal_expr>().value.low_u64()));
+            }
+            return b_.shuffle_vector(a, b, m_.get_vector(t_.vector(t_.i32(), lanes.size()), lanes));
+        }
+        case intrinsic_kind::any:
+        case intrinsic_kind::all: {
+            lil::value* v = value(i.args[0]);
+            bool any = i.which == intrinsic_kind::any;
+            lil::value* r = reduce(any ? binary_op::bit_or : binary_op::bit_and, v, i.ty);
+            return b_.cast(opcode::trunc, r, t_.i1());
+        }
+        default: {
+            binary_op op = binary_op::add;
+            switch (i.which) {
+            case intrinsic_kind::reduce_add:
+                op = binary_op::add_wrap;
+                break;
+            case intrinsic_kind::reduce_mul:
+                op = binary_op::mul_wrap;
+                break;
+            case intrinsic_kind::reduce_min:
+                op = binary_op::lt;
+                break;
+            case intrinsic_kind::reduce_max:
+                op = binary_op::gt;
+                break;
+            case intrinsic_kind::reduce_and:
+                op = binary_op::bit_and;
+                break;
+            case intrinsic_kind::reduce_or:
+                op = binary_op::bit_or;
+                break;
+            case intrinsic_kind::reduce_xor:
+                op = binary_op::bit_xor;
+                break;
+            default:
+                ALPINE_UNREACHABLE("not a vector intrinsic");
+            }
+            return reduce(op, value(i.args[0]), i.ty);
+        }
+        }
+    }
+
+    /// One step of a reduction: l op r, where op lt and gt keep the smaller and the larger.
+    lil::value* combine(binary_op op, lil::value* l, lil::value* r, const type* lane) {
+        if (op == binary_op::lt || op == binary_op::gt) {
+            return b_.select(compare(op, l, r, lane), l, r);
+        }
+        if (lane->is_bool()) {
+            return b_.binary(op == binary_op::bit_and ? opcode::and_ : opcode::or_, l, r);
+        }
+        return arithmetic(op, l, r, lane, lane);
+    }
+
+    /// Combines the lanes of v with op. A power-of-two vector folds its upper half onto its
+    /// lower half until one lane is left (so float sums add in that tree order); other vectors
+    /// combine their lanes from first to last. lane is the result type; for bools it is the
+    /// lane integer, which the caller truncates.
+    lil::value* reduce(binary_op op, lil::value* v, const type* lane) {
+        u64 n = v->ty()->count();
+        if (std::has_single_bit(n)) {
+            const lil::type* vt = v->ty();
+            while (n > 1) {
+                u64 half = n / 2;
+                std::vector<lil::value*> mask;
+                for (u64 k = 0; k < vt->count(); ++k) {
+                    mask.push_back(k < half
+                                       ? static_cast<lil::value*>(m_.get_int(t_.i32(), k + half))
+                                       : m_.get_poison(t_.i32()));
+                }
+                lil::value* high = b_.shuffle_vector(
+                    v, m_.get_poison(vt), m_.get_vector(t_.vector(t_.i32(), mask.size()), mask));
+                v = combine(op, v, high, lane);
+                n = half;
+            }
+            return b_.extract_element(v, m_.get_int(t_.i32(), 0));
+        }
+        lil::value* r = b_.extract_element(v, m_.get_int(t_.i32(), 0));
+        for (u64 k = 1; k < n; ++k) {
+            r = combine(op, r, b_.extract_element(v, m_.get_int(t_.i32(), k)), lane);
+        }
+        return r;
+    }
+
     // -- Packed structs -----------------------------------------------------------------------
 
     /// The struct or union a field belongs to.
@@ -1132,6 +1372,12 @@ private:
             return b_.load(lil_type(e->ty), address(e));
         }
         case expr_kind::index:
+            if (e->as<index_expr>().base->ty->is_vector()) {
+                const auto& ix = e->as<index_expr>();
+                lil::value* v = value(ix.base);
+                return lane_value(b_.extract_element(v, lane_index(ix)), e->ty);
+            }
+            return b_.load(lil_type(e->ty), address(e));
         case expr_kind::deref:
             return b_.load(lil_type(e->ty), address(e));
         case expr_kind::slice:
@@ -1142,6 +1388,9 @@ private:
             if (e->ty->is_packed()) {
                 return packed_literal(e->as<aggregate_expr>());
             }
+            if (e->ty->is_vector()) {
+                return vector_literal(e->as<aggregate_expr>());
+            }
             return aggregate_address(e);
         case expr_kind::intrinsic: {
             const auto& i = e->as<intrinsic_expr>();
@@ -1149,6 +1398,9 @@ private:
                 b_.trap();
                 start_dead();
                 return nullptr;
+            }
+            if (i.which != intrinsic_kind::size_of && i.which != intrinsic_kind::align_of) {
+                return vector_intrinsic(i);
             }
             return intrinsic_constant(i);
         }
@@ -1165,13 +1417,23 @@ private:
             if (u.ty->is_float()) {
                 return b_.fneg(value(u.operand));
             }
-            return arithmetic(binary_op::sub, m_.get_int(lil_type(u.ty), 0), value(u.operand), u.ty,
-                              u.ty);
-        case unary_op::bit_not:
+            if (u.ty->is_vector() && u.ty->element()->is_float()) {
+                return b_.fneg(value(u.operand));
+            }
+            return arithmetic(binary_op::sub, zero_value(u.ty), value(u.operand), u.ty, u.ty);
+        case unary_op::bit_not: {
+            const lil::type* t = lil_type(u.ty);
+            const lil::type* lane = lane_type(t);
+            return b_.binary(
+                opcode::xor_, value(u.operand),
+                lanewise_constant(t, m_.get_int(lane, apint::all_ones(lane->integer_width()))));
+        }
+        case unary_op::logical_not: {
+            // Bool lanes hold 0 or 1, so only their low bit flips.
+            const lil::type* t = lil_type(u.ty);
             return b_.binary(opcode::xor_, value(u.operand),
-                             m_.get_int(lil_type(u.ty), apint::all_ones(u.ty->width())));
-        case unary_op::logical_not:
-            return b_.binary(opcode::xor_, value(u.operand), m_.get_bool(true));
+                             lanewise_constant(t, m_.get_int(lane_type(t), 1)));
+        }
         case unary_op::address_of:
             return address(u.operand);
         }
@@ -1192,6 +1454,9 @@ private:
         lil::value* l = value_as(e.lhs, operand_type);
         lil::value* r = value_as(e.rhs, operand_type);
         if (is_comparison(e.op)) {
+            if (operand_type->is_vector()) {
+                return bools_from_mask(compare(e.op, l, r, operand_type->element()), e.ty);
+            }
             return compare(e.op, l, r, representation(operand_type));
         }
         return arithmetic(e.op, l, r, operand_type, operand_type);
@@ -1274,16 +1539,26 @@ private:
     /// l op r, where l has type t; for shifts r has its own integer type amount_type.
     lil::value* arithmetic(binary_op op, lil::value* l, lil::value* r, const type* t,
                            const type* amount_type) {
+        // Vectors work lane by lane, and their integer + - * always wrap.
+        bool vector = t->is_vector();
+        if (vector && (op == binary_op::shl || op == binary_op::shr)) {
+            return vector_shift(op, l, r, t, amount_type);
+        }
+        if (vector) {
+            t = t->element();
+        }
         if (t->is_float()) {
             opcode o = opcode::fadd;
             switch (op) {
             case binary_op::add:
+            case binary_op::add_wrap: // from reductions
                 o = opcode::fadd;
                 break;
             case binary_op::sub:
                 o = opcode::fsub;
                 break;
             case binary_op::mul:
+            case binary_op::mul_wrap:
                 o = opcode::fmul;
                 break;
             case binary_op::div:
@@ -1302,7 +1577,7 @@ private:
         case binary_op::add:
         case binary_op::sub:
         case binary_op::mul:
-            if (checks()) {
+            if (checks() && !vector) {
                 return checked_arithmetic(op, l, r, is_signed);
             }
             [[fallthrough]];
@@ -1333,6 +1608,16 @@ private:
     /// Shifting by the width or more traps, so every HIL shift is defined.
     lil::value* shift(binary_op op, lil::value* l, lil::value* amount, const type* t,
                       const type* amount_type) {
+        amount = shift_amount(amount, t, amount_type);
+        opcode o = op == binary_op::shl ? opcode::shl
+                   : t->is_signed()     ? opcode::ashr
+                                        : opcode::lshr;
+        return b_.binary(o, l, amount);
+    }
+
+    /// A shift amount (of type amount_type) for a value of integer type t: trapping when it is
+    /// t's width or more, and then converted to t.
+    lil::value* shift_amount(lil::value* amount, const type* t, const type* amount_type) {
         u32 width = t->width();
         u32 amount_width = amount_type->width();
         bool can_overflow = amount_width >= 32 || (u64{1} << amount_width) > width;
@@ -1351,10 +1636,7 @@ private:
         } else if (amount_width < width) {
             amount = b_.cast(opcode::zext, amount, lil_type(t));
         }
-        opcode o = op == binary_op::shl ? opcode::shl
-                   : t->is_signed()     ? opcode::ashr
-                                        : opcode::lshr;
-        return b_.binary(o, l, amount);
+        return amount;
     }
 
     lil::value* call(const call_expr& c, lil::value* result_slot) {
@@ -1403,32 +1685,42 @@ private:
         if (from->is_never() || lil_type(from) == lil_type(to)) {
             return v;
         }
+        // Vectors convert lane by lane; target is the whole result type.
+        const lil::type* target = lil_type(to);
+        if (to->is_vector()) {
+            from = from->element();
+            to = to->element();
+        }
         if (to->is_integer() && (from->is_integer() || from->is_bool())) {
-            u32 from_width = from->is_bool() ? 1 : from->width();
+            u32 from_width = lane_type(v->ty())->integer_width();
+            if (from_width == to->width()) {
+                return v; // bool lanes as wide as the result
+            }
             if (from_width > to->width()) {
-                return b_.cast(opcode::trunc, v, lil_type(to));
+                return b_.cast(opcode::trunc, v, target);
             }
             bool sign = from->is_integer() && from->is_signed();
-            return b_.cast(sign ? opcode::sext : opcode::zext, v, lil_type(to));
+            return b_.cast(sign ? opcode::sext : opcode::zext, v, target);
         }
         if (to->is_float() && from->is_integer()) {
-            return b_.cast(from->is_signed() ? opcode::sitofp : opcode::uitofp, v, lil_type(to));
+            return b_.cast(from->is_signed() ? opcode::sitofp : opcode::uitofp, v, target);
         }
         if (to->is_integer() && from->is_float()) {
-            return float_to_int(v, from, to);
+            return float_to_int(v, from, to, target);
         }
         if (to->is_float() && from->is_float()) {
             u32 a = float_bits(from->format());
             u32 b = float_bits(to->format());
             if (a < b) {
-                return b_.cast(opcode::fpext, v, lil_type(to));
+                return b_.cast(opcode::fpext, v, target);
             }
             if (a > b) {
-                return b_.cast(opcode::fptrunc, v, lil_type(to));
+                return b_.cast(opcode::fptrunc, v, target);
             }
             // f16 <-> bf16: through f32, which holds both exactly.
-            lil::value* wide = b_.cast(opcode::fpext, v, t_.floating(float_format::f32));
-            return b_.cast(opcode::fptrunc, wide, lil_type(to));
+            lil::value* wide =
+                b_.cast(opcode::fpext, v, with_lanes(target, t_.floating(float_format::f32)));
+            return b_.cast(opcode::fptrunc, wide, target);
         }
         if (to->is_integer() && from->is_pointer()) {
             return b_.cast(opcode::ptrtoint, v, lil_type(to));
@@ -1441,21 +1733,26 @@ private:
 
     /// Float to integer saturates: NaN becomes 0, and values out of range become the nearest
     /// end of the range.
-    lil::value* float_to_int(lil::value* x, const type* from, const type* to) {
+    lil::value* float_to_int(lil::value* x, const type* from, const type* to,
+                             const lil::type* target) {
         const lil::type* ft = lil_type(from);
         const lil::type* it = lil_type(to);
+        auto lanes = [&](lil::value* c) { return lanewise_constant(x->ty(), c); };
+        auto int_lanes = [&](lil::value* c) { return lanewise_constant(target, c); };
         u32 w = to->width();
         bool is_signed = to->is_signed();
-        lil::value* converted = b_.cast(is_signed ? opcode::fptosi : opcode::fptoui, x, it);
+        lil::value* converted = b_.cast(is_signed ? opcode::fptosi : opcode::fptoui, x, target);
         lil::value* low =
-            m_.get_float(ft, is_signed ? -std::ldexp(1.0, static_cast<int>(w - 1)) : 0.0);
+            lanes(m_.get_float(ft, is_signed ? -std::ldexp(1.0, static_cast<int>(w - 1)) : 0.0));
         lil::value* high =
-            m_.get_float(ft, std::ldexp(1.0, static_cast<int>(is_signed ? w - 1 : w)));
-        lil::value* min = m_.get_int(it, is_signed ? apint::signed_min(w) : apint::zero(w));
-        lil::value* max = m_.get_int(it, is_signed ? apint::signed_max(w) : apint::all_ones(w));
+            lanes(m_.get_float(ft, std::ldexp(1.0, static_cast<int>(is_signed ? w - 1 : w))));
+        lil::value* min =
+            int_lanes(m_.get_int(it, is_signed ? apint::signed_min(w) : apint::zero(w)));
+        lil::value* max =
+            int_lanes(m_.get_int(it, is_signed ? apint::signed_max(w) : apint::all_ones(w)));
         lil::value* r = b_.select(b_.fcmp(lil::float_predicate::oge, x, high), max, converted);
         r = b_.select(b_.fcmp(lil::float_predicate::olt, x, low), min, r);
-        return b_.select(b_.fcmp(lil::float_predicate::uno, x, x), m_.get_int(it, 0), r);
+        return b_.select(b_.fcmp(lil::float_predicate::uno, x, x), int_lanes(m_.get_int(it, 0)), r);
     }
 
     struct loop_targets {

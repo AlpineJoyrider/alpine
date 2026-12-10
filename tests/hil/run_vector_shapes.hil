@@ -1,0 +1,68 @@
+// RUN: run main
+// Vectors of any lane count and width: lane counts that are not powers of two, vectors
+// narrower or wider than 128 bits, and casts that change the lane width. (The x86-64 backend
+// compiles 128-bit vectors, and 256-bit ones with AVX2; the rest run in the interpreter.)
+
+extern void print_i64(i64 v);
+
+<3>u8 short_vector = <3>u8{1, 2};
+<5>bool five = <5>bool{true, true, false, true, true};
+
+export i32 main() {
+    <4>u8 big = @splat(<4>u8, 200);
+    <4>u8 sum = big + big;
+    print_i64(sum[3] as i64);                       // 144
+    print_i64(@reduce_mul(<3>i32{2, 3, 4}) as i64); // 24
+    print_i64(@reduce_or(<3>u8{1, 2, 4}) as i64);   // 7
+    print_i64(@reduce_and(<3>u8{7, 6, 14}) as i64); // 6
+    print_i64(@reduce_xor(short_vector) as i64);    // 3
+    print_i64(@reduce_add(<4>f64{0.5, 1.5, 2.0, 4.0}) as i64); // 8
+    print_i64(@reduce_min(<7>i64{5, 4, 9, -2, 8, 1, 0}));     // -2
+    print_i64(@any(five) as i64);                   // 1
+    print_i64(@all(five) as i64);                   // 0
+    <5>bool more = five | <5>bool{false, false, true};
+    print_i64(@all(more) as i64);                   // 1
+
+    <2>i32 pair = @shuffle(<4>i32{1, 2, 3, 4}, <4>i32{5, 6, 7, 8}, 0, 7);
+    print_i64(pair[1] as i64);                      // 8
+
+    <4>f64 f = <4>f64{1.9, -1.9, 1.0e20, -1.0e20};
+    <4>i16 n = f as <4>i16;
+    print_i64(n[0] as i64);                         // 1
+    print_i64(n[1] as i64);                         // -1
+    print_i64(n[2] as i64);                         // 32767
+    print_i64(n[3] as i64);                         // -32768
+    <4>i64 wide = <4>i8{-1, 2, -3, 4} as <4>i64;
+    print_i64(wide[2]);                             // -3
+    <4>u64 unsigned_wide = <4>u8{255, 1, 2, 3} as <4>u64;
+    print_i64(unsigned_wide[0] as i64);             // 255
+    <4>u8 narrow = <4>i32{257, 2, 3, -1} as <4>u8;
+    print_i64(narrow[0] as i64);                    // 1
+    print_i64(narrow[3] as i64);                    // 255
+    <2>f32 single = <2>f64{1.5, 2.5} as <2>f32;
+    print_i64((single[0] + single[1]) as i64);      // 4
+    <8>i32 counts = <8>bool{true, false, true} as <8>i32;
+    print_i64(@reduce_add(counts) as i64);          // 2
+    return 0;
+}
+// CHECK: print: 144
+// CHECK-NEXT: print: 24
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: 6
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 8
+// CHECK-NEXT: print: -2
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 8
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: -1
+// CHECK-NEXT: print: 32767
+// CHECK-NEXT: print: -32768
+// CHECK-NEXT: print: -3
+// CHECK-NEXT: print: 255
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 255
+// CHECK-NEXT: print: 4
+// CHECK-NEXT: print: 2

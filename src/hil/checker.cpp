@@ -222,6 +222,22 @@ private:
             }
             return t_.slice(element, te->is_const);
         }
+        case type_expr_kind::vector: {
+            const type* element = resolve(te->element);
+            if (element->is_error()) {
+                return element;
+            }
+            if (!element->is_integer() && !element->is_float() && !element->is_bool()) {
+                error(te->element->location,
+                      "vector lanes must be integers, floats or bools, not " + quote(element));
+                return t_.error();
+            }
+            if (te->count == 0 || te->count > 65535) {
+                error(te->location, "a vector needs 1 to 65535 lanes");
+                return t_.error();
+            }
+            return t_.vector(element, te->count);
+        }
         case type_expr_kind::function: {
             const type* result = te->element == nullptr ? t_.void_type() : resolve(te->element);
             std::vector<const type*> params;
@@ -488,7 +504,8 @@ private:
         case expr_kind::string_literal:
             return;
         case expr_kind::intrinsic:
-            if (e->as<intrinsic_expr>().which != intrinsic_kind::trap) {
+            if (e->as<intrinsic_expr>().which == intrinsic_kind::size_of ||
+                e->as<intrinsic_expr>().which == intrinsic_kind::align_of) {
                 return;
             }
             break;
@@ -665,16 +682,154 @@ private:
             return check_cast(e->as<cast_expr>());
         case expr_kind::aggregate:
             return check_aggregate(e->as<aggregate_expr>());
-        case expr_kind::intrinsic: {
-            auto& i = e->as<intrinsic_expr>();
-            if (i.which == intrinsic_kind::trap) {
-                return t_.never();
-            }
-            const type* t = resolve_value(i.type_arg, "@sizeof and @alignof");
-            return t->is_error() ? t : t_.usize();
-        }
+        case expr_kind::intrinsic:
+            return check_intrinsic(e->as<intrinsic_expr>());
         }
         ALPINE_UNREACHABLE("bad expression kind");
+    }
+
+    bool expect_args(intrinsic_expr& i, usize count) {
+        if (i.args.size() == count) {
+            return true;
+        }
+        error(i.location, "@" + std::string(intrinsic_name(i.which)) + " takes " +
+                              std::to_string(count) + " argument" + (count == 1 ? "" : "s") +
+                              (intrinsic_takes_type(i.which) ? " after the type" : ""));
+        for (expr* a : i.args) {
+            check_expr(a, nullptr);
+        }
+        return false;
+    }
+
+    /// Checks an argument that must be a vector; with integers_or_bools, of integers or bools.
+    const type* vector_arg(intrinsic_expr& i, expr* a, const type* expected = nullptr) {
+        const type* t = check_expr(a, expected);
+        if (t->is_error()) {
+            return t;
+        }
+        if (!t->is_vector()) {
+            error(a->location,
+                  "@" + std::string(intrinsic_name(i.which)) + " needs a vector, not " + quote(t));
+            return t_.error();
+        }
+        return t;
+    }
+
+    const type* check_intrinsic(intrinsic_expr& i) {
+        switch (i.which) {
+        case intrinsic_kind::trap:
+            expect_args(i, 0);
+            return t_.never();
+        case intrinsic_kind::size_of:
+        case intrinsic_kind::align_of: {
+            const type* t = resolve_value(i.type_arg, "@sizeof and @alignof");
+            if (!expect_args(i, 0)) {
+                return t_.error();
+            }
+            return t->is_error() ? t : t_.usize();
+        }
+        case intrinsic_kind::splat: {
+            const type* t = resolve(i.type_arg);
+            if (!expect_args(i, 1) || t->is_error()) {
+                return t_.error();
+            }
+            if (!t->is_vector()) {
+                error(i.type_arg->location, "@splat makes a vector, not " + quote(t));
+                check_expr(i.args[0], nullptr);
+                return t_.error();
+            }
+            coerce(i.args[0], t->element(), "the lane value");
+            return t;
+        }
+        case intrinsic_kind::select: {
+            if (!expect_args(i, 3)) {
+                return t_.error();
+            }
+            const type* mask = vector_arg(i, i.args[0]);
+            const type* a = vector_arg(i, i.args[1]);
+            if (mask->is_error() || a->is_error()) {
+                check_expr(i.args[2], nullptr);
+                return t_.error();
+            }
+            coerce(i.args[2], a, "the third argument");
+            if (!mask->element()->is_bool() || mask->count() != a->count()) {
+                error(i.args[0]->location, "the mask of @select must be <" +
+                                               std::to_string(a->count()) + ">bool, not " +
+                                               quote(mask));
+                return t_.error();
+            }
+            return a;
+        }
+        case intrinsic_kind::shuffle: {
+            if (i.args.size() < 3) {
+                error(i.location, "@shuffle takes two vectors and at least one lane index");
+                for (expr* a : i.args) {
+                    check_expr(a, nullptr);
+                }
+                return t_.error();
+            }
+            const type* a = vector_arg(i, i.args[0]);
+            if (a->is_error()) {
+                return a;
+            }
+            coerce(i.args[1], a, "the second vector");
+            u64 lanes_in = 2 * a->count();
+            bool ok = true;
+            for (usize n = 2; n < i.args.size(); ++n) {
+                expr* index = i.args[n];
+                check_expr(index, t_.integer(32, false));
+                if (index->kind != expr_kind::int_literal ||
+                    !index->as<int_literal_expr>().value.fits_u64() ||
+                    index->as<int_literal_expr>().value.low_u64() >= lanes_in) {
+                    error(index->location, "a lane index of @shuffle must be a literal from 0 to " +
+                                               std::to_string(lanes_in - 1));
+                    ok = false;
+                }
+            }
+            return ok ? t_.vector(a->element(), i.args.size() - 2) : t_.error();
+        }
+        case intrinsic_kind::reduce_add:
+        case intrinsic_kind::reduce_mul:
+        case intrinsic_kind::reduce_min:
+        case intrinsic_kind::reduce_max:
+        case intrinsic_kind::reduce_and:
+        case intrinsic_kind::reduce_or:
+        case intrinsic_kind::reduce_xor:
+        case intrinsic_kind::any:
+        case intrinsic_kind::all: {
+            if (!expect_args(i, 1)) {
+                return t_.error();
+            }
+            const type* v = vector_arg(i, i.args[0]);
+            if (v->is_error()) {
+                return v;
+            }
+            const type* lane = v->element();
+            bool ok = false;
+            switch (i.which) {
+            case intrinsic_kind::reduce_add:
+            case intrinsic_kind::reduce_mul:
+            case intrinsic_kind::reduce_min:
+            case intrinsic_kind::reduce_max:
+                ok = lane->is_numeric();
+                break;
+            case intrinsic_kind::any:
+            case intrinsic_kind::all:
+                ok = lane->is_bool();
+                break;
+            default:
+                ok = lane->is_integer();
+                break;
+            }
+            if (!ok) {
+                error(i.args[0]->location,
+                      "@" + std::string(intrinsic_name(i.which)) + " cannot reduce " + quote(v));
+                return t_.error();
+            }
+            return lane;
+        }
+        }
+        ALPINE_UNREACHABLE("bad intrinsic");
     }
 
     const type* check_name(name_expr& n) {
@@ -767,6 +922,11 @@ private:
                 error(u.location, "cannot take the address of a field of a packed struct");
                 return t_.error();
             }
+            if (u.operand->kind == expr_kind::index &&
+                u.operand->as<index_expr>().base->ty->is_vector()) {
+                error(u.location, "cannot take the address of a vector lane");
+                return t_.error();
+            }
             if (!p.is_place && u.operand->kind == expr_kind::name) {
                 error(u.location,
                       "'" + std::string(u.operand->as<name_expr>().name) +
@@ -784,21 +944,22 @@ private:
         if (t->is_error()) {
             return t;
         }
+        const type* lane = lanes(t); // vectors work lane by lane
         switch (u.op) {
         case unary_op::neg:
-            if (!t->is_numeric()) {
+            if (!lane->is_numeric()) {
                 error(u.location, "'-' needs an integer or float operand, not " + quote(t));
                 return t_.error();
             }
             return t;
         case unary_op::bit_not:
-            if (!t->is_integer()) {
+            if (!lane->is_integer()) {
                 error(u.location, "'~' needs an integer operand, not " + quote(t));
                 return t_.error();
             }
             return t;
         case unary_op::logical_not:
-            if (!t->is_bool()) {
+            if (!lane->is_bool()) {
                 error(u.location, "'!' needs a bool operand, not " + quote(t));
                 return t_.error();
             }
@@ -808,6 +969,9 @@ private:
         }
         ALPINE_UNREACHABLE("bad unary operator");
     }
+
+    /// The type of each lane of a vector, or t itself.
+    static const type* lanes(const type* t) { return t->is_vector() ? t->element() : t; }
 
     /// Bitwise and wrapping operators work on integers only.
     static bool integer_only(binary_op op) {
@@ -832,7 +996,8 @@ private:
             if (lt->is_error() || rt->is_error()) {
                 return t_.error();
             }
-            if (!lt->is_integer() || !rt->is_integer()) {
+            // A vector shifts every lane by one integer amount.
+            if (!lanes(lt)->is_integer() || !rt->is_integer()) {
                 error(b.location, "'" + std::string(spelling(b.op)) +
                                       "' needs integer operands, not " + quote(lt) + " and " +
                                       quote(rt));
@@ -866,8 +1031,14 @@ private:
         }
         if (comparison) {
             bool ordered = b.op != binary_op::eq && b.op != binary_op::ne;
-            if (common->is_numeric() || common->is_pointer() || common->is_enum() ||
-                (!ordered && (common->is_bool() || common->is_packed()))) {
+            if (common->is_vector()) {
+                // Lane by lane, giving a vector of bools.
+                const type* lane = common->element();
+                if (lane->is_numeric() || (!ordered && lane->is_bool())) {
+                    return t_.vector(t_.boolean(), common->count());
+                }
+            } else if (common->is_numeric() || common->is_pointer() || common->is_enum() ||
+                       (!ordered && (common->is_bool() || common->is_packed()))) {
                 return t_.boolean();
             }
             error(b.location, "values of type " + quote(common) + " cannot be compared with '" +
@@ -875,7 +1046,11 @@ private:
             return t_.error();
         }
         bool bitwise = integer_only(b.op);
-        if (bitwise ? !common->is_integer() : !common->is_numeric()) {
+        const type* lane = lanes(common);
+        bool bool_lanes =
+            common->is_vector() && lane->is_bool() &&
+            (b.op == binary_op::bit_and || b.op == binary_op::bit_or || b.op == binary_op::bit_xor);
+        if (!bool_lanes && (bitwise ? !lane->is_integer() : !lane->is_numeric())) {
             error(b.location, "'" + std::string(spelling(b.op)) + "' needs " +
                                   (bitwise ? "integer" : "integer or float") + " operands, not " +
                                   quote(common));
@@ -925,7 +1100,12 @@ private:
             error(ix.index->location, "an index must be an integer, not " + quote(index));
             return t_.error();
         }
-        if (base->is_array() || base->is_slice()) {
+        if (base->is_array() || base->is_slice() || base->is_vector()) {
+            if (base->is_vector() && ix.index->kind == expr_kind::int_literal &&
+                (!ix.index->as<int_literal_expr>().value.fits_u64() ||
+                 ix.index->as<int_literal_expr>().value.low_u64() >= base->count())) {
+                error(ix.index->location, "lane index out of range for " + quote(base));
+            }
             return base->element();
         }
         if (base->is_pointer() && base->pointee()->is_object()) {
@@ -1055,7 +1235,16 @@ private:
             return t_.error();
         }
         bool ok = false;
-        if (from == to) {
+        if (from->is_vector() || to->is_vector()) {
+            // Lane by lane, between vectors with the same number of lanes.
+            if (from->is_vector() && to->is_vector() && from->count() == to->count()) {
+                const type* f = from->element();
+                const type* t = to->element();
+                ok = f == t ||
+                     (t->is_integer() && (f->is_integer() || f->is_bool() || f->is_float())) ||
+                     (t->is_float() && (f->is_integer() || f->is_float()));
+            }
+        } else if (from == to) {
             ok = true;
         } else if (to->is_integer()) {
             ok = from->is_integer() || from->is_bool() || from->is_float() || from->is_pointer() ||
@@ -1092,6 +1281,20 @@ private:
         if (t->is_error()) {
             for (auto& element : a.elements) {
                 check_expr(element.value, nullptr);
+            }
+            return t;
+        }
+        if (t->is_vector()) {
+            if (a.elements.size() > t->count()) {
+                error(a.location, "too many lanes for " + quote(t));
+            }
+            for (usize n = 0; n < a.elements.size(); ++n) {
+                auto& element = a.elements[n];
+                if (!element.field.empty()) {
+                    error(element.location, "vector lanes cannot be named");
+                }
+                element.index = static_cast<u32>(n);
+                coerce(element.value, t->element(), "lane " + std::to_string(n));
             }
             return t;
         }
@@ -1335,13 +1538,17 @@ private:
         std::string op = std::string(spelling(a.op)) + "=";
         if (a.op == binary_op::shl || a.op == binary_op::shr) {
             const type* amount = check_expr(a.value, target->is_integer() ? target : nullptr);
-            if (!amount->is_error() && (!target->is_integer() || !amount->is_integer())) {
+            if (!amount->is_error() && (!lanes(target)->is_integer() || !amount->is_integer())) {
                 error(a.location, "'" + op + "' needs integer operands");
             }
             return false;
         }
         bool bitwise = integer_only(a.op);
-        if (bitwise ? !target->is_integer() : !target->is_numeric()) {
+        const type* lane = lanes(target);
+        bool bool_lanes =
+            target->is_vector() && lane->is_bool() &&
+            (a.op == binary_op::bit_and || a.op == binary_op::bit_or || a.op == binary_op::bit_xor);
+        if (!bool_lanes && (bitwise ? !lane->is_integer() : !lane->is_numeric())) {
             error(a.location, "'" + op + "' cannot be used on " + quote(target));
             check_expr(a.value, nullptr);
             return false;

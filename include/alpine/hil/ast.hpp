@@ -16,7 +16,7 @@ namespace alpine::hil {
 // ---------------------------------------------------------------------------------------------
 // Type syntax
 
-enum class type_expr_kind : u8 { named, pointer, array, slice, function };
+enum class type_expr_kind : u8 { named, pointer, array, slice, vector, function };
 
 /// A type as written in the source. The checker resolves it to a hil::type.
 struct type_expr {
@@ -27,7 +27,7 @@ struct type_expr {
     bool is_const = false;          ///< pointer: ^const T; slice: []const T
     type_expr* element = nullptr;   ///< pointer: the pointee; array: the element; function: the
                                     ///< return type, or null for void.
-    u64 count = 0;                  ///< array: the length.
+    u64 count = 0;                  ///< array: the length; vector: the lane count.
     std::vector<type_expr*> params; ///< function: the parameter types.
     const type* resolved = nullptr; ///< Set by the checker.
 };
@@ -235,9 +235,30 @@ struct aggregate_expr final : expr {
     std::vector<element> elements;
 };
 
-enum class intrinsic_kind : u8 { size_of, align_of, trap };
+enum class intrinsic_kind : u8 {
+    size_of,  ///< @sizeof(T)
+    align_of, ///< @alignof(T)
+    trap,     ///< @trap()
+    splat,    ///< @splat(<N>T, x): every lane x
+    select,   ///< @select(mask, a, b): lane by lane, a where mask is true
+    shuffle,  ///< @shuffle(a, b, 0, 5, ...): lanes of a (0..N-1) and b (N..2N-1)
+    reduce_add,
+    reduce_mul,
+    reduce_min,
+    reduce_max,
+    reduce_and,
+    reduce_or,
+    reduce_xor,
+    any, ///< @any(mask): some lane is true
+    all, ///< @all(mask): every lane is true
+};
 
-/// @sizeof(T), @alignof(T), @trap()
+/// The name after '@'.
+[[nodiscard]] std::string_view intrinsic_name(intrinsic_kind k);
+/// Intrinsics written with a type as their first argument.
+[[nodiscard]] bool intrinsic_takes_type(intrinsic_kind k);
+
+/// @name(...): built-in operations.
 struct intrinsic_expr final : expr {
     static constexpr expr_kind static_kind = expr_kind::intrinsic;
     intrinsic_expr(source_location l, intrinsic_kind k) : expr(static_kind, l), which(k) {}
