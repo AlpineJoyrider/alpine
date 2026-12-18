@@ -1,22 +1,23 @@
-// Scalarization of vectors the x86-64 backend has no registers for.
+// Scalarization of vectors a backend has no registers for.
 //
-// Instruction selection keeps a vector in one xmm register (or ymm, with AVX2), so it handles
-// only vectors of 128 bits (or 256) with lanes of 8 to 64 bits, and masks of 2 to 16 lanes.
-// Every other vector, such as <3 x i8>, <4 x f64> without AVX2 or <7 x i64>, is rewritten here
+// Instruction selection keeps a vector in one register when the backend can (on x86-64, an
+// xmm register, or ymm with AVX2: vectors of 128 bits, or 256, with lanes of 8 to 64 bits, and
+// masks of 2 to 16 lanes). Every other vector, such as <3 x i8>, <4 x f64> without AVX2 or
+// <7 x i64> on x86-64, or any vector on a backend without vector registers, is rewritten here
 // into its lanes: each such value becomes one scalar value per lane, and each instruction on it
 // one scalar instruction per lane. Memory is read and written a lane at a time, in the layout
 // LIL gives vectors (lanes one after another; i1 lanes packed one bit each). Block parameters
 // become one parameter per lane.
 //
-// The calling convention has no rule for such vectors, nor (in this backend) for 256-bit ones,
-// so functions internal to the module pass and return them as arrays of their lanes ([N x T],
-// with i8 for i1 lanes), which the SysV ABI passes like a C struct. A function that other
+// The calling convention has no rule for such vectors (nor, on x86-64, for 256-bit ones), so
+// functions internal to the module pass and return them as arrays of their lanes ([N x T],
+// with i8 for i1 lanes), which the C ABI passes like a struct. A function that other
 // modules can see, or whose address is taken, cannot change its signature: passing such a
 // vector to or from it is reported as an error.
 
 #include "alpine/lil/builder.hpp"
 #include "alpine/lil/dominators.hpp"
-#include "alpine/x86/codegen.hpp"
+#include "alpine/codegen/codegen.hpp"
 
 #include <algorithm>
 #include <expected>
@@ -26,7 +27,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace alpine::x86 {
+namespace alpine::codegen {
 
 namespace {
 
@@ -34,8 +35,8 @@ using lane_list = std::vector<lil::value*>;
 
 class scalarizer {
 public:
-    explicit scalarizer(lil::module& m)
-        : m_(m), types_(m.types()), b_(m), layout_(m.layout()), avx2_(m.cpu().avx2()) {}
+    scalarizer(lil::module& m, const vector_rules& rules)
+        : m_(m), types_(m.types()), b_(m), layout_(m.layout()), rules_(rules) {}
 
     std::expected<usize, std::string> run() {
         for (lil::function* f : m_.functions()) {
@@ -58,14 +59,14 @@ public:
 
 private:
     /// A vector instruction selection cannot keep in a register.
-    bool illegal(const lil::type* t) const { return t->is_vector() && !is_legal_vector(t, avx2_); }
-    /// A vector the calling convention cannot pass: an illegal one, or a 256-bit one.
-    static bool unpassable(const lil::type* t) {
-        return t->is_vector() && !is_legal_vector(t, false);
-    }
-    static bool passes_vectors(const lil::type* signature) {
+    bool illegal(const lil::type* t) const { return t->is_vector() && !rules_.in_register(t); }
+    /// A vector the calling convention cannot pass (on x86-64: an illegal one, or a 256-bit
+    /// one).
+    bool unpassable(const lil::type* t) const { return t->is_vector() && !rules_.passable(t); }
+    bool passes_vectors(const lil::type* signature) const {
         return unpassable(signature->return_type()) ||
-               std::ranges::any_of(signature->params(), unpassable);
+               std::ranges::any_of(signature->params(),
+                                   [this](const lil::type* p) { return unpassable(p); });
     }
     /// The array an unpassable vector travels as.
     const lil::type* carrier(const lil::type* t) const {
@@ -82,8 +83,9 @@ private:
                                s->is_variadic());
     }
 
-    static std::string error_for(const lil::function& f, const lil::type* t) {
-        return "in function '@" + std::string(f.name()) + "': the x86-64 backend cannot pass " +
+    std::string error_for(const lil::function& f, const lil::type* t) const {
+        return "in function '@" + std::string(f.name()) + "': the " + std::string(rules_.backend) +
+               " backend cannot pass " +
                t->to_string() + " to or from a function other modules can call, or whose " +
                "address is taken; pass it through memory";
     }
@@ -206,7 +208,8 @@ private:
                 }
                 if (left) {
                     return std::unexpected("in function '@" + std::string(f.name()) +
-                                           "': the x86-64 backend cannot split '" +
+                                           "': the " + std::string(rules_.backend) +
+                                           " backend cannot split '" +
                                            std::string(lil::opcode_name(i.op())) +
                                            "' on vectors of this shape into lanes");
                 }
@@ -432,7 +435,8 @@ private:
             }
             std::string target = f != nullptr ? "'@" + std::string(f->name()) + "'" : "a pointer";
             return std::unexpected("in function '@" + std::string(function_->name()) +
-                                   "': the x86-64 backend cannot pass " + bad->to_string() +
+                                   "': the " + std::string(rules_.backend) +
+                                   " backend cannot pass " + bad->to_string() +
                                    " in a call to " + target +
                                    ", which other modules can call or whose address is taken; "
                                    "pass it through memory");
@@ -658,7 +662,7 @@ private:
     lil::type_table& types_;
     lil::builder b_;
     const lil::data_layout& layout_;
-    bool avx2_;
+    const vector_rules& rules_;
     usize rewritten_ = 0;
     std::unordered_set<const lil::function*> converted_;
     std::unordered_map<const lil::value*, lane_list> lanes_;
@@ -668,8 +672,8 @@ private:
 
 } // namespace
 
-std::expected<usize, std::string> scalarize_vectors(lil::module& m) {
-    return scalarizer(m).run();
+std::expected<usize, std::string> scalarize_vectors(lil::module& m, const vector_rules& rules) {
+    return scalarizer(m, rules).run();
 }
 
-} // namespace alpine::x86
+} // namespace alpine::codegen

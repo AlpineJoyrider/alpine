@@ -52,7 +52,6 @@ add_library(alpine
   src/x86/isel.cpp
   src/x86/lowering.cpp
   src/x86/legalize.cpp
-  src/x86/scalarize.cpp
   src/x86/outliner.cpp
   src/x86/peephole.cpp
   src/x86/regalloc.cpp
@@ -98,6 +97,7 @@ add_library(alpine
   src/codegen/codegen.cpp
   src/codegen/memory_checks.cpp
   src/codegen/memory_runtime.cpp
+  src/codegen/scalarize.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/generated/memory_runtime_text.cpp
   src/hil/checker.cpp
   src/hil/lower.cpp

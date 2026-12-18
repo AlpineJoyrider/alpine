@@ -13,6 +13,7 @@
 // are rewritten per lane; the vectorizers leave such loops at 128 bits.
 
 #include "alpine/lil/builder.hpp"
+#include "alpine/codegen/codegen.hpp"
 #include "alpine/x86/codegen.hpp"
 
 #include <vector>
@@ -275,6 +276,21 @@ usize legalize_vectors(lil::module& m) {
         }
     }
     return rewritten;
+}
+
+} // namespace alpine::x86
+
+namespace alpine::x86 {
+
+std::expected<usize, std::string> scalarize_vectors(lil::module& m) {
+    bool avx2 = m.cpu().avx2();
+    codegen::vector_rules rules{
+        "x86-64",
+        [avx2](const lil::type* t) { return is_legal_vector(t, avx2); },
+        // 256-bit vectors are not passed in registers (see scalarize_vectors).
+        [](const lil::type* t) { return is_legal_vector(t, false); },
+    };
+    return codegen::scalarize_vectors(m, rules);
 }
 
 } // namespace alpine::x86
