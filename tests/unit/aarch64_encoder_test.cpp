@@ -312,6 +312,10 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     CHECK_EQ(words_of(make(op::svc, {imm(0)})), words({0xd4000001}));
     // brk #0x3e8
     CHECK_EQ(words_of(make(op::brk, {imm(1000)})), words({0xd4207d00}));
+    // mrs x3, id_aa64isar0_el1; mrs x0, id_aa64isar1_el1; mrs x17, id_aa64pfr0_el1
+    CHECK_EQ(words_of(make(op::mrs, {d64(x(3)), imm(id_aa64isar0_el1)})), words({0xd5380603}));
+    CHECK_EQ(words_of(make(op::mrs, {d64(x(0)), imm(id_aa64isar1_el1)})), words({0xd5380620}));
+    CHECK_EQ(words_of(make(op::mrs, {d64(x(17)), imm(id_aa64pfr0_el1)})), words({0xd5380411}));
     // nop
     CHECK_EQ(words_of(make(op::nop, {})), words({0xd503201f}));
 }

@@ -130,6 +130,7 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
     X(ret)                                                                                         \
     X(svc)                                                                                         \
     X(brk)                                                                                         \
+    X(mrs)                                                                                         \
     X(nop)
 
 /// AArch64 instructions. The first operand is the destination when there is one, and operand
@@ -166,12 +167,19 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
 ///   b bcc                 block (bcc tests cond)
 ///   cbz cbnz              rt, block
 ///   bl                    symbol;    blr rn
+///   mrs                   rd, #sysreg: a system register, by its 15-bit encoding
+///                         (o0:op1:CRn:CRm:op2, as id_aa64isar0_el1 and the like below)
 ///   ret svc brk nop
 enum class op : u16 {
 #define ALPINE_X(name) name,
     ALPINE_AARCH64_OPS(ALPINE_X)
 #undef ALPINE_X
 };
+
+/// System registers mrs reads: the ID registers that say what the CPU has.
+inline constexpr i64 id_aa64isar0_el1 = 0x4030; ///< S3_0_C0_C6_0
+inline constexpr i64 id_aa64isar1_el1 = 0x4031; ///< S3_0_C0_C6_1
+inline constexpr i64 id_aa64pfr0_el1 = 0x4020;  ///< S3_0_C0_C4_0
 
 [[nodiscard]] std::string_view op_name(op o);
 [[nodiscard]] std::string_view cond_name(cond c);

@@ -78,7 +78,14 @@ std::string print(const mir::module& m, const mir::function& f) {
                     out += register_name(operand.r, operand.size);
                     break;
                 case mir::operand_kind::imm:
-                    out += "#" + std::to_string(operand.imm);
+                    if (o == op::mrs) {
+                        out += operand.imm == id_aa64isar0_el1   ? "id_aa64isar0_el1"
+                               : operand.imm == id_aa64isar1_el1 ? "id_aa64isar1_el1"
+                               : operand.imm == id_aa64pfr0_el1  ? "id_aa64pfr0_el1"
+                                                                : "#" + std::to_string(operand.imm);
+                    } else {
+                        out += "#" + std::to_string(operand.imm);
+                    }
                     break;
                 case mir::operand_kind::block:
                     out += f.blocks()[static_cast<usize>(operand.imm)].name;

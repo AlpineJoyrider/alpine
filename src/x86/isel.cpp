@@ -2216,6 +2216,9 @@ private:
             if (name == lil::xgetbv_name) {
                 return select_xgetbv(i);
             }
+            if (name == lil::aarch64_id_reg_name) {
+                return fail("the x86-64 backend does not support AArch64 CPU identification");
+            }
             if (name == lil::cpu_at_least_name) {
                 reg r = fresh();
                 bool known = module_.cpu().level >=

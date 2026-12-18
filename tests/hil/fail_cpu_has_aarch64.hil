@@ -1,0 +1,8 @@
+// RUN: fail
+// TARGET: aarch64-linux
+// @cpu_has knows only the target's features: AArch64 has no avx2.
+export i32 main() {
+    bool a = @cpu_has(avx2);
+    return 0;
+}
+// CHECK: 5:23: error: unknown CPU feature 'avx2' for aarch64-linux; @cpu_has knows fp, asimd, fp16, sve, aes, pmull, sha1, sha2, sha512, crc32, lse, rdm, sha3, sm4, dotprod, fhm, rng, jscvt, fcma, lrcpc, bfloat16, i8mm

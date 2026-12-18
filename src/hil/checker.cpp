@@ -810,18 +810,17 @@ private:
                 return t_.error();
             }
             std::string_view name = i.args[0]->as<name_expr>().name;
-            for (const cpu_feature& f : cpu_features()) {
-                if (f.name == name) {
-                    i.args[0]->ty = t_.boolean();
-                    return t_.boolean();
-                }
+            std::vector<std::string_view> names = cpu_feature_names(m_.target());
+            if (std::ranges::find(names, name) != names.end()) {
+                i.args[0]->ty = t_.boolean();
+                return t_.boolean();
             }
             std::string known;
-            for (const cpu_feature& f : cpu_features()) {
-                known += (known.empty() ? "" : ", ") + std::string(f.name);
+            for (std::string_view n : names) {
+                known += (known.empty() ? "" : ", ") + std::string(n);
             }
-            error(i.args[0]->location,
-                  "unknown CPU feature '" + std::string(name) + "'; @cpu_has knows " + known);
+            error(i.args[0]->location, "unknown CPU feature '" + std::string(name) + "' for " +
+                                           m_.target().to_string() + "; @cpu_has knows " + known);
             return t_.error();
         }
         case intrinsic_kind::va_arg: {

@@ -1271,6 +1271,15 @@ private:
             if (name == lil::cpuid_name || name == lil::xgetbv_name) {
                 return fail("the AArch64 backend does not support x86 CPU identification");
             }
+            if (name == lil::aarch64_id_reg_name) {
+                static constexpr i64 registers[] = {id_aa64isar0_el1, id_aa64isar1_el1,
+                                                    id_aa64pfr0_el1};
+                u64 which = static_cast<const lil::constant_int*>(i.call_arg(0))->get().low_u64();
+                reg r = fresh();
+                emit(make(op::mrs, {def(r), imm(registers[which])}));
+                values_[&i] = r;
+                return {};
+            }
             if (name == lil::cpu_at_least_name) {
                 // x86-64 microarchitecture levels: none of them describes an AArch64 CPU.
                 values_[&i] = constant(0);

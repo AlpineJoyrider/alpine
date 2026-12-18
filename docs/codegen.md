@@ -328,11 +328,12 @@ O1 one above without the x86-specific steps: `aarch64::select_instructions`, the
   `add` (or `ldr` from the GOT), calls by `bl`, and branches fall through where they can.
   Relocations are `R_AARCH64_ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`, the `LDST*_ABS_LO12_NC`
   family, `ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`, `JUMP26`, `CALL26`, `ABS64`, `ABS32` and `PREL32`.
+- `@cpu_has` reads the ID registers with `mrs` (`@alpine.aarch64_id_reg`).
 - `aarch64::linux_runtime` provides `_start` and the same `alpine_rt_*` system call wrappers as
   on x86-64, through `svc #0`.
 
 Not yet: vectors stay scalarized (one value per lane), f16, bf16, f128 and `frem` are reported
-as unsupported, `@cpu_has` (which reads x86 CPU features) does not compile, there is no
+as unsupported, there is no
 AArch64-specific peephole pass, scheduler or outliner, and executables are static only (the
 linker refuses shared libraries for AArch64).
 

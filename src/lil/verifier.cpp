@@ -376,6 +376,13 @@ private:
             if (!i32_params(1) || !sig->return_type()->is_integer(64)) {
                 fail(i, "'@" + std::string(name) + "' takes an i32 and returns i64");
             }
+        } else if (name == aarch64_id_reg_name) {
+            if (!i32_params(1) || !sig->return_type()->is_integer(64)) {
+                fail(i, "'@" + std::string(name) + "' takes an i32 and returns i64");
+            } else if (!constant_below(0, 3)) {
+                fail(i,
+                     "the register of '@" + std::string(name) + "' must be a constant from 0 to 2");
+            }
         } else if (name == cpu_at_least_name) {
             if (!i32_params(1) || !sig->return_type()->is_bool()) {
                 fail(i, "'@" + std::string(name) + "' takes an i32 and returns i1");

@@ -214,6 +214,9 @@ public:
         case op::brk:
             emit(0xD4200000 | static_cast<u32>(i.ops[0].imm & 0xffff) << 5);
             return {};
+        case op::mrs:
+            emit(0xD5300000 | static_cast<u32>(i.ops[1].imm & 0x7fff) << 5 | r(i.ops[0]));
+            return {};
         case op::nop:
             emit(0xD503201F);
             return {};

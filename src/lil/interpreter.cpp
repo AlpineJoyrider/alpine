@@ -72,6 +72,25 @@ u64 host_xgetbv(u32 index) {
 #endif
 }
 
+/// An AArch64 ID register (0 ID_AA64ISAR0_EL1, 1 ID_AA64ISAR1_EL1, 2 ID_AA64PFR0_EL1) of the
+/// host on AArch64 Linux. Elsewhere 0: a CPU with floating point and Advanced SIMD (fields
+/// of 0) and nothing optional, the baseline every AArch64 Linux system has.
+u64 host_aarch64_id_reg(u64 which) {
+    u64 value = 0;
+#if defined(__aarch64__) && defined(__linux__) && (defined(__GNUC__) || defined(__clang__))
+    if (which == 0) {
+        __asm__ volatile("mrs %0, ID_AA64ISAR0_EL1" : "=r"(value));
+    } else if (which == 1) {
+        __asm__ volatile("mrs %0, ID_AA64ISAR1_EL1" : "=r"(value));
+    } else {
+        __asm__ volatile("mrs %0, ID_AA64PFR0_EL1" : "=r"(value));
+    }
+#else
+    (void)which;
+#endif
+    return value;
+}
+
 u64 align_up(u64 value, u64 align) {
     return (value + align - 1) / align * align;
 }
@@ -1203,6 +1222,9 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
             auto regs = host_cpuid(static_cast<u32>(args.at(0).bits.low_u64()),
                                    static_cast<u32>(args.at(1).bits.low_u64()));
             return rt_value::of(apint(32, regs[args.at(2).bits.low_u64() & 3]));
+        }
+        if (f->is_declaration() && f->name() == aarch64_id_reg_name) {
+            return rt_value::of(apint(64, host_aarch64_id_reg(args.at(0).bits.low_u64())));
         }
         if (f->is_declaration() && f->name() == xgetbv_name) {
             if ((host_cpuid(1, 0)[2] & (u32{1} << 27)) == 0) {

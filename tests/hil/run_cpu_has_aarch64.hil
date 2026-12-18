@@ -1,0 +1,35 @@
+// RUN: run main
+// TARGET: aarch64-linux
+// @cpu_has on AArch64. Floating point and Advanced SIMD are on every AArch64 Linux system, so
+// they are known at compile time; the rest are read once from the ID registers. The results
+// here hold on every AArch64 CPU, whatever its features.
+
+extern void print_i64(i64 v);
+
+i64 flag(bool b) { return b as i64; }
+
+// A feature that extends another needs it.
+bool implies(bool a, bool b) { return !a || b; }
+
+export i32 main() {
+    print_i64(flag(@cpu_has(fp) && @cpu_has(asimd)));
+    print_i64(flag(implies(@cpu_has(pmull), @cpu_has(aes))));
+    print_i64(flag(implies(@cpu_has(sha512), @cpu_has(sha2))));
+    print_i64(flag(implies(@cpu_has(fp16), @cpu_has(fp))));
+    // Asking again gives the same answer.
+    print_i64(flag(@cpu_has(lse) == @cpu_has(lse) && @cpu_has(crc32) == @cpu_has(crc32)));
+    // A dispatch on a feature.
+    i64 width = 1;
+    if (@cpu_has(dotprod)) {
+        width = 4;
+    }
+    print_i64(flag(width == 1 || width == 4));
+    return 0;
+}
+// CHECK: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: result: 0
