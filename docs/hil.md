@@ -310,12 +310,13 @@ Alpine's own that every executable built with it carries (no sanitizer library i
 it works with or without the C library). Every load and store through a pointer checks *shadow
 memory*, one byte for every 8 bytes of memory that says how many of them may be used.
 `malloc`, `calloc`, `realloc` and `free` go to the runtime's heap, which puts guard bytes around
-each block and keeps freed blocks poisoned and never reuses them. Local variables in memory
-and globals get guard bytes too. A failed check prints what
+each block and keeps freed blocks poisoned in a quarantine of the last 256 MiB freed before
+reusing their memory. Local variables in memory and globals get guard bytes too. A failed check prints what
 happened to standard error, such as `alpine: safety=full: heap-use-after-free: read of 8 bytes
 at 0x00007f2937200014`, and traps. For now:
 
-- Freed memory is never reused, so a program that allocates a lot uses more memory.
+- A use after free is caught while the block is in quarantine, that is until another
+  256 MiB has been freed after it.
 - Only executables get the runtime; a shared library cannot be built with `safety=full`.
 - Memory the C library allocates for itself (from `strdup`, say) is not checked, and a block
   from Alpine's `malloc` must not be freed by C code.
@@ -328,10 +329,6 @@ Structs and arrays are values: assignment and passing copy them. Between Alpine 
 travel by address (the caller passes a copy, and passes a slot for a returned struct as a
 hidden first argument). Locals live in stack slots in LIL, which the optimizer turns into SSA
 values.
-
-## Not yet supported
-
-Reuse of freed heap memory under `safety=full`, through a bounded quarantine.
 
 ## Tools
 

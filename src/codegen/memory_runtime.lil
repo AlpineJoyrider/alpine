@@ -14,8 +14,11 @@
 ; tables and @alpine_rt_global_tables, an array of pointers to them with
 ; @alpine_rt_global_table_count entries, which startup walks to poison the guards.
 ;
-; The heap: blocks are carved in order from one reserved region and never reused, so every use
-; after free is caught. Each block is a 16-byte header (the size asked for, and a magic word
+; The heap: blocks are carved in order from one reserved region. A freed block stays poisoned
+; in a quarantine, a queue of the most recently freed blocks, until they add up to more than
+; 256 MiB; the oldest then goes to the free list of its size (blocks up to 1 MiB), and malloc
+; takes blocks of the right size from there before carving new ones. So a use after free is
+; caught as long as the block is still in quarantine. Each block is a 16-byte header (the size asked for, and a magic word
 ; that tells live blocks from freed ones), the memory returned (16-byte aligned), and at least
 ; 16 guard bytes after it. Header and guard are poisoned.
 
@@ -26,6 +29,16 @@ extern func @alpine_rt_mmap(i64, i64, i32, i32) -> i64
 global @heap_start : i64 = 0
 global @heap_next : i64 = 0
 global @heap_end : i64 = 0
+
+; The quarantine: a ring of 1Mi block addresses, of which the entries from @quarantine_head
+; to @quarantine_tail (counting up forever) are in use, holding @quarantine_bytes in all.
+global @quarantine : i64 = 0
+global @quarantine_head : i64 = 0
+global @quarantine_tail : i64 = 0
+global @quarantine_bytes : i64 = 0
+; Free lists of blocks by size in 16-byte units (the header and guard included): each free
+; block holds the next one's address right after its header.
+global @free_lists : [65600 x i64] = zeroinit
 
 const @prefix : [21 x i8] = c"alpine: safety=full: "
 const @text_stack : [21 x i8] = c"stack-buffer-overflow"
@@ -161,6 +174,12 @@ ready:
     store i64 %h, @heap_next
     %end = add i64 %h, 68719476736
     store i64 %end, @heap_end
+    ; The quarantine's ring: 8 MiB anywhere.
+    %q = call i64 @alpine_rt_mmap(i64 0, i64 8388608, i32 3, i32 16418)
+    %q_failed = icmp.ugt i64 %q, -4096
+    br %q_failed, no_heap, quarantine_ready
+quarantine_ready:
+    store i64 %q, @quarantine
     %tables = load i64, @alpine_rt_global_table_count
     jmp table(0)
 table(i64 %t):
@@ -337,26 +356,45 @@ entry:
     %rounded16 = add i64 %size, 15
     %body = and i64 %rounded16, -16
     %total = add i64 %body, 32
+    %class = lshr i64 %total, 4
+    %small = icmp.ult i64 %class, 65600
+    br %small, reuse, fresh
+reuse:
+    %list = mul i64 %class, 8
+    %list_p = ptradd @free_lists, i64 %list
+    %free = load i64, %list_p
+    %empty = icmp.eq i64 %free, 0
+    br %empty, fresh, take
+take:
+    %link_at = add i64 %free, 16
+    %link_p = inttoptr i64 %link_at to ptr
+    %link = load i64, %link_p
+    store i64 %link, %list_p
+    %taken_end = add i64 %free, %total
+    jmp carve(%free, %taken_end)
+fresh:
     %block = load i64, @heap_next
     %after = add i64 %block, %total
     %limit = load i64, @heap_end
     %too_big = icmp.ugt i64 %after, %limit
     %wraps = icmp.ult i64 %after, %block
     %fails = or i1 %too_big, %wraps
-    br %fails, none, carve
+    br %fails, none, bump
 none:
     ret null
-carve:
+bump:
     store i64 %after, @heap_next
-    %header = inttoptr i64 %block to ptr
+    jmp carve(%block, %after)
+carve(i64 %start, i64 %stop):
+    %header = inttoptr i64 %start to ptr
     store i64 %size, %header
     %magic = ptradd %header, i64 8
     store i64 6875960153410621442, %magic
-    call void @poison(i64 %block, i64 16, i8 -6)
-    %user = add i64 %block, 16
+    call void @poison(i64 %start, i64 16, i8 -6)
+    %user = add i64 %start, 16
     call void @unpoison(i64 %user, i64 %size)
     %guard = add i64 %user, %granules
-    %guard_size = sub i64 %after, %guard
+    %guard_size = sub i64 %stop, %guard
     call void @poison(i64 %guard, i64 %guard_size, i8 -6)
     %r = inttoptr i64 %user to ptr
     ret %r
@@ -416,12 +454,78 @@ release:
     %rounded8 = add i64 %size, 7
     %granules = and i64 %rounded8, -8
     call void @poison(i64 %a, i64 %granules, i8 -3)
+    %header = ptrtoint ptr %h to i64
+    call void @quarantine_push(i64 %header, i64 %size)
     jmp exit
 exit:
     ret
 }
 
-; Fresh heap memory is zero, since blocks are never reused.
+; The bytes a block of size bytes takes, header and guard included.
+func @block_bytes(i64 %size) -> i64 {
+entry:
+    %rounded16 = add i64 %size, 15
+    %body = and i64 %rounded16, -16
+    %total = add i64 %body, 32
+    ret %total
+}
+
+; Puts a freed block at the end of the quarantine, and moves the oldest blocks to the free
+; lists while the quarantine holds more than 256 MiB or its ring is full.
+func @quarantine_push(i64 %header, i64 %size) {
+entry:
+    %ring = load i64, @quarantine
+    %tail = load i64, @quarantine_tail
+    %slot = and i64 %tail, 1048575
+    %offset = mul i64 %slot, 8
+    %at = add i64 %ring, %offset
+    %at_p = inttoptr i64 %at to ptr
+    store i64 %header, %at_p
+    %tail2 = add i64 %tail, 1
+    store i64 %tail2, @quarantine_tail
+    %bytes = load i64, @quarantine_bytes
+    %total = call i64 @block_bytes(i64 %size)
+    %bytes2 = add i64 %bytes, %total
+    store i64 %bytes2, @quarantine_bytes
+    jmp check
+check:
+    %held = load i64, @quarantine_bytes
+    %head = load i64, @quarantine_head
+    %now_tail = load i64, @quarantine_tail
+    %entries = sub i64 %now_tail, %head
+    %too_many = icmp.uge i64 %entries, 1048575
+    %too_big = icmp.ugt i64 %held, 268435456
+    %evict = or i1 %too_many, %too_big
+    br %evict, release, done
+release:
+    %old_slot = and i64 %head, 1048575
+    %old_offset = mul i64 %old_slot, 8
+    %old_at = add i64 %ring, %old_offset
+    %old_p = inttoptr i64 %old_at to ptr
+    %old = load i64, %old_p
+    %head2 = add i64 %head, 1
+    store i64 %head2, @quarantine_head
+    %old_header = inttoptr i64 %old to ptr
+    %old_size = load i64, %old_header
+    %old_total = call i64 @block_bytes(i64 %old_size)
+    %held2 = sub i64 %held, %old_total
+    store i64 %held2, @quarantine_bytes
+    %class = lshr i64 %old_total, 4
+    %small = icmp.ult i64 %class, 65600
+    br %small, list, check
+list:
+    %list = mul i64 %class, 8
+    %list_p = ptradd @free_lists, i64 %list
+    %first = load i64, %list_p
+    %link_at = add i64 %old, 16
+    %link_p = inttoptr i64 %link_at to ptr
+    store i64 %first, %link_p
+    store i64 %old, %list_p
+    jmp check
+done:
+    ret
+}
+
 export func @alpine_rt_calloc(i64 %count, i64 %size) -> ptr {
 entry:
     %zero = icmp.eq i64 %size, 0
@@ -435,6 +539,17 @@ none:
     ret null
 allocate(i64 %bytes):
     %p = call ptr @alpine_rt_malloc(i64 %bytes)
+    %failed = icmp.eq ptr %p, null
+    br %failed, none, zero(0)
+zero(i64 %i):
+    %zero_done = icmp.uge i64 %i, %bytes
+    br %zero_done, exit, clear
+clear:
+    %at = ptradd %p, i64 %i
+    store i8 0, %at
+    %next = add i64 %i, 1
+    jmp zero(%next)
+exit:
     ret %p
 }
 

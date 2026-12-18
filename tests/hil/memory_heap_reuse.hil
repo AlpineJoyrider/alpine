@@ -1,0 +1,34 @@
+// RUN: memory-error main
+// safety=full: freed blocks wait in a quarantine of 256 MiB before malloc gives their memory
+// again, so a recent use after free is still caught, while a program that keeps allocating and
+// freeing does not grow without end.
+
+extern void print_i64(i64 v);
+extern ?^u8 malloc(u64 n);
+extern void free(?^u8 p);
+
+export i32 main() {
+    u64 size = 1048576;
+    ?^u8 first = malloc(size);
+    first[0] = 1;
+    free(first);
+    // Freeing 255 more blocks of 1 MiB (and their 32 bytes of header and guard) takes the
+    // quarantine past 256 MiB, which pushes the first block out.
+    for (u64 i = 0; i < 255; i += 1) {
+        ?^u8 p = malloc(size);
+        p[size - 1] = 2;
+        free(p);
+    }
+    ?^u8 again = malloc(size);
+    print_i64(((again as u64) == (first as u64)) as i64);
+    again[0] = 3;
+    print_i64(again[0] as i64);
+    ?^u8 recent = malloc(64);
+    free(recent);
+    recent[0] = 4;
+    return 0;
+}
+// CHECK: print: 1
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: alpine: safety=full: heap-use-after-free: write of 1 bytes at 0x
+// CHECK-NEXT: error: killed by signal 4

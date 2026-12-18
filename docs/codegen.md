@@ -440,7 +440,10 @@ With `codegen::options::check_memory`, `codegen::compile` first runs `instrument
 user address space, and 64 GiB for the heap, both with `MAP_NORESERVE`, so pages are only
 backed once written. Heap blocks are a 16-byte header (size and a live or freed magic word),
 the memory returned, and at least 16 guard bytes; header and guard are poisoned as `0xfa`, and
-`free` poisons the block as `0xfd` and never reuses it.
+`free` poisons the block as `0xfd` and puts it in a quarantine: a ring of the most recently
+freed blocks. Once they add up to more than 256 MiB, the oldest go to free lists by size
+(blocks up to 1 MiB; bigger ones are not reused), which `malloc` takes from first. `calloc`
+clears the memory itself, since reused blocks are not zero.
 
 ## Testing
 
