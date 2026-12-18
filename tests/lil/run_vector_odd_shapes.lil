@@ -1,0 +1,147 @@
+; RUN: run @main 5
+; Vectors the x86-64 backend has no register for (<3 x i8>, <4 x f64> without AVX2,
+; <7 x i64>, <5 x i1>, <8 x i32> passed between functions, <2 x i16>), which it splits into
+; lanes: arithmetic, block parameters in a loop, arguments and results of internal functions,
+; loads and stores, lane reads and writes at a variable index,
+; shuffles to and from legal vectors, and bitcasts that regroup the bits.
+
+extern func @print_i64(i64)
+
+global @start : <3 x i8> = c"\0a\14\1e\00"
+
+noinline func @scale(<3 x i8> %v, i8 %k) -> <3 x i8> {
+entry:
+    %s = insertelement <3 x i8> poison, i8 %k, i64 0
+    %ks = shufflevector <3 x i8> %s, poison, <3 x i32> <0, 0, 0>
+    %r = mul <3 x i8> %v, %ks
+    ret %r
+}
+
+noinline func @sum8(<8 x i32> %v) -> i64 {
+entry:
+    %h = shufflevector <8 x i32> %v, poison, <4 x i32> <0, 1, 2, 3>
+    %l = shufflevector <8 x i32> %v, poison, <4 x i32> <4, 5, 6, 7>
+    %s = add <4 x i32> %h, %l
+    %a = extractelement <4 x i32> %s, i64 0
+    %b = extractelement <4 x i32> %s, i64 1
+    %c = extractelement <4 x i32> %s, i64 2
+    %d = extractelement <4 x i32> %s, i64 3
+    %ab = add i32 %a, %b
+    %cd = add i32 %c, %d
+    %t = add i32 %ab, %cd
+    %w = sext i32 %t to i64
+    ret %w
+}
+
+; Sums n lanes of a <7 x i64> accumulator in a loop, then picks lane n.
+noinline func @accumulate(i64 %n) -> i64 {
+entry:
+    jmp loop(0, <1, 2, 3, 4, 5, 6, 7>)
+loop(i64 %i, <7 x i64> %acc):
+    %b0 = insertelement <7 x i64> poison, i64 %i, i64 0
+    %b = shufflevector <7 x i64> %b0, poison, <7 x i32> <0, 0, 0, 0, 0, 0, 0>
+    %acc2 = add <7 x i64> %acc, %b
+    %i2 = add i64 %i, 1
+    %done = icmp.uge i64 %i2, %n
+    br %done, exit(%acc2), loop(%i2, %acc2)
+exit(<7 x i64> %r):
+    %x = extractelement <7 x i64> %r, i64 %n
+    ret %x
+}
+
+noinline func @halve(<4 x f64> %v) -> <4 x f64> {
+entry:
+    %r = fmul <4 x f64> %v, <0.5, 0.5, 0.5, 0.5>
+    ret %r
+}
+
+noinline func @flip(<5 x i1> %m, i1 %t) -> <5 x i1> {
+entry:
+    %m2 = insertelement <5 x i1> %m, i1 %t, i64 4
+    %m3 = xor <5 x i1> %m2, <1, 1, 0, 0, 0>
+    ret %m3
+}
+
+noinline func @regroup(i32 %x) -> i64 {
+entry:
+    %v = bitcast i32 %x to <2 x i16>
+    %s = add <2 x i16> %v, <1, 1>
+    %q = bitcast <2 x i16> %s to <4 x i8>
+    %e = extractelement <4 x i8> %q, i64 2
+    %r = zext i8 %e to i64
+    ret %r
+}
+
+func @main(i64 %n) {
+entry:
+    %k = trunc i64 %n to i8
+    %v0 = load <3 x i8>, @start, align 1
+    %v = insertelement <3 x i8> %v0, i8 %k, i64 2
+    %p = call <3 x i8> @scale(<3 x i8> %v, i8 %k)
+    %slot = alloca [4 x i8], align 4
+    store <3 x i8> %p, %slot, align 1
+    %back = load <3 x i8>, %slot, align 1
+    %idx = sub i64 %n, 4
+    %p1 = extractelement <3 x i8> %back, i64 %idx
+    %p1w = zext i8 %p1 to i64
+    call void @print_i64(i64 %p1w)
+    %p2 = extractelement <3 x i8> %p, i64 2
+    %p2w = zext i8 %p2 to i64
+    call void @print_i64(i64 %p2w)
+
+    %i32 = trunc i64 %n to i32
+    %w0 = insertelement <8 x i32> <1, 2, 3, 4, 5, 6, 7, 8>, i32 %i32, i64 %idx
+    %s8 = call i64 @sum8(<8 x i32> %w0)
+    call void @print_i64(i64 %s8)
+
+    %acc = call i64 @accumulate(i64 %n)
+    call void @print_i64(i64 %acc)
+
+    %f = sitofp i64 %n to f64
+    %fv = insertelement <4 x f64> <1.0, 2.0, 3.0, 4.0>, f64 %f, i64 3
+    %h = call <4 x f64> @halve(<4 x f64> %fv)
+    %h3 = extractelement <4 x f64> %h, i64 3
+    %h0 = extractelement <4 x f64> %h, i64 0
+    %hs = fadd f64 %h3, %h0
+    %hx = fmul f64 %hs, 10.0
+    %hi = fptosi f64 %hx to i64
+    call void @print_i64(i64 %hi)
+
+    %c = fcmp.olt <4 x f64> %h, <1.0, 1.0, 2.0, 2.0>
+    %cw = zext <4 x i1> %c to <4 x i32>
+    %c0 = extractelement <4 x i32> %cw, i64 0
+    %c1 = extractelement <4 x i32> %cw, i64 1
+    %c3 = extractelement <4 x i32> %cw, i64 3
+    %c01 = shl i32 %c1, 1
+    %c03 = shl i32 %c3, 3
+    %cm = or i32 %c0, %c01
+    %cm3 = or i32 %cm, %c03
+    %cmw = zext i32 %cm3 to i64
+    call void @print_i64(i64 %cmw)
+
+    %t = trunc i64 %n to i1
+    %m = call <5 x i1> @flip(<5 x i1> <1, 0, 1, 1, 0>, i1 %t)
+    %z = zext <5 x i1> %m to <5 x i64>
+    %zw = mul <5 x i64> %z, <1, 2, 4, 8, 16>
+    %z0 = extractelement <5 x i64> %zw, i64 0
+    %z1 = extractelement <5 x i64> %zw, i64 1
+    %z2 = extractelement <5 x i64> %zw, i64 2
+    %z3 = extractelement <5 x i64> %zw, i64 3
+    %z4 = extractelement <5 x i64> %zw, i64 4
+    %y1 = add i64 %z0, %z1
+    %y2 = add i64 %y1, %z2
+    %y3 = add i64 %y2, %z3
+    %y4 = add i64 %y3, %z4
+    call void @print_i64(i64 %y4)
+    %r = call i64 @regroup(i32 65535)
+    call void @print_i64(i64 %r)
+    ret
+}
+; CHECK: print: 100
+; CHECK-NEXT: print: 25
+; CHECK-NEXT: print: 39
+; CHECK-NEXT: print: 16
+; CHECK-NEXT: print: 30
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 30
+; CHECK-NEXT: print: 1

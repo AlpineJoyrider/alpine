@@ -355,6 +355,9 @@ std::expected<obj::object_file, std::string> emit_object(const mir::module& m, s
 std::expected<obj::object_file, std::string> compile(lil::module& m,
                                                      const compile_options& options) {
     bool optimize = options.optimize;
+    if (auto scalarized = scalarize_vectors(m); !scalarized) {
+        return std::unexpected(scalarized.error());
+    }
     legalize_vectors(m);
     auto machine = select_instructions(m, options);
     if (!machine) {

@@ -151,6 +151,18 @@ void function::change_signature(const type* signature, std::span<const usize> ke
     signature_ = signature;
 }
 
+std::vector<argument*> function::replace_signature(const type* signature) {
+    ALPINE_ASSERT(signature->is_function());
+    std::vector<argument*> old = std::move(args_);
+    args_.clear();
+    signature_ = signature;
+    std::span<const type* const> params = signature->params();
+    for (u32 i = 0; i < params.size(); ++i) {
+        args_.push_back(parent()->memory().make<argument>(params[i], this, i));
+    }
+    return old;
+}
+
 module::module(alpine::context& ctx, std::string_view name, triple target) :ctx_(ctx),
     target_(target), layout_(target) {
     name_ = intern(name);
