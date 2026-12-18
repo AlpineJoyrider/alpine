@@ -98,7 +98,8 @@ compile(lil::module& m, const compile_options& options = {});
 /// main_symbol and exits with its result, alpine_rt_write and alpine_rt_exit. With with_libc,
 /// _start goes through glibc's __libc_start_main instead, so that the C library is set up and
 /// exit() flushes its buffers. With memory_runtime, _start first calls alpine_rt_memory_init
-/// (see codegen::memory_runtime). alpine_rt_mmap wraps the mmap system call.
+/// (see codegen::memory_runtime). alpine_rt_mmap and alpine_rt_madvise wrap
+/// the mmap and madvise system calls.
 [[nodiscard]] obj::object_file linux_runtime(std::string_view main_symbol = "main",
                                              bool with_libc = false, bool memory_runtime = false);
 

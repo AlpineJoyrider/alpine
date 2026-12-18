@@ -25,6 +25,7 @@
 extern func @alpine_rt_write(i32, ptr, i64) -> i64
 extern func @alpine_rt_exit(i32)
 extern func @alpine_rt_mmap(i64, i64, i32, i32) -> i64
+extern func @alpine_rt_madvise(i64, i64, i32) -> i32
 
 global @heap_start : i64 = 0
 global @heap_next : i64 = 0
@@ -160,6 +161,9 @@ no_shadow:
     call void @alpine_rt_exit(i32 1)
     unreachable
 heap:
+    ; MADV_DONTDUMP: a core dump must not write out terabytes of shadow (a failed check traps,
+    ; and dumping can take as long as the disk lets it).
+    %d = call i32 @alpine_rt_madvise(i64 2147450880, i64 17592186044416, i32 16)
     ; 64 GiB anywhere: MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE.
     %h = call i64 @alpine_rt_mmap(i64 0, i64 68719476736, i32 3, i32 16418)
     %failed = icmp.ugt i64 %h, -4096
@@ -170,6 +174,7 @@ no_heap:
     call void @alpine_rt_exit(i32 1)
     unreachable
 ready:
+    %dh = call i32 @alpine_rt_madvise(i64 %h, i64 68719476736, i32 16)
     store i64 %h, @heap_start
     store i64 %h, @heap_next
     %end = add i64 %h, 68719476736

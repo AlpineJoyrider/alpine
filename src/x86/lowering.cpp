@@ -468,6 +468,13 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc, boo
             make(op::syscall, {}),
             make(op::ret, {}),
         });
+    // i32 alpine_rt_madvise(i64 address, i64 length, i32 advice)
+    add("alpine_rt_madvise",
+        {
+            make(op::mov, {operand::def_reg(rax, 4), operand::immediate(28, 4)}),
+            make(op::syscall, {}),
+            make(op::ret, {}),
+        });
     auto object = emit_object(m, "alpine-rt");
     ALPINE_ASSERT(object.has_value());
     return std::move(*object);
