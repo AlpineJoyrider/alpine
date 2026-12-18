@@ -1,0 +1,398 @@
+; The memory runtime of safety=full, linked into executables whose code was compiled with
+; memory checks (codegen::options::check_memory). It is compiled from this file when such an
+; executable is linked, without checks of its own.
+;
+; Shadow memory: one byte for every 8 bytes of the address space, at (address >> 3) +
+; 0x7fff8000. 0 means all 8 bytes may be used, k from 1 to 7 the first k, and a negative value
+; none: 0xfa (-6) is a heap guard, 0xfd (-3) freed heap memory. The whole shadow (16 TiB for the
+; 128 TiB of user address space) is reserved at startup without backing memory; the kernel
+; gives a page only when it is first written.
+;
+; The heap: blocks are carved in order from one reserved region and never reused, so every use
+; after free is caught. Each block is a 16-byte header (the size asked for, and a magic word
+; that tells live blocks from freed ones), the memory returned (16-byte aligned), and at least
+; 16 guard bytes after it. Header and guard are poisoned.
+
+extern func @alpine_rt_write(i32, ptr, i64) -> i64
+extern func @alpine_rt_exit(i32)
+extern func @alpine_rt_mmap(i64, i64, i32, i32) -> i64
+
+global @heap_start : i64 = 0
+global @heap_next : i64 = 0
+global @heap_end : i64 = 0
+
+const @prefix : [21 x i8] = c"alpine: safety=full: "
+const @text_overflow : [20 x i8] = c"heap-buffer-overflow"
+const @text_freed : [19 x i8] = c"heap-use-after-free"
+const @text_invalid : [21 x i8] = c"invalid memory access"
+const @text_read : [10 x i8] = c": read of "
+const @text_write : [11 x i8] = c": write of "
+const @text_bytes : [10 x i8] = c" bytes at "
+const @text_double : [15 x i8] = c"double free of "
+const @text_bad_free : [39 x i8] = c"free of memory that malloc did not give"
+const @text_at : [4 x i8] = c" at "
+const @text_no_shadow : [33 x i8] = c"cannot reserve the shadow memory\0A"
+const @text_no_heap : [24 x i8] = c"cannot reserve the heap\0A"
+const @text_newline : [1 x i8] = c"\0A"
+
+func @write_text(ptr %text, i64 %length) {
+entry:
+    %n = call i64 @alpine_rt_write(i32 2, ptr %text, i64 %length)
+    ret
+}
+
+; Writes v as 0x and 16 hexadecimal digits.
+func @write_hex(i64 %v) {
+entry:
+    %buffer = alloca [18 x i8]
+    store i8 48, %buffer
+    %x = ptradd %buffer, i64 1
+    store i8 120, %x
+    jmp loop(0)
+loop(i64 %i):
+    %shift0 = mul i64 %i, 4
+    %shift = sub i64 60, %shift0
+    %shifted = lshr i64 %v, %shift
+    %digit = and i64 %shifted, 15
+    %small = icmp.ult i64 %digit, 10
+    %base = select i1 %small, i64 48, 87
+    %code = add i64 %digit, %base
+    %char = trunc i64 %code to i8
+    %position = add i64 %i, 2
+    %at = ptradd %buffer, i64 %position
+    store i8 %char, %at
+    %next = add i64 %i, 1
+    %done = icmp.eq i64 %next, 16
+    br %done, exit, loop(%next)
+exit:
+    call void @write_text(ptr %buffer, i64 18)
+    ret
+}
+
+func @shadow(i64 %address) -> ptr {
+entry:
+    %granule = lshr i64 %address, 3
+    %at = add i64 %granule, 2147450880
+    %p = inttoptr i64 %at to ptr
+    ret %p
+}
+
+; Sets the shadow of size bytes from start, both multiples of 8, to value.
+func @poison(i64 %start, i64 %size, i8 %value) {
+entry:
+    %first = call ptr @shadow(i64 %start)
+    %count = lshr i64 %size, 3
+    %empty = icmp.eq i64 %count, 0
+    br %empty, exit, loop(0)
+loop(i64 %i):
+    %p = ptradd %first, i64 %i
+    store i8 %value, %p
+    %next = add i64 %i, 1
+    %done = icmp.eq i64 %next, %count
+    br %done, exit, loop(%next)
+exit:
+    ret
+}
+
+; Marks size bytes from start (a multiple of 8) as usable.
+func @unpoison(i64 %start, i64 %size) {
+entry:
+    %whole = and i64 %size, -8
+    call void @poison(i64 %start, i64 %whole, i8 0)
+    %rest = and i64 %size, 7
+    %partial = icmp.ne i64 %rest, 0
+    br %partial, last, exit
+last:
+    %end = add i64 %start, %whole
+    %p = call ptr @shadow(i64 %end)
+    %k = trunc i64 %rest to i8
+    store i8 %k, %p
+    jmp exit
+exit:
+    ret
+}
+
+; Whether the byte at address may be used.
+func @byte_valid(i64 %address) -> i1 {
+entry:
+    %p = call ptr @shadow(i64 %address)
+    %s = load i8, %p
+    %zero = icmp.eq i8 %s, 0
+    %offset = and i64 %address, 7
+    %offset8 = trunc i64 %offset to i8
+    %inside = icmp.slt i8 %offset8, %s
+    %ok = or i1 %zero, %inside
+    ret %ok
+}
+
+; Starts the runtime: reserves the shadow memory and the heap. The startup code calls it
+; before main.
+export func @alpine_rt_memory_init() {
+entry:
+    ; MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, read and write.
+    %shadow = call i64 @alpine_rt_mmap(i64 2147450880, i64 17592186044416, i32 3, i32 1064994)
+    %shadow_ok = icmp.eq i64 %shadow, 2147450880
+    br %shadow_ok, heap, no_shadow
+no_shadow:
+    call void @write_text(ptr @prefix, i64 21)
+    call void @write_text(ptr @text_no_shadow, i64 33)
+    call void @alpine_rt_exit(i32 1)
+    unreachable
+heap:
+    ; 64 GiB anywhere: MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE.
+    %h = call i64 @alpine_rt_mmap(i64 0, i64 68719476736, i32 3, i32 16418)
+    %failed = icmp.ugt i64 %h, -4096
+    br %failed, no_heap, ready
+no_heap:
+    call void @write_text(ptr @prefix, i64 21)
+    call void @write_text(ptr @text_no_heap, i64 24)
+    call void @alpine_rt_exit(i32 1)
+    unreachable
+ready:
+    store i64 %h, @heap_start
+    store i64 %h, @heap_next
+    %end = add i64 %h, 68719476736
+    store i64 %end, @heap_end
+    ret
+}
+
+; What a shadow value at a bad byte says went wrong: a value from 1 to 7 is a partly usable
+; granule, so the next granule's value tells.
+func @kind_at(i64 %address) -> i8 {
+entry:
+    %p = call ptr @shadow(i64 %address)
+    %s = load i8, %p
+    %partial = icmp.sgt i8 %s, 0
+    br %partial, next, exit(%s)
+next:
+    %q = ptradd %p, i64 1
+    %t = load i8, %q
+    jmp exit(%t)
+exit(i8 %kind):
+    ret %kind
+}
+
+; Reports an invalid access of size bytes at address (write is 1 for a store) and traps.
+export func @alpine_rt_report(i64 %address, i64 %size, i32 %write) {
+entry:
+    jmp find(%address)
+find(i64 %a):
+    %end = add i64 %address, %size
+    %past = icmp.uge i64 %a, %end
+    br %past, classify(%address), test(%a)
+test(i64 %b):
+    %ok = call i1 @byte_valid(i64 %b)
+    %next = add i64 %b, 1
+    br %ok, find(%next), classify(%b)
+classify(i64 %bad):
+    %kind = call i8 @kind_at(i64 %bad)
+    call void @write_text(ptr @prefix, i64 21)
+    switch i8 %kind, invalid [-6: overflow, -3: freed]
+overflow:
+    call void @write_text(ptr @text_overflow, i64 20)
+    jmp access
+freed:
+    call void @write_text(ptr @text_freed, i64 19)
+    jmp access
+invalid:
+    call void @write_text(ptr @text_invalid, i64 21)
+    jmp access
+access:
+    %is_write = icmp.ne i32 %write, 0
+    br %is_write, writing, reading
+writing:
+    call void @write_text(ptr @text_write, i64 11)
+    jmp size
+reading:
+    call void @write_text(ptr @text_read, i64 10)
+    jmp size
+size:
+    call void @write_decimal(i64 %size)
+    call void @write_text(ptr @text_bytes, i64 10)
+    call void @write_hex(i64 %address)
+    call void @write_text(ptr @text_newline, i64 1)
+    trap
+}
+
+func @write_decimal(i64 %v) {
+entry:
+    %buffer = alloca [20 x i8]
+    jmp loop(%v, 20)
+loop(i64 %n, i64 %position):
+    %quotient = udiv i64 %n, 10
+    %remainder = urem i64 %n, 10
+    %digit = add i64 %remainder, 48
+    %char = trunc i64 %digit to i8
+    %at = sub i64 %position, 1
+    %p = ptradd %buffer, i64 %at
+    store i8 %char, %p
+    %done = icmp.eq i64 %quotient, 0
+    br %done, exit(%at), loop(%quotient, %at)
+exit(i64 %start):
+    %first = ptradd %buffer, i64 %start
+    %length = sub i64 20, %start
+    call void @write_text(ptr %first, i64 %length)
+    ret
+}
+
+; Checks an access of any size, byte by byte.
+export func @alpine_rt_check(ptr %p, i64 %size, i32 %write) {
+entry:
+    %address = ptrtoint ptr %p to i64
+    %end = add i64 %address, %size
+    jmp loop(%address)
+loop(i64 %a):
+    %done = icmp.uge i64 %a, %end
+    br %done, exit, test
+test:
+    %ok = call i1 @byte_valid(i64 %a)
+    %next = add i64 %a, 1
+    br %ok, loop(%next), bad
+bad:
+    call void @alpine_rt_report(i64 %address, i64 %size, i32 %write)
+    unreachable
+exit:
+    ret
+}
+
+export func @alpine_rt_malloc(i64 %size) -> ptr {
+entry:
+    %rounded8 = add i64 %size, 7
+    %granules = and i64 %rounded8, -8
+    %rounded16 = add i64 %size, 15
+    %body = and i64 %rounded16, -16
+    %total = add i64 %body, 32
+    %block = load i64, @heap_next
+    %after = add i64 %block, %total
+    %limit = load i64, @heap_end
+    %too_big = icmp.ugt i64 %after, %limit
+    %wraps = icmp.ult i64 %after, %block
+    %fails = or i1 %too_big, %wraps
+    br %fails, none, carve
+none:
+    ret null
+carve:
+    store i64 %after, @heap_next
+    %header = inttoptr i64 %block to ptr
+    store i64 %size, %header
+    %magic = ptradd %header, i64 8
+    store i64 6875960153410621442, %magic
+    call void @poison(i64 %block, i64 16, i8 -6)
+    %user = add i64 %block, 16
+    call void @unpoison(i64 %user, i64 %size)
+    %guard = add i64 %user, %granules
+    %guard_size = sub i64 %after, %guard
+    call void @poison(i64 %guard, i64 %guard_size, i8 -6)
+    %r = inttoptr i64 %user to ptr
+    ret %r
+}
+
+; The header of the block p points to, after checking that p is one malloc gave and that the
+; block is live; reports and traps otherwise.
+func @live_block(ptr %p) -> ptr {
+entry:
+    %a = ptrtoint ptr %p to i64
+    %start = load i64, @heap_start
+    %next = load i64, @heap_next
+    %low = add i64 %start, 16
+    %below = icmp.ult i64 %a, %low
+    %above = icmp.uge i64 %a, %next
+    %offset = and i64 %a, 15
+    %misaligned = icmp.ne i64 %offset, 0
+    %out = or i1 %below, %above
+    %bad = or i1 %out, %misaligned
+    br %bad, invalid, header
+header:
+    %h = ptradd %p, i64 -16
+    %m = ptradd %p, i64 -8
+    %magic = load i64, %m
+    %live = icmp.eq i64 %magic, 6875960153410621442
+    br %live, ok, freed
+ok:
+    ret %h
+freed:
+    %was_freed = icmp.eq i64 %magic, 6875960153410621443
+    br %was_freed, double, invalid
+double:
+    call void @write_text(ptr @prefix, i64 21)
+    call void @write_text(ptr @text_double, i64 15)
+    call void @write_hex(i64 %a)
+    call void @write_text(ptr @text_newline, i64 1)
+    trap
+invalid:
+    call void @write_text(ptr @prefix, i64 21)
+    call void @write_text(ptr @text_bad_free, i64 39)
+    call void @write_text(ptr @text_at, i64 4)
+    call void @write_hex(i64 %a)
+    call void @write_text(ptr @text_newline, i64 1)
+    trap
+}
+
+export func @alpine_rt_free(ptr %p) {
+entry:
+    %null = icmp.eq ptr %p, null
+    br %null, exit, release
+release:
+    %h = call ptr @live_block(ptr %p)
+    %size = load i64, %h
+    %m = ptradd %h, i64 8
+    store i64 6875960153410621443, %m
+    %a = ptrtoint ptr %p to i64
+    %rounded8 = add i64 %size, 7
+    %granules = and i64 %rounded8, -8
+    call void @poison(i64 %a, i64 %granules, i8 -3)
+    jmp exit
+exit:
+    ret
+}
+
+; Fresh heap memory is zero, since blocks are never reused.
+export func @alpine_rt_calloc(i64 %count, i64 %size) -> ptr {
+entry:
+    %zero = icmp.eq i64 %size, 0
+    br %zero, allocate(0), multiply
+multiply:
+    %total = mul i64 %count, %size
+    %back = udiv i64 %total, %size
+    %overflow = icmp.ne i64 %back, %count
+    br %overflow, none, allocate(%total)
+none:
+    ret null
+allocate(i64 %bytes):
+    %p = call ptr @alpine_rt_malloc(i64 %bytes)
+    ret %p
+}
+
+export func @alpine_rt_realloc(ptr %p, i64 %size) -> ptr {
+entry:
+    %null = icmp.eq ptr %p, null
+    br %null, fresh, resize
+fresh:
+    %f = call ptr @alpine_rt_malloc(i64 %size)
+    ret %f
+resize:
+    %h = call ptr @live_block(ptr %p)
+    %old = load i64, %h
+    %q = call ptr @alpine_rt_malloc(i64 %size)
+    %failed = icmp.eq ptr %q, null
+    br %failed, none, copy
+none:
+    ret null
+copy:
+    %shorter = icmp.ult i64 %old, %size
+    %count = select i1 %shorter, i64 %old, %size
+    jmp loop(0)
+loop(i64 %i):
+    %done = icmp.uge i64 %i, %count
+    br %done, finish, step
+step:
+    %from = ptradd %p, i64 %i
+    %to = ptradd %q, i64 %i
+    %byte = load i8, %from
+    store i8 %byte, %to
+    %next = add i64 %i, 1
+    jmp loop(%next)
+finish:
+    call void @alpine_rt_free(ptr %p)
+    ret %q
+}

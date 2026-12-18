@@ -1,0 +1,29 @@
+// RUN: memory-error main
+// safety=full: freed heap memory stays poisoned, so reading it is caught (at -O2 the loop is
+// vectorized, so the read is wider).
+
+extern void print_i64(i64 v);
+extern ?^i64 malloc(u64 n);
+extern void free(?^i64 p);
+
+i64 sum(?^i64 values, u64 count) {
+    i64 total = 0;
+    for (u64 i = 0; i < count; i += 1) {
+        total += values[i];
+    }
+    return total;
+}
+
+export i32 main() {
+    ?^i64 p = malloc(32);
+    for (u64 i = 0; i < 4; i += 1) {
+        p[i] = (i * 10) as i64;
+    }
+    print_i64(sum(p, 4));
+    free(p);
+    print_i64(sum(p, 4));
+    return 0;
+}
+// CHECK: print: 60
+// CHECK-NEXT: alpine: safety=full: heap-use-after-free: read of
+// CHECK-NEXT: error: killed by signal 4

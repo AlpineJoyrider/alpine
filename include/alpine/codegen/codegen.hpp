@@ -16,7 +16,23 @@ enum class opt_level : u8 { o0, o1, o2, o3, os, oz };
 struct options {
     /// O0 uses the fast register allocator; every other level uses linear scan.
     opt_level opt = opt_level::o0;
+    /// safety=full: check every load and store against shadow memory, and send malloc, calloc,
+    /// realloc and free to the runtime's checking heap (see instrument_memory). The executable
+    /// then needs the memory runtime, which link_executable adds.
+    bool check_memory = false;
 };
+
+/// Rewrites m for safety=full: a shadow-memory check before every load and store whose
+/// address may be invalid, and calls to malloc, calloc, realloc and free sent to the memory
+/// runtime (alpine_rt_malloc and so on). Returns the number of accesses checked.
+usize instrument_memory(lil::module& m);
+
+/// The memory runtime of safety=full, compiled: shadow memory, the checking heap and the error
+/// reports (src/codegen/memory_runtime.lil).
+[[nodiscard]] std::expected<obj::object_file, std::string> memory_runtime();
+
+/// Whether objects call into the memory runtime, so an executable made of them needs it.
+[[nodiscard]] bool needs_memory_runtime(std::span<const obj::object_file> objects);
 
 /// Compiles a verified LIL module to a relocatable object for the module's target. The backend
 /// may first rewrite vector operations its target has no instructions for (see
@@ -27,7 +43,8 @@ struct options {
 /// Links objects into an executable for x86-64 Linux, adding Alpine's startup runtime, which
 /// calls main_symbol and exits with its result. The executable is static unless the shared
 /// libraries provide symbols it uses; when they provide glibc's __libc_start_main, the runtime
-/// starts the C library through it.
+/// starts the C library through it. Objects compiled with check_memory also get the memory
+/// runtime, which the startup code starts before anything else.
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_executable(std::span<const obj::object_file> objects, const link::options& opts = {},
                 std::string_view main_symbol = "main", std::span<const obj::archive> archives = {},

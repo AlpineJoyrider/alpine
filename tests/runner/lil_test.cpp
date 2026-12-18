@@ -7,6 +7,8 @@
 //   RUN: run @name [ints...]   compile, verify, interpret @name with integer arguments
 //                              (a HIL file with a "// SAFETY: checks" line is lowered with
 //                              run-time safety checks)
+//   RUN: memory-error @name    on x86-64 Linux, compile with the memory checks of safety=full
+//                              (at -O0 and -O2), run natively, and match the error report
 //   RUN: opt <pipeline>        run a pass pipeline (like "O1" or "dce,simplify-cfg"),
 //                              verifying after each pass, and print the result
 // The output is then matched against the file's CHECK lines.
@@ -196,7 +198,7 @@ run_result run_verify_fail(const std::string& path, const std::string& text) {
 /// interpreter runner does, links it with the support library, runs it and returns its output.
 std::optional<std::string> run_native(lil::module& m, lil::function& f,
                                       const std::vector<apint>& args, std::string_view level,
-                                      std::string& error) {
+                                      std::string& error, bool check_memory = false) {
     const lil::type* result = f.return_type();
     if (!result->is_void() && !(result->is_integer() && result->integer_width() <= 64)) {
         return std::nullopt; // not comparable yet
@@ -236,6 +238,7 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
                   : level == "Os" ? codegen::opt_level::os
                   : level == "Oz" ? codegen::opt_level::oz
                                   : codegen::opt_level::o2;
+    options.check_memory = check_memory;
     auto object = codegen::compile(m, options);
     if (!object) {
         if (object.error().find("does not support") != std::string::npos) {
@@ -279,7 +282,8 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
                                  std::filesystem::perm_options::add);
     std::string output;
     // exec: no shell message on a signal. The CPU limit stops miscompiled infinite loops.
-    std::string command = "ulimit -t 20; exec '" + path.string() + "'";
+    // Standard error too: the memory checks of safety=full report there.
+    std::string command = "ulimit -t 20; exec '" + path.string() + "' 2>&1";
     FILE* pipe = ::popen(command.c_str(), "r");
     if (pipe == nullptr) {
         error = "cannot run the native executable";
@@ -305,7 +309,7 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
 /// running pipeline over the module.
 run_result run_once(const std::string& path, const std::string& text,
                     const std::vector<std::string>& words, std::string_view pipeline,
-                    std::optional<cpu> march = std::nullopt) {
+                    std::optional<cpu> march = std::nullopt, bool check_memory = false) {
     context ctx;
     source_manager sources;
     diagnostic_engine diags(&sources);
@@ -386,7 +390,8 @@ run_result run_once(const std::string& path, const std::string& text,
     bool comparable = result.has_value() || result.error().find("poison") == std::string::npos;
     if (comparable) {
         std::string error;
-        std::optional<std::string> native = run_native(*m, *f, raw_args, pipeline, error);
+        std::optional<std::string> native =
+            run_native(*m, *f, raw_args, pipeline, error, check_memory);
         if (!error.empty()) {
             return {false, error};
         }
@@ -437,7 +442,79 @@ run_result run_interpreter(const std::string& path, const std::string& text,
         return {false, "output after " + flag + " differs:\n--- unoptimized\n" + plain.output +
                            "--- " + flag + "\n" + wide.output};
     }
+#ifdef ALPINE_NATIVE_TESTS
+    // The memory checks of safety=full must not report a correct program.
+    for (std::string_view level : {"O0", "O2"}) {
+        std::string checked = "-" + std::string(level) + " with memory checks";
+        run_result r = run_once(path, text, words, level, std::nullopt, true);
+        if (!r.ok) {
+            return {false, "after " + checked + ": " + r.output};
+        }
+        if (r.output != plain.output) {
+            return {false, "output after " + checked + " differs:\n--- unoptimized\n" +
+                               plain.output + "--- " + checked + "\n" + r.output};
+        }
+    }
+#endif
     return plain;
+}
+
+/// "RUN: memory-error @name": compiles the program with the memory checks of safety=full at
+/// -O0 and -O2, runs it natively, and returns what it printed (the report included), which
+/// must end in the trap. Each level's output must match the CHECK lines.
+run_result run_memory_error(const std::string& path, const std::string& text,
+                            const std::vector<std::string>& words) {
+#ifdef ALPINE_NATIVE_TESTS
+    std::string first;
+    for (std::string_view level : {"O0", "O2"}) {
+        context ctx;
+        source_manager sources;
+        diagnostic_engine diags(&sources);
+        u32 file = sources.add_buffer(path, text);
+        auto m = load(ctx, sources, file, diags);
+        if (m == nullptr) {
+            return {false, diags.render()};
+        }
+        if (words.size() < 2) {
+            return {false, "RUN: memory-error needs a function, like '@main'"};
+        }
+        std::string name = words[1].starts_with("@") ? words[1].substr(1) : words[1];
+        lil::function* f = m->find_function(name);
+        if (f == nullptr || !f->args().empty()) {
+            return {false, "no function " + words[1] + " without parameters"};
+        }
+        f->set_linkage(lil::linkage::external);
+        auto passes = opt::parse_pipeline(level);
+        if (!passes) {
+            return {false, passes.error()};
+        }
+        passes->set_verify_each(true);
+        if (auto r = passes->run(*m); !r) {
+            return {false, r.error()};
+        }
+        std::string error;
+        std::optional<std::string> output = run_native(*m, *f, {}, level, error, true);
+        if (!error.empty() || !output) {
+            return {false, error.empty() ? "the program cannot run natively" : error};
+        }
+        if (output->find("error: killed by signal") == std::string::npos) {
+            return {false, "at -" + std::string(level) + ", the program did not trap:\n" + *output};
+        }
+        std::string report = alpine::test::filecheck(text, *output, is_hil(path) ? "//" : ";");
+        if (!report.empty() && level != "O0") {
+            return {false, "at -" + std::string(level) + ": " + report + "\n" + *output};
+        }
+        if (level == "O0") {
+            first = *output;
+        }
+    }
+    return {true, first};
+#else
+    (void)path;
+    (void)words;
+    // Without native code there is nothing to check; pass the CHECK lines through.
+    return {true, text};
+#endif
 }
 
 } // namespace
@@ -483,6 +560,8 @@ int main(int argc, char** argv) {
         result = run_verify_fail(path, text);
     } else if (words[0] == "run") {
         result = run_interpreter(path, text, words);
+    } else if (words[0] == "memory-error") {
+        result = run_memory_error(path, text, words);
     } else if (words[0] == "opt") {
         result = run_opt(path, text, words);
     } else {

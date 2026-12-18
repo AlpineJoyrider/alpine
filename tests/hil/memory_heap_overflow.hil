@@ -1,0 +1,19 @@
+// RUN: memory-error main
+// safety=full: a write one element past a heap block hits its guard bytes.
+
+extern void print_i64(i64 v);
+extern ?^i32 malloc(u64 n);
+
+export i32 main() {
+    ?^i32 p = malloc(12);
+    for (u64 i = 0; i <= 3; i += 1) {
+        p[i] = i as i32;
+        print_i64(i as i64);
+    }
+    return 0;
+}
+// CHECK: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: alpine: safety=full: heap-buffer-overflow: write of 4 bytes at 0x
+// CHECK-NEXT: error: killed by signal 4

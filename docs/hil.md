@@ -286,21 +286,40 @@ Everything else needs `as`:
 ## Safety
 
 Every HIL operation is defined, at every safety level. The level, chosen when the module is
-lowered (`--safety=none|checks`, or `hil::lower_options`), decides what is checked at run
-time; a failed check runs a trap instruction.
+lowered (`--safety=none|checks|full`, or `hil::lower_options`), decides what is checked at
+run time; a failed check runs a trap instruction.
 
-| Check | `none` | `checks` |
-| --- | --- | --- |
-| Division by zero, `MIN / -1`, shifts by the width or more | trap | trap |
-| Overflow of integer `+ - *` and prefix `-` | wraps | traps |
-| `a[i]` on an array or slice with `i` outside `0 .. len - 1` (negative included) | not checked | traps |
-| Slicing with `low > high`, or `high` past the length of an array or slice | not checked | traps |
-| Using a null `?^T`: `p^`, `p.f`, `p[i]`, slicing, calling a `?^fun` | not checked | traps |
+| Check | `none` | `checks` | `full` |
+| --- | --- | --- | --- |
+| Division by zero, `MIN / -1`, shifts by the width or more | trap | trap | trap |
+| Overflow of integer `+ - *` and prefix `-` | wraps | traps | traps |
+| `a[i]` on an array or slice with `i` outside `0 .. len - 1` (negative included) | not checked | traps | traps |
+| Slicing with `low > high`, or `high` past the length of an array or slice | not checked | traps | traps |
+| Using a null `?^T`: `p^`, `p.f`, `p[i]`, slicing, calling a `?^fun` | not checked | traps | traps |
+| Reading or writing past a block from `malloc`, `calloc` or `realloc` | not checked | not checked | reports, traps |
+| Using a heap block after `free`, freeing it twice, freeing memory `malloc` did not give | not checked | not checked | reports, traps |
 
 `+% -% *%` wrap at every level. Indexing a pointer (`p[i]`) and slicing a pointer are not
 bounds-checked, because a pointer has no length. Unchecked accesses outside an object, and
 dereferencing null, have no defined result. Checks the optimizer can prove redundant cost
 nothing at run time.
+
+`safety=full` adds memory checks in the style of AddressSanitizer, through a runtime of
+Alpine's own that every executable built with it carries (no sanitizer library is needed, and
+it works with or without the C library). Every load and store through a pointer checks *shadow
+memory*, one byte for every 8 bytes of memory that says how many of them may be used.
+`malloc`, `calloc`, `realloc` and `free` go to the runtime's heap, which puts guard bytes around
+each block and keeps freed blocks poisoned and never reuses them. A failed check prints what
+happened to standard error, such as `alpine: safety=full: heap-use-after-free: read of 8 bytes
+at 0x00007f2937200014`, and traps. For now:
+
+- Stack slots and globals have no guard bytes yet, so overflows of them are not caught.
+- Freed memory is never reused, so a program that allocates a lot uses more memory.
+- Only executables get the runtime; a shared library cannot be built with `safety=full`.
+- Memory the C library allocates for itself (from `strdup`, say) is not checked, and a block
+  from Alpine's `malloc` must not be freed by C code.
+- The interpreter (`alpine hil run`) checks memory in its own way and runs `full` like
+  `checks`.
 
 ## Values in memory
 
@@ -311,8 +330,8 @@ values.
 
 ## Not yet supported
 
-The shadow-memory checks of `safety=full`.
-They are part of the design and come in later milestones.
+Guard bytes around stack slots and globals under `safety=full`, and reuse of freed heap
+memory through a bounded quarantine.
 
 ## Tools
 

@@ -382,7 +382,7 @@ std::expected<obj::object_file, std::string> compile(lil::module& m,
     return emit_object(*machine, std::string(m.name()), options);
 }
 
-obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc) {
+obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc, bool memory_runtime) {
     mir::module m;
     auto add = [&](const char* name, std::vector<mir::instr> code) {
         m.symbol(name);
@@ -395,13 +395,28 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc) {
     at_rsp.base = rsp;
     mir::memory after_argc = at_rsp;
     after_argc.disp = 8;
+    // The memory runtime starts before anything else; rdx (the dynamic linker's exit
+    // function) lives in r12, which the call keeps.
+    std::vector<mir::instr> start;
+    if (memory_runtime) {
+        start = {
+            make(op::mov, {operand::def_reg(reg_of(gpr::r12), 8), operand::use_reg(rdx, 8)}),
+            make(op::call, {operand::symbol_ref(m.symbol("alpine_rt_memory_init"))}),
+            make(op::mov, {operand::def_reg(rdx, 8), operand::use_reg(reg_of(gpr::r12), 8)}),
+        };
+    }
+    auto with_start = [&](std::vector<mir::instr> code) {
+        std::vector<mir::instr> all = start;
+        all.insert(all.end(), code.begin(), code.end());
+        return all;
+    };
     if (with_libc) {
         // As glibc's crt1.o does: __libc_start_main(main, argc, argv, init, fini, rtld_fini,
         // stack_end) sets up the C library, calls main, and exits through exit().
         mir::memory main_address;
         main_address.symbol = static_cast<i32>(m.symbol(main_symbol));
         add("_start",
-            {
+            with_start({
                 make(op::xor_, {operand::use_def_reg(rbp, 4), operand::use_reg(rbp, 4)}),
                 make(op::mov, {operand::def_reg(r9, 8), operand::use_reg(rdx, 8)}),
                 make(op::pop, {operand::def_reg(rsi, 8)}),
@@ -414,11 +429,11 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc) {
                 make(op::lea, {operand::def_reg(rdi, 8), operand::mem_ref(main_address, 8)}),
                 make(op::call, {operand::symbol_ref(m.symbol("__libc_start_main"))}),
                 make(op::ud2, {}),
-            });
+            }));
     } else {
         // The kernel starts a process with argc at [rsp] and argv right above it.
         add("_start",
-            {
+            with_start({
                 make(op::xor_, {operand::use_def_reg(rbp, 4), operand::use_reg(rbp, 4)}),
                 make(op::mov, {operand::def_reg(rdi, 8), operand::mem_ref(at_rsp, 8)}),
                 make(op::lea, {operand::def_reg(rsi, 8), operand::mem_ref(after_argc, 8)}),
@@ -428,7 +443,7 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc) {
                 make(op::mov, {operand::def_reg(rax, 4), operand::immediate(231, 4)}), // exit_group
                 make(op::syscall, {}),
                 make(op::ud2, {}),
-            });
+            }));
     }
     // i64 alpine_rt_write(i32 fd, ptr buffer, i64 length)
     add("alpine_rt_write", {
@@ -442,6 +457,17 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc) {
                               make(op::syscall, {}),
                               make(op::ud2, {}),
                           });
+    // i64 alpine_rt_mmap(i64 address, i64 length, i32 protection, i32 flags): an anonymous
+    // mapping (fd -1, offset 0). The kernel takes the fourth argument in r10.
+    add("alpine_rt_mmap",
+        {
+            make(op::mov, {operand::def_reg(r10, 8), operand::use_reg(rcx, 8)}),
+            make(op::mov, {operand::def_reg(r8, 8), operand::immediate(-1, 8)}),
+            make(op::xor_, {operand::use_def_reg(r9, 4), operand::use_reg(r9, 4)}),
+            make(op::mov, {operand::def_reg(rax, 4), operand::immediate(9, 4)}),
+            make(op::syscall, {}),
+            make(op::ret, {}),
+        });
     auto object = emit_object(m, "alpine-rt");
     ALPINE_ASSERT(object.has_value());
     return std::move(*object);

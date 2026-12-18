@@ -8,6 +8,9 @@ namespace alpine::codegen {
 
 std::expected<obj::object_file, std::string> compile(lil::module& m, const options& opts) {
     const triple& target = m.target();
+    if (opts.check_memory) {
+        instrument_memory(m);
+    }
     if (target.arch == arch::x86_64) {
         x86::compile_options x;
         x.optimize = opts.opt != opt_level::o0;
@@ -29,7 +32,15 @@ link_executable(std::span<const obj::object_file> objects, const link::options& 
         });
     });
     std::vector<obj::object_file> all(objects.begin(), objects.end());
-    all.push_back(x86::linux_runtime(main_symbol, with_libc));
+    bool memory = needs_memory_runtime(objects);
+    if (memory) {
+        auto runtime = memory_runtime();
+        if (!runtime) {
+            return std::unexpected(runtime.error());
+        }
+        all.push_back(std::move(*runtime));
+    }
+    all.push_back(x86::linux_runtime(main_symbol, with_libc, memory));
     return link::link_executable(all, opts, archives, libraries);
 }
 
