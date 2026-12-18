@@ -38,8 +38,7 @@ public:
     /// An instruction that loads the physical register r (of a virtual register of reg_class
     /// whose stack slot is slot and size bytes wide) from that slot, or stores it there.
     [[nodiscard]] virtual instr load(reg r, const operand& slot, u8 size, u8 reg_class) const = 0;
-    [[nodiscard]] virtual instr store(reg r, const operand& slot, u8 size,
-                                      u8 reg_class) const = 0;
+    [[nodiscard]] virtual instr store(reg r, const operand& slot, u8 size, u8 reg_class) const = 0;
     /// Whether a virtual register an instruction only writes may share a scratch register with
     /// one it reads. True for three-address targets (each instruction reads all its operands
     /// before it writes its result), where two scratch registers then always suffice.

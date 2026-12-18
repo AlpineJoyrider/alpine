@@ -51,6 +51,11 @@ memory_runtime(std::span<const obj::object_file> objects) {
         return std::unexpected("the memory runtime does not compile:\n" + diags.render());
     }
     m->set_name("alpine-rt-memory");
+    if (!objects.empty()) {
+        triple target = m->target();
+        target.arch = objects.front().arch;
+        m->set_target(target);
+    }
     options opts;
     opts.opt = opt_level::o1;
     return compile(*m, opts);

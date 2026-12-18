@@ -56,8 +56,7 @@ inline constexpr u8 fpr_class = 1;
 }
 
 /// AAPCS64 argument registers.
-inline constexpr mir::reg argument_registers[] = {x(0), x(1), x(2), x(3),
-                                                  x(4), x(5), x(6), x(7)};
+inline constexpr mir::reg argument_registers[] = {x(0), x(1), x(2), x(3), x(4), x(5), x(6), x(7)};
 inline constexpr mir::reg float_argument_registers[] = {v(0), v(1), v(2), v(3),
                                                         v(4), v(5), v(6), v(7)};
 

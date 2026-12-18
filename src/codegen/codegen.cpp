@@ -1,5 +1,6 @@
 #include "alpine/codegen/codegen.hpp"
 
+#include "alpine/aarch64/codegen.hpp"
 #include "alpine/x86/codegen.hpp"
 
 #include <algorithm>
@@ -18,6 +19,12 @@ std::expected<obj::object_file, std::string> compile(lil::module& m, const optio
         x.min_size = opts.opt == opt_level::oz;
         x.schedule = opts.opt == opt_level::o2 || opts.opt == opt_level::o3;
         return x86::compile(m, x);
+    }
+    if (target.arch == arch::aarch64 && target.os == operating_system::linux) {
+        aarch64::compile_options a;
+        a.optimize = opts.opt != opt_level::o0;
+        a.size = opts.opt == opt_level::os || opts.opt == opt_level::oz;
+        return aarch64::compile(m, a);
     }
     return std::unexpected("no backend for " + target.to_string() + " yet");
 }
@@ -40,7 +47,12 @@ link_executable(std::span<const obj::object_file> objects, const link::options& 
         }
         all.push_back(std::move(*runtime));
     }
-    all.push_back(x86::linux_runtime(main_symbol, with_libc, memory));
+    bool aarch64 = !objects.empty() && objects.front().arch == arch::aarch64;
+    if (aarch64) {
+        all.push_back(aarch64::linux_runtime(main_symbol, memory));
+    } else {
+        all.push_back(x86::linux_runtime(main_symbol, with_libc, memory));
+    }
     return link::link_executable(all, opts, archives, libraries);
 }
 

@@ -12,8 +12,8 @@
 // their 128-bit form, so compares, selects by a mask and mask conversions on 256-bit vectors
 // are rewritten per lane; the vectorizers leave such loops at 128 bits.
 
-#include "alpine/lil/builder.hpp"
 #include "alpine/codegen/codegen.hpp"
+#include "alpine/lil/builder.hpp"
 #include "alpine/x86/codegen.hpp"
 
 #include <vector>

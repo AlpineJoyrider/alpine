@@ -37,8 +37,8 @@ struct shared_library {
 
 /// Reads the dynamic symbol table of an ELF64 x86-64 shared library (ET_DYN). Symbols defined
 /// only under hidden (non-default) versions are left out.
-[[nodiscard]] std::expected<shared_library, std::string>
-read_elf_shared(std::span<const u8> bytes, std::string name);
+[[nodiscard]] std::expected<shared_library, std::string> read_elf_shared(std::span<const u8> bytes,
+                                                                         std::string name);
 
 /// The SysV ELF hash of a name, as used by DT_HASH tables and symbol versioning.
 [[nodiscard]] u32 elf_hash(std::string_view name);

@@ -513,15 +513,19 @@ std::expected<rt_value, std::string> interpreter::start_varargs(frame& fr, const
     if (!fr.fn->signature()->is_variadic()) {
         return fail("va_start outside a variadic function");
     }
-    // Integers and pointers fill the six 8-byte integer slots of the register save area, floats
-    // its eight 16-byte float slots; the rest go to the overflow area in order, 8 bytes each.
+    // Integers and pointers fill the integer slots of the register save area (six on x86-64,
+    // eight on AArch64, 8 bytes each), floats its eight 16-byte float slots; the rest go to the
+    // overflow (stack) area in order, 8 bytes each. On AArch64 the float slots come right after
+    // the integer ones, as if the save area were one block.
+    bool aarch64 = module_.target().arch == arch::aarch64;
+    u64 gp_limit = aarch64 ? 64 : 48;
     struct place {
         bool overflow;
         u64 offset;
     };
     std::vector<place> places;
     u64 gp = 0;
-    u64 fp = 48;
+    u64 fp = gp_limit;
     u64 overflow = 0;
     for (const type* t : fr.vararg_types) {
         bool is_float = t->is_float() && (t->scalar_bits() == 32 || t->scalar_bits() == 64);
@@ -530,10 +534,10 @@ std::expected<rt_value, std::string> interpreter::start_varargs(frame& fr, const
             return fail("va_start: variadic arguments of type " + t->to_string() +
                         " are not supported");
         }
-        if (is_int && gp < 48) {
+        if (is_int && gp < gp_limit) {
             places.push_back({false, gp});
             gp += 8;
-        } else if (is_float && fp < 176) {
+        } else if (is_float && fp < gp_limit + 128) {
             places.push_back({false, fp});
             fp += 16;
         } else {
@@ -541,7 +545,7 @@ std::expected<rt_value, std::string> interpreter::start_varargs(frame& fr, const
             overflow += 8;
         }
     }
-    u64 save = allocate(176, 16, false, true);
+    u64 save = allocate(gp_limit + 128, 16, false, true);
     u64 rest = allocate(std::max<u64>(overflow, 8), 16, false, true);
     fr.stack_allocations.push_back(save);
     fr.stack_allocations.push_back(rest);
@@ -555,11 +559,20 @@ std::expected<rt_value, std::string> interpreter::start_varargs(frame& fr, const
         write_bytes(**a, address - (*a)->base, v.bits, 8, v.poison);
     }
     u64 at = list.bits.low_u64();
-    auto a = find(at, 24, true);
+    auto a = find(at, aarch64 ? 32 : 24, true);
     if (!a) {
         return std::unexpected(a.error());
     }
     u64 offset = at - (*a)->base;
+    if (aarch64) {
+        // { void* stack; void* gr_top; void* vr_top; i32 gr_offs; i32 vr_offs; }
+        write_bytes(**a, offset, apint(64, rest), 8, false);
+        write_bytes(**a, offset + 8, apint(64, save + 64), 8, false);
+        write_bytes(**a, offset + 16, apint(64, save + 64 + 128), 8, false);
+        write_bytes(**a, offset + 24, apint(32, static_cast<u64>(-64) & 0xffffffff), 4, false);
+        write_bytes(**a, offset + 28, apint(32, static_cast<u64>(-128) & 0xffffffff), 4, false);
+        return rt_value::of(apint::zero(1));
+    }
     write_bytes(**a, offset, apint(32, 0), 4, false);      // the first integer slot
     write_bytes(**a, offset + 4, apint(32, 48), 4, false); // the first float slot
     write_bytes(**a, offset + 8, apint(64, rest), 8, false);

@@ -36,10 +36,9 @@ u8 spill_align(const function& f, reg v) {
 /// Rewrites the virtual registers of i that in_slot accepts to scratch registers, and puts
 /// the loads before it and the stores after it into out. slot_of gives each one's stack slot.
 template <class InSlot, class SlotOf>
-std::expected<void, std::string> through_scratch(function& f, const register_target& t, instr i,
-                                                 InSlot&& in_slot, SlotOf&& slot_of,
-                                                 std::vector<instr>& out, const char* too_many,
-                                                 bool* redundant_copy = nullptr) {
+std::expected<void, std::string>
+through_scratch(function& f, const register_target& t, instr i, InSlot&& in_slot, SlotOf&& slot_of,
+                std::vector<instr>& out, const char* too_many, bool* redundant_copy = nullptr) {
     std::vector<std::pair<reg, reg>> assigned; // virtual -> scratch
     std::vector<reg> loads;
     std::vector<reg> stores;
@@ -546,9 +545,7 @@ private:
         }
         std::ranges::sort(saved);
         f_.set_saved_registers(saved);
-        auto in_slot = [&](reg v) {
-            return assigned_[vindex(v)] == no_reg;
-        };
+        auto in_slot = [&](reg v) { return assigned_[vindex(v)] == no_reg; };
         auto slot_of = [&](reg v) {
             if (slot_[vindex(v)] < 0) {
                 // Never live: a definition nobody reads. Any scratch register will do.

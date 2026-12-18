@@ -6,6 +6,7 @@
 #include "alpine/support/diagnostics.hpp"
 
 #include <memory>
+#include <optional>
 
 namespace alpine::hil {
 
@@ -26,6 +27,9 @@ enum class safety : u8 {
 
 struct lower_options {
     hil::safety safety = safety::none;
+    /// The target to lower for, which decides the layout of va_list and how @va_arg reads it;
+    /// the module's own target when unset.
+    std::optional<triple> target;
 };
 
 /// Lowers a checked HIL module to LIL. hil::check must have succeeded on m.

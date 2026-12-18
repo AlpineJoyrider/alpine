@@ -15,9 +15,9 @@
 // modules can see, or whose address is taken, cannot change its signature: passing such a
 // vector to or from it is reported as an error.
 
+#include "alpine/codegen/codegen.hpp"
 #include "alpine/lil/builder.hpp"
 #include "alpine/lil/dominators.hpp"
-#include "alpine/codegen/codegen.hpp"
 
 #include <algorithm>
 #include <expected>
@@ -85,8 +85,8 @@ private:
 
     std::string error_for(const lil::function& f, const lil::type* t) const {
         return "in function '@" + std::string(f.name()) + "': the " + std::string(rules_.backend) +
-               " backend cannot pass " +
-               t->to_string() + " to or from a function other modules can call, or whose " +
+               " backend cannot pass " + t->to_string() +
+               " to or from a function other modules can call, or whose " +
                "address is taken; pass it through memory";
     }
 
@@ -207,9 +207,8 @@ private:
                     left = left || (!mask && illegal(i.operand(n)->ty()));
                 }
                 if (left) {
-                    return std::unexpected("in function '@" + std::string(f.name()) +
-                                           "': the " + std::string(rules_.backend) +
-                                           " backend cannot split '" +
+                    return std::unexpected("in function '@" + std::string(f.name()) + "': the " +
+                                           std::string(rules_.backend) + " backend cannot split '" +
                                            std::string(lil::opcode_name(i.op())) +
                                            "' on vectors of this shape into lanes");
                 }
@@ -434,10 +433,9 @@ private:
                 return {};
             }
             std::string target = f != nullptr ? "'@" + std::string(f->name()) + "'" : "a pointer";
-            return std::unexpected("in function '@" + std::string(function_->name()) +
-                                   "': the " + std::string(rules_.backend) +
-                                   " backend cannot pass " + bad->to_string() +
-                                   " in a call to " + target +
+            return std::unexpected("in function '@" + std::string(function_->name()) + "': the " +
+                                   std::string(rules_.backend) + " backend cannot pass " +
+                                   bad->to_string() + " in a call to " + target +
                                    ", which other modules can call or whose address is taken; "
                                    "pass it through memory");
         }

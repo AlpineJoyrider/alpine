@@ -48,6 +48,8 @@ add_library(alpine
   src/lil/verifier.cpp
   src/aarch64/aarch64.cpp
   src/aarch64/encoder.cpp
+  src/aarch64/isel.cpp
+  src/aarch64/lowering.cpp
   src/mir/mir.cpp
   src/mir/regalloc.cpp
   src/x86/encoder.cpp

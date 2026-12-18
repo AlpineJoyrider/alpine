@@ -59,11 +59,11 @@ memory_runtime(std::span<const obj::object_file> objects);
 [[nodiscard]] std::expected<obj::object_file, std::string> compile(lil::module& m,
                                                                    const options& opts = {});
 
-/// Links objects into an executable for x86-64 Linux, adding Alpine's startup runtime, which
-/// calls main_symbol and exits with its result. The executable is static unless the shared
-/// libraries provide symbols it uses; when they provide glibc's __libc_start_main, the runtime
-/// starts the C library through it. Objects compiled with check_memory also get the memory
-/// runtime, which the startup code starts before anything else.
+/// Links objects into an executable for x86-64 or AArch64 Linux (by the objects' machine), adding
+/// Alpine's startup runtime, which calls main_symbol and exits with its result. The executable is
+/// static unless the shared libraries provide symbols it uses; when they provide glibc's
+/// __libc_start_main, the runtime starts the C library through it. Objects compiled with
+/// check_memory also get the memory runtime, which the startup code starts before anything else.
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_executable(std::span<const obj::object_file> objects, const link::options& opts = {},
                 std::string_view main_symbol = "main", std::span<const obj::archive> archives = {},

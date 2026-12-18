@@ -13,9 +13,8 @@ constexpr std::array op_names{
 #undef ALPINE_X
 };
 
-constexpr std::array<std::string_view, 16> cond_names{"eq", "ne", "hs", "lo", "mi", "pl",
-                                                      "vs", "vc", "hi", "ls", "ge", "lt",
-                                                      "gt", "le", "al", "nv"};
+constexpr std::array<std::string_view, 16> cond_names{
+    "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"};
 
 } // namespace
 

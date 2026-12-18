@@ -68,14 +68,16 @@ public:
             return {};
         }
         case op::neg:
-            return arithmetic(true, false, i.ops[0], operand::use_reg(zr, i.ops[0].size),
-                              i.ops[1]);
+            return arithmetic(true, false, i.ops[0], operand::use_reg(zr, i.ops[0].size), i.ops[1]);
         case op::and_:
         case op::orr:
         case op::eor:
         case op::ands:
-            return logical(o == op::and_ ? 0 : o == op::orr ? 1 : o == op::eor ? 2 : 3, i.ops[0],
-                           i.ops[1], i.ops[2]);
+            return logical(o == op::and_  ? 0
+                           : o == op::orr ? 1
+                           : o == op::eor ? 2
+                                          : 3,
+                           i.ops[0], i.ops[1], i.ops[2]);
         case op::tst:
             return logical(3, operand::def_reg(zr, i.ops[0].size), i.ops[0], i.ops[1]);
         case op::mvn: // orn rd, zr, rm
@@ -192,12 +194,12 @@ public:
             return {};
         case op::cbz:
         case op::cbnz:
-            branch(i.ops[1], sf(i.ops[0]) | (o == op::cbz ? 0x34000000u : 0x35000000u) |
-                                 r(i.ops[0]));
+            branch(i.ops[1],
+                   sf(i.ops[0]) | (o == op::cbz ? 0x34000000u : 0x35000000u) | r(i.ops[0]));
             return {};
         case op::bl:
-            relocs.push_back({4 * words.size(), static_cast<u32>(i.ops[0].imm),
-                              obj::reloc_kind::call26, 0});
+            relocs.push_back(
+                {4 * words.size(), static_cast<u32>(i.ops[0].imm), obj::reloc_kind::call26, 0});
             emit(0x94000000);
             return {};
         case op::blr:
@@ -333,8 +335,7 @@ private:
                  r(n) << 5 | r(d));
             return {};
         }
-        emit(sf(d) | (sub ? 1u : 0u) << 30 | s << 29 | 0x0B000000 | r(m) << 16 | r(n) << 5 |
-             r(d));
+        emit(sf(d) | (sub ? 1u : 0u) << 30 | s << 29 | 0x0B000000 | r(m) << 16 | r(n) << 5 | r(d));
         return {};
     }
 

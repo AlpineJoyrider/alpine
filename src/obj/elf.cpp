@@ -495,30 +495,30 @@ std::expected<object_file, std::string> read_elf_relocatable(std::span<const u8>
                 rel.kind = *kind;
             } else {
                 switch (type) {
-            case elf::r_x86_64_64:
-                rel.kind = reloc_kind::abs64;
-                break;
-            case elf::r_x86_64_pc32:
-                rel.kind = reloc_kind::pc32;
-                break;
-            case elf::r_x86_64_plt32:
-                rel.kind = reloc_kind::plt32;
-                break;
-            case elf::r_x86_64_32:
-                rel.kind = reloc_kind::abs32;
-                break;
-            case elf::r_x86_64_32s:
-                rel.kind = reloc_kind::abs32s;
-                break;
-            case elf::r_x86_64_gotpcrel:
-            case elf::r_x86_64_gotpcrelx:
-            case elf::r_x86_64_rex_gotpcrelx:
-                rel.kind = reloc_kind::gotpc32;
-                break;
-            default:
-                return fail(name + ": relocation type " + std::to_string(type) + " in " +
-                            target.name + " is not supported");
-            }
+                case elf::r_x86_64_64:
+                    rel.kind = reloc_kind::abs64;
+                    break;
+                case elf::r_x86_64_pc32:
+                    rel.kind = reloc_kind::pc32;
+                    break;
+                case elf::r_x86_64_plt32:
+                    rel.kind = reloc_kind::plt32;
+                    break;
+                case elf::r_x86_64_32:
+                    rel.kind = reloc_kind::abs32;
+                    break;
+                case elf::r_x86_64_32s:
+                    rel.kind = reloc_kind::abs32s;
+                    break;
+                case elf::r_x86_64_gotpcrel:
+                case elf::r_x86_64_gotpcrelx:
+                case elf::r_x86_64_rex_gotpcrelx:
+                    rel.kind = reloc_kind::gotpc32;
+                    break;
+                default:
+                    return fail(name + ": relocation type " + std::to_string(type) + " in " +
+                                target.name + " is not supported");
+                }
             }
             if (sym >= symbol_map.size() || symbol_map[sym] < 0) {
                 return fail(name + ": relocation in " + target.name +
@@ -575,8 +575,7 @@ std::expected<shared_library, std::string> read_elf_shared(std::span<const u8> b
         headers[s] = {static_cast<u32>(r.read(base + 4, 4)), r.read(base + 24, 8),
                       r.read(base + 32, 8), static_cast<u32>(r.read(base + 40, 4)),
                       static_cast<u32>(r.read(base + 44, 4))};
-        if (headers[s].type != elf::sht_nobits &&
-            !r.in_range(headers[s].offset, headers[s].size)) {
+        if (headers[s].type != elf::sht_nobits && !r.in_range(headers[s].offset, headers[s].size)) {
             return fail(name + ": section " + std::to_string(s) + " is outside the file");
         }
     }
@@ -603,8 +602,8 @@ std::expected<shared_library, std::string> read_elf_shared(std::span<const u8> b
                 break;
             }
             if (tag == 14) { // DT_SONAME
-                out.soname = r.string_at(dynstr.offset, dynstr.size,
-                                         r.read(dynamic->offset + at + 8, 8));
+                out.soname =
+                    r.string_at(dynstr.offset, dynstr.size, r.read(dynamic->offset + at + 8, 8));
             }
         }
     }

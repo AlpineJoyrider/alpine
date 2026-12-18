@@ -55,8 +55,8 @@ std::expected<void, std::string> patch_aarch64(std::vector<u8>& bytes, usize at,
     switch (kind) {
     case obj::reloc_kind::page21:
     case obj::reloc_kind::got_page21: {
-        i64 pages = (static_cast<i64>(value & ~u64{0xfff}) - static_cast<i64>(place & ~u64{0xfff})) /
-                    4096;
+        i64 pages =
+            (static_cast<i64>(value & ~u64{0xfff}) - static_cast<i64>(place & ~u64{0xfff})) / 4096;
         if (pages < -(i64{1} << 20) || pages >= (i64{1} << 20)) {
             return fail("adrp target out of range");
         }
