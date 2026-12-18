@@ -121,6 +121,13 @@ void lower_frame(mir::function& f) {
         prologue.push_back(
             make(op::sub, {operand::use_def_reg(rsp, 8), operand::immediate(frame_size, 8)}));
     }
+    if (f.stack_alignment() > 16) {
+        // Outgoing arguments need more than the 16 bytes the ABI keeps: rbp still reaches the
+        // frame, and the epilogue restores rsp from it.
+        prologue.push_back(
+            make(op::and_, {operand::use_def_reg(rsp, 8),
+                            operand::immediate(-static_cast<i64>(f.stack_alignment()), 4)}));
+    }
     auto& entry = f.blocks().front().instrs;
     entry.insert(entry.begin(), prologue.begin(), prologue.end());
 
@@ -139,7 +146,7 @@ void lower_frame(mir::function& f) {
         std::vector<mir::instr> rewritten;
         for (mir::instr& i : b.instrs) {
             auto o = static_cast<op>(i.op);
-            if (ymm && (o == op::ret || o == op::call)) {
+            if (ymm && (o == op::ret || o == op::call) && i.cond != ymm_marker) {
                 rewritten.push_back(make(op::vzeroupper, {}));
             }
             if (o == op::ret) {
@@ -147,7 +154,7 @@ void lower_frame(mir::function& f) {
                     rewritten.push_back(
                         make(op::mov, {operand::def_reg(rsp, 8), operand::use_reg(rbp, 8)}));
                 } else {
-                    if (frame_size != 0) {
+                    if (frame_size != 0 || f.stack_alignment() > 16) {
                         mir::memory m;
                         m.base = rbp;
                         m.disp = static_cast<i32>(-pushed);

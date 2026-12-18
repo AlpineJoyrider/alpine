@@ -80,10 +80,10 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
   # C ABI cross-tests against the system C compiler, when there is one.
   find_program(ALPINE_TEST_CC NAMES cc gcc clang)
   if(ALPINE_TEST_CC)
-    foreach(abi_name IN ITEMS structs variadic cpu_has vectors halves quads)
+    foreach(abi_name IN ITEMS structs variadic cpu_has vectors halves quads wide_vectors)
       # Half and f128 arithmetic call the float runtime, which an archive carries along.
       set(abi_emit obj)
-      if(abi_name STREQUAL "halves" OR abi_name STREQUAL "quads")
+      if(abi_name MATCHES "^(halves|quads|wide_vectors)$")
         set(abi_emit lib)
       endif()
       foreach(level IN ITEMS O0 O1 O2)
@@ -105,6 +105,26 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
       endforeach()
     endforeach()
+    # 256-bit vectors in ymm registers, when this machine can run AVX2 code.
+    if(EXISTS /proc/cpuinfo)
+      file(READ /proc/cpuinfo cpu_info)
+      if(cpu_info MATCHES " avx2 " AND cpu_info MATCHES " f16c ")
+        foreach(level IN ITEMS O0 O2)
+          add_test(NAME abi/wide_vectors_avx2_${level}
+                   COMMAND ${CMAKE_COMMAND}
+                           -DALPINE=$<TARGET_FILE:alpine_cli>
+                           -DCC=${ALPINE_TEST_CC}
+                           "-DCC_ARGS=-mavx2;-mf16c;-Wno-psabi"
+                           -DMARCH=x86-64-v3
+                           -DEMIT=lib
+                           -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/abi/wide_vectors.hil
+                           -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/wide_vectors_main.c
+                           -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_wide_vectors_avx2_${level}
+                           -DOPT=-${level}
+                           -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
+        endforeach()
+      endif()
+    endif()
     if(EXISTS /lib64/ld-linux-x86-64.so.2)
       add_test(NAME cli/shared_library
                COMMAND ${CMAKE_COMMAND}
@@ -182,10 +202,10 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
     if(ALPINE_TEST_AARCH64_CC)
       # Static, so that qemu needs no AArch64 dynamic loader.
-      foreach(abi_name IN ITEMS structs variadic halves vectors quads)
+      foreach(abi_name IN ITEMS structs variadic halves vectors quads wide_vectors)
         # f128 arithmetic calls the float runtime, which an archive carries along.
         set(abi_emit obj)
-        if(abi_name STREQUAL "quads")
+        if(abi_name MATCHES "^(quads|wide_vectors)$")
           set(abi_emit lib)
         endif()
         foreach(level IN ITEMS O0 O1 O2)

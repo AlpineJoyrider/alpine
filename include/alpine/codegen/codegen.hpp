@@ -31,12 +31,18 @@ struct vector_rules {
     std::function<bool(const lil::type*)> in_register;
     /// Whether the calling convention passes vector type t to and from functions.
     std::function<bool(const lil::type*)> passable;
+    /// For a vector type t that passable rejects, the type the C calling convention passes it
+    /// as (the same bytes, in the same registers or memory as a C compiler's vector of that
+    /// size), or nullptr when C has no such vector. Optional.
+    std::function<const lil::type*(const lil::type*)> c_type;
 };
 
 /// Rewrites every value of a vector type the backend does not keep in a register into one
-/// scalar value per lane, and internal functions that pass or return vectors the calling
-/// convention cannot pass to pass arrays of the lanes instead. Fails for such vectors passed
-/// to or from functions other modules can call. Returns the number of instructions rewritten.
+/// scalar value per lane, and functions that pass or return vectors the calling convention
+/// cannot pass to pass them as their C type instead (vector_rules::c_type), or, for internal
+/// functions when there is none, as arrays of the lanes. Fails for vectors with no C type
+/// passed to or from functions other modules can call. Returns the number of instructions
+/// rewritten.
 std::expected<usize, std::string> scalarize_vectors(lil::module& m, const vector_rules& rules);
 
 /// Rewrites one element-wise instruction on vectors (arithmetic, a compare, a cast or a

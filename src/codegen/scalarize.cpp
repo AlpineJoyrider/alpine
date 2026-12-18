@@ -68,10 +68,26 @@ private:
                std::ranges::any_of(signature->params(),
                                    [this](const lil::type* p) { return unpassable(p); });
     }
-    /// The array an unpassable vector travels as.
+    /// The type C passes an unpassable vector as, if there is one.
+    const lil::type* c_type(const lil::type* t) const {
+        return rules_.c_type ? rules_.c_type(t) : nullptr;
+    }
+    /// Whether every unpassable vector in signature has a C type.
+    bool c_passes(const lil::type* signature) const {
+        auto ok = [this](const lil::type* t) { return !unpassable(t) || c_type(t) != nullptr; };
+        return ok(signature->return_type()) && std::ranges::all_of(signature->params(), ok);
+    }
+    /// The type an unpassable vector travels as: its C type, or an array of its lanes.
     const lil::type* carrier(const lil::type* t) const {
+        if (const lil::type* c = c_type(t)) {
+            return c;
+        }
         const lil::type* e = t->element()->is_bool() ? types_.i8() : t->element();
         return types_.array(e, t->count());
+    }
+    /// The type and size of a lane of t in memory (i1 lanes take a byte each).
+    const lil::type* lane_type(const lil::type* t) const {
+        return t->element()->is_bool() ? types_.i8() : t->element();
     }
     const lil::type* carried_signature(const lil::type* s) const {
         std::vector<const lil::type*> params;
@@ -118,7 +134,9 @@ private:
 
     std::expected<void, std::string> convert_signature(lil::function& f) {
         const lil::type* old = f.signature();
-        if (f.linkage() != lil::linkage::internal || !only_called(f) || address_in_globals(f)) {
+        bool c_compatible = c_passes(old);
+        if (!c_compatible &&
+            (f.linkage() != lil::linkage::internal || !only_called(f) || address_in_globals(f))) {
             const lil::type* bad = unpassable(old->return_type()) ? old->return_type() : nullptr;
             for (const lil::type* p : old->params()) {
                 bad = bad != nullptr ? bad : (unpassable(p) ? p : nullptr);
@@ -422,7 +440,16 @@ private:
         lil::value* callee = i.callee();
         auto* f = callee->kind() == lil::value_kind::function ? static_cast<lil::function*>(callee)
                                                               : nullptr;
-        if (f == nullptr || !converted_.contains(f)) {
+        bool carried = f != nullptr && converted_.contains(f);
+        if (!carried && c_passes(i.aux_type())) {
+            // A declaration or a pointer: the call passes C types, as every definition does.
+            bool any = unpassable(i.ty());
+            for (usize n = 0; n < i.call_arg_count(); ++n) {
+                any = any || unpassable(i.call_arg(n)->ty());
+            }
+            carried = any;
+        }
+        if (!carried) {
             const lil::type* bad = illegal(i.ty()) ? i.ty() : nullptr;
             for (usize n = 0; n < i.call_arg_count(); ++n) {
                 bad = bad != nullptr
@@ -620,14 +647,14 @@ private:
         u64 align = layout_.alignment(c);
         if (illegal(t)) {
             lane_list lanes = lanes_of(v);
-            u64 size = layout_.store_size(c->element());
+            const lil::type* e = lane_type(t);
+            u64 size = layout_.store_size(e);
             for (usize n = 0; n < lanes.size(); ++n) {
                 lil::value* lane = lanes[n];
                 if (t->element()->is_bool()) {
                     lane = b_.cast(lil::opcode::zext, lane, types_.i8());
                 }
-                b_.store(lane, at(slot, n * size),
-                         std::min(align, layout_.alignment(c->element())));
+                b_.store(lane, at(slot, n * size), std::min(align, layout_.alignment(e)));
             }
         } else {
             b_.store(v, slot, 16);
@@ -643,7 +670,7 @@ private:
         if (!illegal(t)) {
             return {b_.load(t, slot, 16)};
         }
-        const lil::type* e = c->ty()->element();
+        const lil::type* e = lane_type(t);
         u64 size = layout_.store_size(e);
         lane_list lanes;
         for (usize n = 0; n < t->count(); ++n) {

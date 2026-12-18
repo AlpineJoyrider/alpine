@@ -529,13 +529,6 @@ private:
         high_.clear();
         blocks_.clear();
         fused_branch_ = nullptr;
-        // vzeroupper before calls and returns would clear the high half of a ymm argument
-        // or result, and the ABI for them is not settled here.
-        for (const lil::argument* a : f.args()) {
-            if (ymm_type(a->ty())) {
-                return fail("256-bit vector arguments are not supported");
-            }
-        }
 
         for (const lil::basic_block& b : f.blocks()) {
             blocks_[&b] = fn_->add_block(b.name().empty() ? "bb" + std::to_string(blocks_.size())
@@ -596,18 +589,22 @@ private:
                 }
                 high_[a] = hi;
             } else if (is_whole_xmm(a->ty())) {
+                // 16 or 32 bytes (ymm, with AVX2): one register, or the stack aligned to its
+                // size.
+                u8 bytes = is_f128(a->ty()) ? 16 : vector_size(a->ty());
                 if (next_float >= std::size(float_argument_registers)) {
-                    // 16 bytes, 16-byte aligned on the stack.
-                    next_stack += next_stack % 2;
-                    emit(make(op::movups,
-                              {def(v, 16), mem(rbp, static_cast<i32>(16 + 8 * next_stack), 16)}));
-                    next_stack += 2;
+                    usize slots = bytes / 8;
+                    next_stack = round_up(next_stack, slots);
+                    emit(
+                        make(op::movups, {def(v, bytes),
+                                          mem(rbp, static_cast<i32>(16 + 8 * next_stack), bytes)}));
+                    next_stack += slots;
                     values_[a] = v;
                     continue;
                 }
-                emit(make(
-                    op::movups,
-                    {def(v, 16), operand::use_reg(float_argument_registers[next_float++], 16)}));
+                emit(make(op::movups,
+                          {def(v, bytes),
+                           operand::use_reg(float_argument_registers[next_float++], bytes)}));
             } else if (is_sse_float(a->ty()) && next_float < std::size(float_argument_registers)) {
                 u8 size = float_size(a->ty());
                 emit(make(op::movq,
@@ -2312,16 +2309,11 @@ private:
         }
         std::vector<reg> args;
         std::vector<reg> highs; // the high halves of wide arguments, or no_reg
-        if (ymm_type(i.ty())) {
-            return fail("256-bit vector results are not supported");
-        }
+        bool carries_ymm = ymm_type(i.ty());
         for (usize a = 0; a < i.call_arg_count(); ++a) {
             const lil::type* t = i.call_arg(a)->ty();
             if (auto r = check_type(t); !r) {
                 return r;
-            }
-            if (ymm_type(t)) {
-                return fail("256-bit vector arguments are not supported");
             }
             if (is_wide(t)) {
                 auto w = wide(i.call_arg(a));
@@ -2401,15 +2393,21 @@ private:
                     }
                 }
             } else if (is_whole_xmm(t)) {
+                u8 bytes = is_f128(t) ? 16 : vector_size(t);
+                if (bytes == 32) {
+                    carries_ymm = true;
+                }
                 if (next_float >= std::size(float_argument_registers)) {
-                    next_stack += next_stack % 2;
-                    emit(make(op::movups,
-                              {mem(rsp, static_cast<i32>(8 * next_stack), 16), use(args[a], 16)}));
-                    next_stack += 2;
+                    usize slots = bytes / 8;
+                    next_stack = round_up(next_stack, slots);
+                    fn_->require_stack_alignment(bytes);
+                    emit(make(op::movups, {mem(rsp, static_cast<i32>(8 * next_stack), bytes),
+                                           use(args[a], bytes)}));
+                    next_stack += slots;
                     continue;
                 }
                 reg x = float_argument_registers[next_float++];
-                emit(make(op::movups, {operand::def_reg(x, 16), use(args[a], 16)}));
+                emit(make(op::movups, {operand::def_reg(x, bytes), use(args[a], bytes)}));
                 call.implicit_uses.push_back(x);
             } else if (is_sse_float(t) && next_float < std::size(float_argument_registers)) {
                 reg x = float_argument_registers[next_float++];
@@ -2437,6 +2435,9 @@ private:
         call.implicit_defs = {rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11};
         for (u8 n = 0; n < 16; ++n) {
             call.implicit_defs.push_back(xmm(n));
+        }
+        if (carries_ymm) {
+            call.cond = ymm_marker;
         }
         emit(std::move(call));
         if (!i.ty()->is_void()) {
@@ -2469,8 +2470,9 @@ private:
                 }
                 values_[&i] = result_address;
             } else if (is_whole_xmm(i.ty())) {
-                reg r = fresh_vector();
-                emit(make(op::movups, {def(r, 16), operand::use_reg(xmm(0), 16)}));
+                u8 bytes = is_f128(i.ty()) ? 16 : vector_size(i.ty());
+                reg r = fresh_vector(bytes);
+                emit(make(op::movups, {def(r, bytes), operand::use_reg(xmm(0), bytes)}));
                 values_[&i] = r;
             } else if (is_sse_float(i.ty())) {
                 values_[&i] = from_xmm(0, float_size(i.ty()));
@@ -2536,9 +2538,6 @@ private:
         switch (i.op()) {
         case lil::opcode::ret: {
             mir::instr ret = make(op::ret, {});
-            if (i.operand_count() == 1 && ymm_type(i.operand(0)->ty())) {
-                return fail("256-bit vector results are not supported");
-            }
             if (i.operand_count() == 1 && i.operand(0)->ty()->is_aggregate()) {
                 const lil::type* t = i.operand(0)->ty();
                 auto v = value_reg(i.operand(0));
@@ -2570,7 +2569,9 @@ private:
                 }
                 const lil::type* t = i.operand(0)->ty();
                 if (is_whole_xmm(t)) {
-                    emit(make(op::movups, {operand::def_reg(xmm(0), 16), use(*v, 16)}));
+                    u8 bytes = is_f128(t) ? 16 : vector_size(t);
+                    emit(make(op::movups, {operand::def_reg(xmm(0), bytes), use(*v, bytes)}));
+                    ret.cond = bytes == 32 ? ymm_marker : 0;
                     ret.implicit_uses.push_back(xmm(0));
                 } else if (is_sse_float(t)) {
                     to_xmm(0, *v, float_size(t));

@@ -185,10 +185,29 @@ const mir::register_target& registers() {
 }
 
 std::expected<usize, std::string> scalarize_vectors(lil::module& m) {
+    lil::type_table& types = m.types();
+    const lil::data_layout& layout = m.layout();
+    // As GCC passes vector_size types under AAPCS64: 8 bytes in a d register, 16 in a q
+    // register, and bigger ones as composites of more than 16 bytes, by reference to a copy.
+    // i1 lanes have no C type.
+    auto c_type = [&types, &layout](const lil::type* t) -> const lil::type* {
+        u64 size = layout.store_size(t);
+        if (t->element()->is_bool() || size % 8 != 0 || size == 0) {
+            return nullptr;
+        }
+        if (size == 8) {
+            return types.floating(float_format::f64);
+        }
+        if (size == 16) {
+            return types.vector(types.i64(), 2);
+        }
+        return types.array(types.i64(), size / 8);
+    };
     codegen::vector_rules rules{
         "AArch64",
         [](const lil::type* t) { return is_legal_vector(t); },
         [](const lil::type* t) { return is_legal_vector(t); },
+        c_type,
     };
     return codegen::scalarize_vectors(m, rules);
 }
