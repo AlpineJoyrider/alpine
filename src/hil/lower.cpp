@@ -1095,7 +1095,7 @@ private:
     /// save area while integer (or float) registers remain, then from the overflow area.
     /// Arguments were promoted when passed, so a narrow integer reads its i32 and an f32 its
     /// f64.
-    lil::value* va_arg(const intrinsic_expr& i) {
+    lil::value* lower_va_arg(const intrinsic_expr& i) {
         const type* t = representation(i.ty);
         lil::value* list = address(i.args[0]);
         bool is_float = t->is_float();
@@ -1600,7 +1600,7 @@ private:
                 address(i.args[0]); // nothing to release on SysV x86-64
                 return nullptr;
             case intrinsic_kind::va_arg:
-                return va_arg(i);
+                return lower_va_arg(i);
             case intrinsic_kind::cpu_has:
                 return cpu_has(i.args[0]->as<name_expr>().name);
             default:
