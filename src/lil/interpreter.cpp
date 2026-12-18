@@ -1,5 +1,8 @@
 #include "alpine/lil/interpreter.hpp"
 
+#include "alpine/context.hpp"
+#include "alpine/lil/parser.hpp"
+
 #include <algorithm>
 #include <array>
 
@@ -104,6 +107,72 @@ bool is_f32(const type* t) {
 /// two bits.
 bool is_supported_float(const type* t) {
     return t->is_float() && t->float_kind() != float_format::f128;
+}
+
+bool is_f128(const type* t) {
+    return t->is_float() && t->float_kind() == float_format::f128;
+}
+
+bool is_f128_nan(const apint& bits) {
+    apint magnitude = bits.shl(1).lshr(1);
+    return apint(128, 0x7fff).shl(112).ult(magnitude);
+}
+
+/// The fraction and exponent bits of a format, as the f128 runtime takes them.
+std::pair<i64, i64> format_fields(const type* t) {
+    switch (t->float_kind()) {
+    case float_format::f16:
+        return {10, 5};
+    case float_format::bf16:
+        return {7, 8};
+    case float_format::f32:
+        return {23, 8};
+    case float_format::f64:
+        return {52, 11};
+    case float_format::f128:
+        return {112, 15};
+    }
+    return {0, 0};
+}
+
+/// Whether a predicate holds for an order from alpine_rt_f128_cmp: 0 equal, 1 less, 2 greater,
+/// 3 unordered.
+bool predicate_holds(float_predicate p, u64 order) {
+    bool eq = order == 0;
+    bool lt = order == 1;
+    bool gt = order == 2;
+    bool un = order == 3;
+    switch (p) {
+    case float_predicate::oeq:
+        return eq;
+    case float_predicate::olt:
+        return lt;
+    case float_predicate::ogt:
+        return gt;
+    case float_predicate::ole:
+        return eq || lt;
+    case float_predicate::oge:
+        return eq || gt;
+    case float_predicate::one:
+        return lt || gt;
+    case float_predicate::ord:
+        return !un;
+    case float_predicate::ueq:
+        return un || eq;
+    case float_predicate::ult:
+        return un || lt;
+    case float_predicate::ugt:
+        return un || gt;
+    case float_predicate::ule:
+        return !gt;
+    case float_predicate::uge:
+        return !lt;
+    case float_predicate::une:
+        return !eq;
+    case float_predicate::uno:
+        return un;
+    }
+    return false;
 }
 
 double to_double(const type* t, const apint& bits) {
@@ -328,6 +397,161 @@ interpreter::interpreter(const module& m, interpreter_options options)
 
 interpreter::~interpreter() = default;
 
+} // namespace alpine::lil
+
+namespace alpine::codegen {
+extern const std::string_view float_runtime_text;
+} // namespace alpine::codegen
+
+namespace alpine::lil {
+
+struct interpreter::f128_runtime {
+    context ctx;
+    source_manager sources;
+    std::unique_ptr<module> m;
+    std::unique_ptr<interpreter> run;
+};
+
+std::expected<apint, std::string> interpreter::call_f128(std::string_view name,
+                                                         std::vector<rt_value> args) {
+    if (f128_ == nullptr) {
+        auto rt = std::make_unique<f128_runtime>();
+        diagnostic_engine diags(&rt->sources);
+        u32 file =
+            rt->sources.add_buffer("alpine-rt-float.lil", std::string(codegen::float_runtime_text));
+        rt->m = parse(rt->ctx, rt->sources, file, diags);
+        if (rt->m == nullptr) {
+            return fail("the float runtime does not parse:\n" + diags.render());
+        }
+        rt->run = std::make_unique<interpreter>(*rt->m);
+        f128_ = std::move(rt);
+    }
+    const function* f = f128_->m->find_function("alpine_rt_f128_" + std::string(name));
+    if (f == nullptr) {
+        return fail("the float runtime has no alpine_rt_f128_" + std::string(name));
+    }
+    auto r = f128_->run->call(*f, args);
+    if (!r) {
+        return std::unexpected(r.error());
+    }
+    return r->bits;
+}
+
+std::expected<rt_value, std::string> interpreter::compute_f128(const instruction& i, const type* t,
+                                                               const type* from,
+                                                               const std::vector<rt_value>& ops) {
+    auto wide = [](const apint& v) { return rt_value::of(v.zext_or_trunc(128)); };
+    auto i64_value = [](i64 v) { return rt_value::of(apint(64, static_cast<u64>(v))); };
+    auto flagged = [&](const apint& r) {
+        bool nan = is_f128_nan(r);
+        for (const rt_value& v : ops) {
+            nan = nan || is_f128_nan(v.bits);
+        }
+        if (i.has_flag(flag::nnan) && nan) {
+            return rt_value::poisoned(128);
+        }
+        return rt_value::of(r);
+    };
+    switch (i.op()) {
+    case opcode::fadd:
+    case opcode::fsub:
+    case opcode::fmul:
+    case opcode::fdiv:
+    case opcode::frem: {
+        std::string_view name = i.op() == opcode::fadd   ? "add"
+                                : i.op() == opcode::fsub ? "sub"
+                                : i.op() == opcode::fmul ? "mul"
+                                : i.op() == opcode::fdiv ? "div"
+                                                         : "rem";
+        auto r = call_f128(name, {ops[0], ops[1]});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return flagged(*r);
+    }
+    case opcode::fneg:
+        return rt_value::of(ops[0].bits.bit_xor(apint(128, 1).shl(127)));
+    case opcode::fcmp: {
+        auto r = call_f128("cmp", {ops[0], ops[1]});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return rt_value::of(apint(1, predicate_holds(i.float_pred(), r->low_u64()) ? 1 : 0));
+    }
+    case opcode::fpext: {
+        auto [fraction, exponent] = format_fields(from);
+        auto r = call_f128("extend", {wide(ops[0].bits), i64_value(fraction), i64_value(exponent)});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return rt_value::of(*r);
+    }
+    case opcode::fptrunc: {
+        auto [fraction, exponent] = format_fields(t);
+        auto r = call_f128("truncate", {ops[0], i64_value(fraction), i64_value(exponent)});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return rt_value::of(r->trunc(t->scalar_bits()));
+    }
+    case opcode::sitofp:
+    case opcode::uitofp: {
+        if (from->integer_width() > 128) {
+            break;
+        }
+        bool is_signed = i.op() == opcode::sitofp;
+        const apint& v = ops[0].bits;
+        apint x = v.width() == 128 ? v : is_signed ? v.sext(128) : v.zext(128);
+        auto r = call_f128("from_int", {rt_value::of(x), rt_value::of(apint(1, is_signed))});
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        return rt_value::of(*r);
+    }
+    case opcode::fptosi:
+    case opcode::fptoui: {
+        u32 to_bits = t->integer_width();
+        if (to_bits > 128) {
+            break;
+        }
+        bool is_signed = i.op() == opcode::fptosi;
+        // Out of range or NaN is poison, as for every other format; the runtime saturates.
+        const apint& x = ops[0].bits;
+        if (is_f128_nan(x)) {
+            return rt_value::poisoned(to_bits);
+        }
+        bool negative = x.lshr(127).low_u64() != 0;
+        i64 e = static_cast<i64>(x.lshr(112).low_u64() & 0x7fff) - 16383;
+        auto low = call_f128("to_int", {ops[0], rt_value::of(apint(1, is_signed))});
+        if (!low) {
+            return std::unexpected(low.error());
+        }
+        apint r = low->trunc(to_bits);
+        i64 n = to_bits;
+        bool in_range = e < 0;
+        if (!in_range && !is_signed) {
+            in_range = !negative && e < n;
+        } else if (!in_range) {
+            in_range = e < n - 1;
+            if (e == n - 1 && negative) {
+                // Only -2^(n-1) itself: no integer bits below the leading one.
+                u32 integer_fraction_bits = static_cast<u32>(std::min<i64>(e, 112));
+                apint fraction = x.shl(16).lshr(16);
+                in_range = fraction.lshr(112 - integer_fraction_bits).is_zero();
+            }
+        }
+        if (!in_range) {
+            return rt_value::poisoned(to_bits);
+        }
+        return rt_value::of(r);
+    }
+    default:
+        break;
+    }
+    return fail("the interpreter does not support " + std::string(opcode_name(i.op())) + " on " +
+                from->to_string() + " yet");
+}
+
 void interpreter::register_external(std::string_view name, external_function fn) {
     externals_[std::string(name)] = std::move(fn);
 }
@@ -462,9 +686,6 @@ std::expected<rt_value, std::string> interpreter::load(const type* t, u64 addres
         }
         return v;
     }
-    if (t->is_float() && !is_supported_float(t)) {
-        return fail("the interpreter does not support loading " + t->to_string() + " yet");
-    }
     u64 size = layout.store_size(t);
     u64 required = align != 0 ? align : layout.alignment(t);
     if (address % required != 0) {
@@ -548,9 +769,6 @@ std::expected<void, std::string> interpreter::store(const type* t, const rt_valu
             }
         }
         return {};
-    }
-    if (t->is_float() && !is_supported_float(t)) {
-        return fail("the interpreter does not support storing " + t->to_string() + " yet");
     }
     u64 size = layout.store_size(t);
     u64 required = align != 0 ? align : layout.alignment(t);
@@ -922,6 +1140,9 @@ std::expected<rt_value, std::string> interpreter::compute(const instruction& i, 
     }
     case opcode_category::float_binary:
     case opcode_category::float_unary: {
+        if (is_f128(t) && !any_poison()) {
+            return compute_f128(i, t, from, ops);
+        }
         if (!is_supported_float(t)) {
             return fail("the interpreter does not support " + t->to_string() + " arithmetic yet");
         }
@@ -973,6 +1194,9 @@ std::expected<rt_value, std::string> interpreter::compute(const instruction& i, 
         return rt_value::of(apint(1, compare_int(i.int_pred(), ops[0].bits, ops[1].bits) ? 1 : 0));
     case opcode_category::float_compare: {
         const type* operand = from;
+        if (is_f128(operand) && !any_poison()) {
+            return compute_f128(i, t, from, ops);
+        }
         if (!is_supported_float(operand)) {
             return fail("the interpreter does not support comparing " + operand->to_string() +
                         " yet");
@@ -990,6 +1214,9 @@ std::expected<rt_value, std::string> interpreter::compute(const instruction& i, 
             return rt_value::poisoned(to_bits);
         }
         const apint& v = ops[0].bits;
+        if (i.op() != opcode::bitcast && (is_f128(t) || is_f128(from))) {
+            return compute_f128(i, t, from, ops);
+        }
         switch (i.op()) {
         case opcode::trunc:
             return rt_value::of(v.trunc(to_bits));

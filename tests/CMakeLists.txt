@@ -175,7 +175,12 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
     if(ALPINE_TEST_AARCH64_CC)
       # Static, so that qemu needs no AArch64 dynamic loader.
-      foreach(abi_name IN ITEMS structs variadic halves vectors)
+      foreach(abi_name IN ITEMS structs variadic halves vectors quads)
+        # f128 arithmetic calls the float runtime, which an archive carries along.
+        set(abi_emit obj)
+        if(abi_name STREQUAL "quads")
+          set(abi_emit lib)
+        endif()
         foreach(level IN ITEMS O0 O1 O2)
           set(opt_flag -${level})
           if(level STREQUAL "O0")
@@ -192,6 +197,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                            -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/${abi_name}_main.c
                            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_aarch64_${abi_name}_${level}
                            -DOPT=${opt_flag}
+                           -DEMIT=${abi_emit}
                            -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
         endforeach()
       endforeach()

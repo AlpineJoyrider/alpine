@@ -363,8 +363,12 @@ O1 one above without the x86-specific steps: `aarch64::select_instructions`, the
 - `aarch64::linux_runtime` provides `_start` and the same `alpine_rt_*` system call wrappers as
   on x86-64, through `svc #0`.
 
-Not yet: f128 is reported as unsupported, and there is no AArch64-specific peephole pass,
-scheduler or outliner.
+- `f128` lives in q registers, whole, as vectors do; its arithmetic is already calls to the
+  float runtime (see below). Constants are built like vector constants, and bitcasts to and
+  from `i128` move the halves with `umov` and `dup`/`ins`. Structs of up to four `f128` are
+  homogeneous aggregates; `tests/abi/quads.hil` checks this against GCC's `long double`.
+
+Not yet: there is no AArch64-specific peephole pass, scheduler or outliner.
 
 ## Alpine assembly (provisional)
 
@@ -503,6 +507,20 @@ runs) turns them into calls, and `codegen::link_executable` links the float runt
 - `alpine_rt_fmod(f64, f64) -> f64` for `frem` of every format (f32, f16 and bf16 widen to f64
   and narrow back, which is exact, as the remainder is). It divides the significands bit by
   bit, as musl's `fmod` does.
+- `f128` arithmetic, compares and conversions, on the bits as `i128`, between bitcasts, so
+  that `f128` values still move, load, store and cross calls as `f128` (AAPCS64 passes them in
+  q registers, like C's `long double`). `alpine_rt_f128_add`, `_sub`, `_mul`, `_div` and `_rem`
+  take and return the bits; `_cmp` returns 0 (equal), 1 (less), 2 (greater) or 3 (unordered),
+  which a predicate tests as a 4-bit mask; `_extend(x, fraction bits, exponent bits)` and
+  `_truncate` convert from and to the other binary formats; `_from_int(x, signed)` and
+  `_to_int(x, signed)` convert from and to `i128` (saturating; narrower integers are extended
+  or truncated around them). Results round to nearest even, honor subnormals, and give the
+  default NaN `0x7fff8000...0` for an invalid operation, as AArch64 does; a NaN operand comes
+  back quieted. Vector `f128` operations go lane by lane. The interpreter runs this same
+  runtime in a nested interpreter, so it agrees with compiled code bit for bit, and it agrees
+  with GCC's `__float128` (checked on hundreds of thousands of random operands).
+- `alpine build --emit=lib` adds the compiled float runtime to the archive when the code calls
+  it, so that a C linker can resolve the calls; `--emit=obj` leaves them to the final link.
 
 ### Memory checks (safety=full)
 

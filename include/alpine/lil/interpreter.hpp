@@ -35,8 +35,9 @@ struct interpreter_options {
 /// misaligned and use-after-free accesses, branching on poison, division by zero, and
 /// reaching 'trap' or 'unreachable' all stop execution with an error.
 ///
-/// Supports integers of any width, pointers, f32 and f64, and vectors of them. The f16, bf16
-/// and f128 formats are reported as unsupported for now.
+/// Supports integers of any width, pointers, every float format, and vectors of them. f128
+/// arithmetic runs the code generator's f128 runtime (float_runtime.lil) in a nested
+/// interpreter, so it gives the same bits as compiled code.
 class interpreter {
 public:
     using external_function = std::function<std::expected<rt_value, std::string>(
@@ -64,6 +65,14 @@ public:
 private:
     struct allocation;
     struct frame;
+    struct f128_runtime;
+
+    /// Calls alpine_rt_f128_<name> of the float runtime, parsed on first use.
+    std::expected<apint, std::string> call_f128(std::string_view name, std::vector<rt_value> args);
+    /// An f128 operation done as the code generator lowers it (lower_float_operations).
+    std::expected<rt_value, std::string> compute_f128(const instruction& i, const type* t,
+                                                      const type* from,
+                                                      const std::vector<rt_value>& ops);
 
     /// call_signature: the call site's signature, which gives the types of a variadic
     /// function's extra arguments.
@@ -100,6 +109,7 @@ private:
     std::unordered_map<const global_value*, u64> addresses_;
     std::unordered_map<u64, const function*> functions_by_address_;
     std::unordered_map<std::string, external_function> externals_;
+    std::unique_ptr<f128_runtime> f128_;
 };
 
 } // namespace alpine::lil

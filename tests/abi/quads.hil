@@ -1,0 +1,28 @@
+// f128 under AAPCS64, checked against GCC's long double (IEEE binary128 on AArch64 Linux):
+// quads travel in q registers, past the eighth on the stack, and structs of up to four of them
+// as homogeneous aggregates. Arithmetic is Alpine's float runtime, which the archive carries.
+
+struct Q2 { f128 a; f128 b; }
+struct Mix { f128 q; i64 n; }          // not homogeneous: in memory, by reference
+
+extern f128 c_quad(f128 x, i32 n, f128 y);
+
+export f128 fma_q(f128 a, f128 b, f128 c) { return a * b + c; }
+export Q2 swap_q2(Q2 s) { return Q2{s.b, s.a}; }
+export Mix mix(Mix m) { return Mix{m.q / 4.0, m.n + 1}; }
+export f64 narrow(f128 q) { return q as f64; }
+export f128 widen(f64 d, f32 s) { return d as f128 + s as f128; }
+export i64 to_int(f128 q) { return q as i64; }
+export f128 many(f128 a, f128 b, f128 c, f128 d, f128 e, f128 f, f128 g, f128 h, f128 i,
+                 f128 j) {
+    return a + b + c + d + e + f + g + h + i - j;
+}
+export bool less(f128 a, f128 b) { return a < b; }
+
+// Returns 0, or the number of the first check that failed.
+export i32 call_c() {
+    f128 one = 1.0;
+    f128 third = one / 3.0;
+    if (c_quad(third, 3, 0.5) != third * 3.0 + 0.5) { return 1; }
+    return 0;
+}

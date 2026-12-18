@@ -267,8 +267,8 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   with AVX2, `-march=x86-64-v3`) in one register and splits other shapes into their lanes. A
   function other modules can call (`export` or `extern`) cannot take or return a vector of
   another shape, or a 256-bit one, because the C calling convention has no rule for it; pass a
-  pointer instead. The AArch64 backend splits every vector into lanes for now, so there
-  no exported function can take or return a vector.
+  pointer instead. The AArch64 backend keeps 128-bit vectors in one q register, with the same
+  rule for other shapes.
 
 ### Conversions
 

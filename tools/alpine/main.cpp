@@ -601,6 +601,16 @@ int build_command(const std::vector<std::string>& args) {
             }
             members.push_back({std::filesystem::path(path).filename().string(), std::move(*bytes)});
         }
+        // The float runtime goes along, so that any linker can resolve its calls.
+        std::span<const obj::object_file> compiled(&*object, 1);
+        if (codegen::needs_float_runtime(compiled)) {
+            auto runtime = codegen::float_runtime(compiled);
+            if (!runtime) {
+                std::fprintf(stderr, "alpine: %s\n", runtime.error().c_str());
+                return 1;
+            }
+            members.push_back({"alpine-rt-float.o", obj::write_elf_relocatable(*runtime)});
+        }
         return write_file(output, obj::write_archive(members), false) ? 0 : 1;
     }
     std::vector<obj::object_file> inputs{std::move(*object)};

@@ -67,11 +67,21 @@ u32 value_width(const lil::type* t) {
     return t->is_pointer() ? 64 : t->integer_width();
 }
 
-/// f16, bf16, f32 and f64 live in floating-point registers; f128 is not supported. A 16-bit
+/// f16, bf16, f32 and f64 live in floating-point registers; f128 lives in q registers. A 16-bit
 /// float sits in the low half of the register with zeros above it (as h-register writes and
 /// 32-bit fmov leave it), and is computed with in single precision.
 bool is_hw_float(const lil::type* t) {
     return t->is_float() && t->float_kind() != float_format::f128;
+}
+
+bool is_f128(const lil::type* t) {
+    return t->is_float() && t->float_kind() == float_format::f128;
+}
+
+/// Values held whole in a q register: 128-bit vectors and f128 (which only moves here: its
+/// arithmetic is already calls to the float runtime).
+bool is_q(const lil::type* t) {
+    return t->is_vector() || is_f128(t);
 }
 
 /// f16 or bf16.
@@ -97,10 +107,10 @@ u8 float_size(const lil::type* t) {
 /// The bytes of the register a scalar or vector value moves in: 16 for a vector, a float's
 /// size, else 8.
 u8 register_size(const lil::type* t) {
-    return t->is_vector() ? 16 : is_hw_float(t) ? float_size(t) : 8;
+    return is_q(t) ? 16 : is_hw_float(t) ? float_size(t) : 8;
 }
 
-/// Leaves the backend can pass: integers up to 128 bits, pointers, f32 and f64.
+/// Leaves the backend can pass: integers up to 128 bits, pointers and floats.
 bool supported_leaves(const lil::type* t) {
     if (t->is_struct() || t->is_union()) {
         return std::ranges::all_of(t->fields(), supported_leaves);
@@ -108,7 +118,7 @@ bool supported_leaves(const lil::type* t) {
     if (t->is_array()) {
         return supported_leaves(t->element());
     }
-    return t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_hw_float(t);
+    return t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || t->is_float();
 }
 
 u64 round_up(u64 value, u64 align) {
@@ -147,7 +157,7 @@ bool float_leaves(const lil::type* t, u64 offset, const lil::data_layout& layout
         }
         return true;
     }
-    if (!is_hw_float(t)) {
+    if (!t->is_float()) {
         return false;
     }
     out.emplace_back(offset, float_size(t));
@@ -223,7 +233,7 @@ public:
             }
             return on_stack(p, 8, 8);
         }
-        if (t->is_vector()) { // a 128-bit short vector: one q register
+        if (is_q(t)) { // a 128-bit short vector or an f128: one q register
             if (nsrn_ < 8) {
                 p.regs.push_back(float_argument_registers[nsrn_++]);
                 p.offsets.push_back(0);
@@ -348,7 +358,11 @@ private:
     reg fresh_fpr() { return fn_->new_vreg(8, fpr_class); }
     reg fresh_vector() { return fn_->new_vreg(16, vec_class); }
     reg fresh_for(const lil::type* t) {
-        return t->is_vector() ? fresh_vector() : is_hw_float(t) ? fresh_fpr() : fresh();
+        return is_q(t) ? fresh_vector() : is_hw_float(t) ? fresh_fpr() : fresh();
+    }
+    /// A register for one part of a value passed in phys, of size bytes.
+    reg fresh_part(reg phys, u8 size) {
+        return !is_fpr(phys) ? fresh() : size == 16 ? fresh_vector() : fresh_fpr();
     }
     [[nodiscard]] bool fpr_reg(reg r) const { return holds_fpr(*fn_, r); }
     [[nodiscard]] bool vector_reg(reg r) const { return holds_vector(*fn_, r); }
@@ -373,7 +387,7 @@ private:
     }
 
     std::expected<void, std::string> check_type(const lil::type* t) {
-        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_hw_float(t) ||
+        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || t->is_float() ||
             is_legal_vector(t) || (t->is_aggregate() && supported_leaves(t))) {
             return {};
         }
@@ -397,7 +411,7 @@ private:
             if (v->ty()->is_aggregate()) {
                 return aggregate_slot(v->ty()); // poison: any bytes will do
             }
-            if (v->ty()->is_vector()) {
+            if (is_q(v->ty())) {
                 return vector_constant(std::array<u8, 16>{}); // poison: any bits will do
             }
             reg r = constant(0);
@@ -429,8 +443,16 @@ private:
             if (auto r = check_type(v->ty()); !r) {
                 return std::unexpected(r.error());
             }
+            const apint& value = static_cast<const lil::constant_float*>(v)->bits();
+            if (is_f128(v->ty())) {
+                std::array<u8, 16> bytes{};
+                for (u32 n = 0; n < 16; ++n) {
+                    bytes[n] = static_cast<u8>(value.lshr(8 * n).low_u64());
+                }
+                return vector_constant(bytes);
+            }
             u8 size = float_size(v->ty());
-            reg bits = constant(static_cast<const lil::constant_float*>(v)->bits().low_u64());
+            reg bits = constant(value.low_u64());
             reg r = fresh_fpr();
             move(r, bits, size);
             return r;
@@ -564,11 +586,11 @@ private:
     // legalize_vectors has already split what has no instruction here into lanes.
 
     static bool involves_vector(const lil::instruction& i) {
-        if (i.ty()->is_vector()) {
+        if (is_q(i.ty())) {
             return true;
         }
         for (usize n = 0; n < i.operand_count(); ++n) {
-            if (i.operand(n)->ty()->is_vector()) {
+            if (is_q(i.operand(n)->ty())) {
                 return true;
             }
         }
@@ -855,6 +877,10 @@ private:
     std::expected<void, std::string> select_vector_cast(const lil::instruction& i, reg v) {
         const lil::type* from = i.operand(0)->ty();
         const lil::type* to = i.ty();
+        if (i.op() == lil::opcode::bitcast && is_q(from) && is_q(to)) {
+            values_[&i] = copy(v); // the same 128 bits
+            return {};
+        }
         if (!from->is_vector() || !to->is_vector()) {
             return select_vector_bitcast(i, v);
         }
@@ -892,34 +918,37 @@ private:
         }
     }
 
-    /// A bitcast between a 128-bit vector and an i128, through a stack slot.
+    /// A bitcast between a 128-bit vector or an f128 and an i128: the two halves move between
+    /// the lanes and general-purpose registers.
     std::expected<void, std::string> select_vector_bitcast(const lil::instruction& i, reg v) {
         const lil::type* from = i.operand(0)->ty();
         const lil::type* to = i.ty();
-        bool to_wide = from->is_vector() && !from->element()->is_bool() && is_wide(to) &&
-                       to->integer_width() == 128;
-        bool from_wide = to->is_vector() && !to->element()->is_bool() && is_wide(from) &&
-                         from->integer_width() == 128;
+        auto bits = [](const lil::type* t) {
+            return is_f128(t) || (t->is_vector() && !t->element()->is_bool());
+        };
+        bool to_wide = bits(from) && is_wide(to) && to->integer_width() == 128;
+        bool from_wide = bits(to) && is_wide(from) && from->integer_width() == 128;
         if (i.op() != lil::opcode::bitcast || (!to_wide && !from_wide)) {
             return fail("the AArch64 backend does not support '" +
                         std::string(lil::opcode_name(i.op())) + "' from " + from->to_string() +
                         " to " + to->to_string());
         }
-        reg slot = vector_slot();
         if (to_wide) {
-            emit(make(op::str, {use(v, 16), mem(slot, 0, 16)}));
-            values_[&i] = load_bytes(slot, 0, 8);
-            high_[&i] = load_bytes(slot, 8, 8);
+            reg low = fresh();
+            reg high = fresh();
+            emit(make_lanes(op::vumov, 8, {def(low), use(v, 16), imm(0)}));
+            emit(make_lanes(op::vumov, 8, {def(high), use(v, 16), imm(1)}));
+            values_[&i] = low;
+            high_[&i] = high;
             return {};
         }
         auto w = wide(i.operand(0));
         if (!w) {
             return std::unexpected(w.error());
         }
-        store_bytes(slot, 0, 8, (*w)[0]);
-        store_bytes(slot, 8, 8, (*w)[1]);
         reg r = fresh_vector();
-        emit(make(op::ldr, {def(r, 16), mem(slot, 0, 16)}));
+        emit(make_lanes(op::vdup, 8, {def(r, 16), use((*w)[0])}));
+        emit(make_lanes(op::vins, 8, {use_def(r, 16), use((*w)[1]), imm(1)}));
         values_[&i] = r;
         return {};
     }
@@ -1251,7 +1280,7 @@ private:
             reg r = aggregate_slot(t);
             for (usize n = 0; n < p.regs.size(); ++n) {
                 u8 size = p.sizes[n];
-                reg part = is_fpr(p.regs[n]) ? fresh_fpr() : fresh();
+                reg part = fresh_part(p.regs[n], size);
                 move(part, p.regs[n], size);
                 emit(make(op::str, {use(part, size), at(r, p.offsets[n], size)}));
             }
@@ -1927,7 +1956,7 @@ private:
                 values_[&i] = r;
                 return {};
             }
-            if (i.ty()->is_vector()) {
+            if (is_q(i.ty())) {
                 reg r = fresh_vector();
                 emit(make(op::ldr, {def(r, 16), at(*p, 0, 16)}));
                 values_[&i] = r;
@@ -1957,7 +1986,7 @@ private:
                 copy_bytes(*p, 0, *v, 0, layout.alloc_size(t));
                 return {};
             }
-            if (t->is_vector()) {
+            if (is_q(t)) {
                 emit(make(op::str, {use(*v, 16), at(*p, 0, 16)}));
                 return {};
             }
@@ -2154,7 +2183,7 @@ private:
                 case placement::kind::registers:
                     for (usize n = 0; n < p.regs.size(); ++n) {
                         u8 part_size = p.sizes[n];
-                        reg part = is_fpr(p.regs[n]) ? fresh_fpr() : fresh();
+                        reg part = fresh_part(p.regs[n], part_size);
                         emit(make(op::ldr,
                                   {def(part, part_size), at(a.value, p.offsets[n], part_size)}));
                         to_register(p.regs[n], part, part_size);
@@ -2219,14 +2248,14 @@ private:
             if (result_place.how == placement::kind::registers) {
                 for (usize n = 0; n < result_place.regs.size(); ++n) {
                     u8 size = result_place.sizes[n];
-                    reg part = is_fpr(result_place.regs[n]) ? fresh_fpr() : fresh();
+                    reg part = fresh_part(result_place.regs[n], size);
                     move(part, result_place.regs[n], size);
                     emit(make(op::str, {use(part, size),
                                         at(result_address, result_place.offsets[n], size)}));
                 }
             }
             values_[&i] = result_address;
-        } else if (i.ty()->is_vector()) {
+        } else if (is_q(i.ty())) {
             reg r = fresh_vector();
             move(r, v(0), 16);
             values_[&i] = r;
@@ -2320,14 +2349,14 @@ private:
                 copy_bytes(result_address_, 0, *val, 0, layout.alloc_size(t));
             } else {
                 for (usize n = 0; n < p.regs.size(); ++n) {
-                    reg part = is_fpr(p.regs[n]) ? fresh_fpr() : fresh();
+                    reg part = fresh_part(p.regs[n], p.sizes[n]);
                     emit(
                         make(op::ldr, {def(part, p.sizes[n]), at(*val, p.offsets[n], p.sizes[n])}));
                     move(p.regs[n], part, p.sizes[n]);
                     ret.implicit_uses.push_back(p.regs[n]);
                 }
             }
-        } else if (is_hw_float(t) || t->is_vector()) {
+        } else if (is_hw_float(t) || is_q(t)) {
             move(v(0), *val, register_size(t));
             ret.implicit_uses.push_back(v(0));
         } else {
