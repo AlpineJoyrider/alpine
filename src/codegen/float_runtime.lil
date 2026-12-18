@@ -1,0 +1,736 @@
+; The float runtime: the floating-point operations that no instruction does, which code
+; generation turns into calls (see codegen::lower_float_operations). It is compiled from this
+; file when an executable that calls it is linked, and the interpreter runs its f128 functions
+; for f128 operations, so that both agree bit for bit.
+
+; frem for f64, like C's fmod: x - n * y for the integer n = trunc(x / y), which is exact. The
+; f32 and f16 forms widen to f64 and narrow the result back, which loses nothing, since the
+; result is exact in the operands' format too. Long division on the significands, as musl
+; does it: each step subtracts y's significand from x's where it fits, and shifts x's left.
+export func @alpine_rt_fmod(f64 %x, f64 %y) -> f64 {
+entry:
+    %ux = bitcast f64 %x to i64
+    %uy = bitcast f64 %y to i64
+    %xs = lshr i64 %ux, 52
+    %ex = and i64 %xs, 2047
+    %ys = lshr i64 %uy, 52
+    %ey = and i64 %ys, 2047
+    %sign = and i64 %ux, -9223372036854775808
+    %ax = shl i64 %ux, 1
+    %ay = shl i64 %uy, 1
+    ; y zero or NaN, or x infinite or NaN: NaN.
+    %y_zero = icmp.eq i64 %ay, 0
+    %y_nan = fcmp.uno f64 %y, %y
+    %x_special = icmp.eq i64 %ex, 2047
+    %bad0 = or i1 %y_zero, %y_nan
+    %bad = or i1 %bad0, %x_special
+    br %bad, invalid, finite
+invalid:
+    %p = fmul f64 %x, %y
+    %q = fdiv f64 %p, %p
+    ret %q
+finite:
+    ; |x| <= |y|: x itself, or a zero of x's sign when they are equal.
+    %not_bigger = icmp.ule i64 %ax, %ay
+    br %not_bigger, small, start
+small:
+    %equal = icmp.eq i64 %ax, %ay
+    %zero = fmul f64 0.0, %x
+    %r = select i1 %equal, f64 %zero, %x
+    ret %r
+start:
+    ; Significands as integers from 2^52 up to 2^53, with exponents to match: a value is
+    ; m * 2^(e - 1075). Subnormals have exponent field 0 and count as exponent 1.
+    %mx_bits = and i64 %ux, 4503599627370495
+    %my_bits = and i64 %uy, 4503599627370495
+    %x_sub = icmp.eq i64 %ex, 0
+    %y_sub = icmp.eq i64 %ey, 0
+    %mx_normal = or i64 %mx_bits, 4503599627370496
+    %my_normal = or i64 %my_bits, 4503599627370496
+    %mx0 = select i1 %x_sub, i64 %mx_bits, %mx_normal
+    %my0 = select i1 %y_sub, i64 %my_bits, %my_normal
+    %ex0 = select i1 %x_sub, i64 1, %ex
+    %ey0 = select i1 %y_sub, i64 1, %ey
+    jmp normalize_x(%mx0, %ex0)
+normalize_x(i64 %mx1, i64 %ex1):
+    %x_top = lshr i64 %mx1, 52
+    %x_done = icmp.ne i64 %x_top, 0
+    %mx1_up = shl i64 %mx1, 1
+    %ex1_down = sub i64 %ex1, 1
+    br %x_done, normalize_y(%my0, %ey0), normalize_x(%mx1_up, %ex1_down)
+normalize_y(i64 %my, i64 %ey1):
+    %y_top = lshr i64 %my, 52
+    %y_done = icmp.ne i64 %y_top, 0
+    %my_up = shl i64 %my, 1
+    %ey1_down = sub i64 %ey1, 1
+    br %y_done, divide(%mx1, %ex1), normalize_y(%my_up, %ey1_down)
+divide(i64 %m, i64 %e):
+    ; While x's exponent is above y's: subtract where y fits, then shift.
+    %d = sub i64 %m, %my
+    %fits = icmp.sge i64 %d, 0
+    %reduced = select i1 %fits, i64 %d, %m
+    %exact = icmp.eq i64 %d, 0
+    %more = icmp.sgt i64 %e, %ey1
+    br %more, step, last
+step:
+    br %exact, zero_result, shift
+shift:
+    %m_next = shl i64 %reduced, 1
+    %e_next = sub i64 %e, 1
+    jmp divide(%m_next, %e_next)
+last:
+    br %exact, zero_result, renormalize(%reduced, %e)
+zero_result:
+    %z = fmul f64 0.0, %x
+    ret %z
+renormalize(i64 %rm, i64 %re):
+    %r_top = lshr i64 %rm, 52
+    %r_done = icmp.ne i64 %r_top, 0
+    %rm_up = shl i64 %rm, 1
+    %re_down = sub i64 %re, 1
+    br %r_done, pack, renormalize(%rm_up, %re_down)
+pack:
+    %normal = icmp.sgt i64 %re, 0
+    br %normal, pack_normal, pack_subnormal
+pack_normal:
+    %fraction = and i64 %rm, 4503599627370495
+    %exponent = shl i64 %re, 52
+    %bits = or i64 %fraction, %exponent
+    jmp done(%bits)
+pack_subnormal:
+    %amount = sub i64 1, %re
+    %tiny = lshr i64 %rm, %amount
+    jmp done(%tiny)
+done(i64 %magnitude):
+    %signed = or i64 %magnitude, %sign
+    %result = bitcast i64 %signed to f64
+    ret %result
+}
+
+; ---- f128 ---------------------------------------------------------------------------------
+;
+; IEEE binary128 arithmetic in software, on the bits of the values as i128 (code generation
+; turns f128 operations into calls; see codegen::lower_float_operations). Results round to
+; nearest, ties to even. A NaN operand gives that NaN, quieted (the first one when both are);
+; an invalid operation gives the default NaN, 0x7fff8 followed by zeros. The helpers below
+; work for any binary format of f fraction bits and eb exponent bits, so conversions to and
+; from the smaller formats use them too.
+
+; Leading zero bits of a nonzero i128.
+func @alpine_rt_clz128(i128 %x) -> i64 {
+entry:
+    jmp step(%x, 0, 64)
+step(i128 %a, i64 %n, i64 %s):
+    %done = icmp.eq i64 %s, 0
+    br %done, finish, test
+test:
+    %k = sub i64 128, %s
+    %k128 = zext i64 %k to i128
+    %top = lshr i128 %a, %k128
+    %clear = icmp.eq i128 %top, 0
+    %s128 = zext i64 %s to i128
+    %up = shl i128 %a, %s128
+    %a2 = select i1 %clear, i128 %up, %a
+    %n_more = add i64 %n, %s
+    %n2 = select i1 %clear, i64 %n_more, %n
+    %s2 = lshr i64 %s, 1
+    jmp step(%a2, %n2, %s2)
+finish:
+    ret %n
+}
+
+; The float of the format nearest to (-1)^sign * m * 2^e, as bits in the low end of an i128.
+; Infinite when too large; subnormal or zero when too small.
+func @alpine_rt_round_pack(i1 %sign, i64 %e, i128 %m, i64 %f, i64 %eb) -> i128 {
+entry:
+    %eb1 = sub i64 %eb, 1
+    %bias_p = shl i64 1, %eb1
+    %bias = sub i64 %bias_p, 1
+    %emax_p = shl i64 1, %eb
+    %emax = sub i64 %emax_p, 1
+    %top = add i64 %f, %eb
+    %top128 = zext i64 %top to i128
+    %sign128 = zext i1 %sign to i128
+    %sign_bits = shl i128 %sign128, %top128
+    %f128 = zext i64 %f to i128
+    %emax128 = zext i64 %emax to i128
+    %inf = shl i128 %emax128, %f128
+    %is_zero = icmp.eq i128 %m, 0
+    br %is_zero, zero, nonzero
+zero:
+    ret %sign_bits
+nonzero:
+    ; The leading one is bit l of m; b is the biased exponent it gets.
+    %lz = call i64 @alpine_rt_clz128(i128 %m)
+    %l = sub i64 127, %lz
+    %b0 = add i64 %e, %l
+    %b = add i64 %b0, %bias
+    %too_big = icmp.sge i64 %b, %emax
+    br %too_big, infinite, finite
+infinite:
+    %r_inf = or i128 %inf, %sign_bits
+    ret %r_inf
+finite:
+    ; Keep f + 1 bits (fewer for a subnormal, whose exponent field is 0).
+    %shift0 = sub i64 %l, %f
+    %subnormal = icmp.sle i64 %b, 0
+    %extra = sub i64 1, %b
+    %shift_sub = add i64 %shift0, %extra
+    %shift = select i1 %subnormal, i64 %shift_sub, %shift0
+    %bm1_normal = sub i64 %b, 1
+    %bm1 = select i1 %subnormal, i64 0, %bm1_normal
+    %exact = icmp.sle i64 %shift, 0
+    br %exact, left, right
+left:
+    %ls = sub i64 0, %shift
+    %ls128 = zext i64 %ls to i128
+    %q_left = shl i128 %m, %ls128
+    jmp pack(%q_left)
+right:
+    ; Past 128 bits, m is below half of the last place: zero.
+    %gone = icmp.sgt i64 %shift, 128
+    br %gone, pack(0), round
+round:
+    %all = icmp.eq i64 %shift, 128
+    %sh = select i1 %all, i64 127, %shift
+    %sh128 = zext i64 %sh to i128
+    %q_part = lshr i128 %m, %sh128
+    %q = select i1 %all, i128 0, %q_part
+    %one_sh = shl i128 1, %sh128
+    %mask_part = sub i128 %one_sh, 1
+    %mask = select i1 %all, i128 -1, %mask_part
+    %rest = and i128 %m, %mask
+    %h = sub i64 %shift, 1
+    %h128 = zext i64 %h to i128
+    %half = shl i128 1, %h128
+    %above = icmp.ugt i128 %rest, %half
+    %tie = icmp.eq i128 %rest, %half
+    %odd_bit = and i128 %q, 1
+    %odd = icmp.ne i128 %odd_bit, 0
+    %tie_up = and i1 %tie, %odd
+    %up = or i1 %above, %tie_up
+    %up128 = zext i1 %up to i128
+    %q_rounded = add i128 %q, %up128
+    jmp pack(%q_rounded)
+pack(i128 %qq):
+    ; The leading one of qq adds one to the exponent field (and a carry from rounding one
+    ; more), which is why the field gets b - 1.
+    %bm1_128 = zext i64 %bm1 to i128
+    %ebits = shl i128 %bm1_128, %f128
+    %r = add i128 %ebits, %qq
+    %over = icmp.uge i128 %r, %inf
+    %r2 = select i1 %over, i128 %inf, %r
+    %r3 = or i128 %r2, %sign_bits
+    ret %r3
+}
+
+; The significand of a finite float as an integer: m in x = (-1)^s * m * 2^e.
+func @alpine_rt_unpack_sig(i128 %x, i64 %f, i64 %eb) -> i128 {
+entry:
+    %f128 = zext i64 %f to i128
+    %one = shl i128 1, %f128
+    %fmask = sub i128 %one, 1
+    %frac = and i128 %x, %fmask
+    %eraw = lshr i128 %x, %f128
+    %eb128 = zext i64 %eb to i128
+    %emask_p = shl i128 1, %eb128
+    %emask = sub i128 %emask_p, 1
+    %ef = and i128 %eraw, %emask
+    %subnormal = icmp.eq i128 %ef, 0
+    %normal = or i128 %frac, %one
+    %r = select i1 %subnormal, i128 %frac, %normal
+    ret %r
+}
+
+; The exponent e of a finite float, to go with @alpine_rt_unpack_sig.
+func @alpine_rt_unpack_exp(i128 %x, i64 %f, i64 %eb) -> i64 {
+entry:
+    %f128 = zext i64 %f to i128
+    %eraw = lshr i128 %x, %f128
+    %eb128 = zext i64 %eb to i128
+    %emask_p = shl i128 1, %eb128
+    %emask = sub i128 %emask_p, 1
+    %ef128 = and i128 %eraw, %emask
+    %ef = trunc i128 %ef128 to i64
+    %subnormal = icmp.eq i64 %ef, 0
+    %ef1 = select i1 %subnormal, i64 1, %ef
+    %eb1 = sub i64 %eb, 1
+    %bias_p = shl i64 1, %eb1
+    %bias = sub i64 %bias_p, 1
+    %unbiased = sub i64 %ef1, %bias
+    %r = sub i64 %unbiased, %f
+    ret %r
+}
+
+; A nonzero finite f128's significand shifted so that its leading one is bit 112.
+func @alpine_rt_f128_norm_sig(i128 %x) -> i128 {
+entry:
+    %m = call i128 @alpine_rt_unpack_sig(i128 %x, i64 112, i64 15)
+    %lz = call i64 @alpine_rt_clz128(i128 %m)
+    %s = sub i64 %lz, 15
+    %s128 = zext i64 %s to i128
+    %r = shl i128 %m, %s128
+    ret %r
+}
+
+; The exponent to go with @alpine_rt_f128_norm_sig.
+func @alpine_rt_f128_norm_exp(i128 %x) -> i64 {
+entry:
+    %m = call i128 @alpine_rt_unpack_sig(i128 %x, i64 112, i64 15)
+    %e = call i64 @alpine_rt_unpack_exp(i128 %x, i64 112, i64 15)
+    %lz = call i64 @alpine_rt_clz128(i128 %m)
+    %s = sub i64 %lz, 15
+    %r = sub i64 %e, %s
+    ret %r
+}
+
+export func @alpine_rt_f128_add(i128 %a, i128 %b) -> i128 {
+entry:
+    %abs_a = and i128 %a, 170141183460469231731687303715884105727
+    %abs_b = and i128 %b, 170141183460469231731687303715884105727
+    %a_nan = icmp.ugt i128 %abs_a, 170135991163610696904058773219554885632
+    %b_nan = icmp.ugt i128 %abs_b, 170135991163610696904058773219554885632
+    br %a_nan, nan_a, check_b
+nan_a:
+    %qa = or i128 %a, 2596148429267413814265248164610048
+    ret %qa
+check_b:
+    br %b_nan, nan_b, check_inf
+nan_b:
+    %qb = or i128 %b, 2596148429267413814265248164610048
+    ret %qb
+check_inf:
+    %a_inf = icmp.eq i128 %abs_a, 170135991163610696904058773219554885632
+    %b_inf = icmp.eq i128 %abs_b, 170135991163610696904058773219554885632
+    %any_inf = or i1 %a_inf, %b_inf
+    br %any_inf, infinite, finite
+infinite:
+    ; inf - inf is invalid; otherwise the infinity wins.
+    %both = and i1 %a_inf, %b_inf
+    %signs = xor i128 %a, %b
+    %differ = icmp.slt i128 %signs, 0
+    %invalid = and i1 %both, %differ
+    br %invalid, invalid_result, inf_result
+invalid_result:
+    ret 170138587312039964317873038467719495680
+inf_result:
+    %r_inf = select i1 %a_inf, i128 %a, %b
+    ret %r_inf
+finite:
+    ; x is the larger in magnitude. Three extra bits below the significands, the lowest one
+    ; sticky, round the sum or difference correctly.
+    %swap = icmp.ult i128 %abs_a, %abs_b
+    %x = select i1 %swap, i128 %b, %a
+    %y = select i1 %swap, i128 %a, %b
+    %mx0 = call i128 @alpine_rt_unpack_sig(i128 %x, i64 112, i64 15)
+    %my0 = call i128 @alpine_rt_unpack_sig(i128 %y, i64 112, i64 15)
+    %ex = call i64 @alpine_rt_unpack_exp(i128 %x, i64 112, i64 15)
+    %ey = call i64 @alpine_rt_unpack_exp(i128 %y, i64 112, i64 15)
+    %mx = shl i128 %mx0, 3
+    %my3 = shl i128 %my0, 3
+    %d = sub i64 %ex, %ey
+    %far = icmp.ugt i64 %d, 120
+    %d_clamped = select i1 %far, i64 120, %d
+    %d128 = zext i64 %d_clamped to i128
+    %my_shift = lshr i128 %my3, %d128
+    %back = shl i128 %my_shift, %d128
+    %lost = icmp.ne i128 %back, %my3
+    %lost128 = zext i1 %lost to i128
+    %my = or i128 %my_shift, %lost128
+    %sx = icmp.slt i128 %x, 0
+    %sy = icmp.slt i128 %y, 0
+    %same = icmp.eq i1 %sx, %sy
+    %sum = add i128 %mx, %my
+    %diff = sub i128 %mx, %my
+    %m = select i1 %same, i128 %sum, %diff
+    ; An exact zero is +0, unless both operands are negative.
+    %zero = icmp.eq i128 %m, 0
+    %both_negative = and i1 %sx, %sy
+    %sign = select i1 %zero, i1 %both_negative, %sx
+    %e = sub i64 %ex, 3
+    %r = call i128 @alpine_rt_round_pack(i1 %sign, i64 %e, i128 %m, i64 112, i64 15)
+    ret %r
+}
+
+export func @alpine_rt_f128_sub(i128 %a, i128 %b) -> i128 {
+entry:
+    %b_nan_abs = and i128 %b, 170141183460469231731687303715884105727
+    %b_nan = icmp.ugt i128 %b_nan_abs, 170135991163610696904058773219554885632
+    %flipped = xor i128 %b, 170141183460469231731687303715884105728
+    %nb = select i1 %b_nan, i128 %b, %flipped
+    %r = call i128 @alpine_rt_f128_add(i128 %a, i128 %nb)
+    ret %r
+}
+
+export func @alpine_rt_f128_mul(i128 %a, i128 %b) -> i128 {
+entry:
+    %abs_a = and i128 %a, 170141183460469231731687303715884105727
+    %abs_b = and i128 %b, 170141183460469231731687303715884105727
+    %a_nan = icmp.ugt i128 %abs_a, 170135991163610696904058773219554885632
+    %b_nan = icmp.ugt i128 %abs_b, 170135991163610696904058773219554885632
+    br %a_nan, nan_a, check_b
+nan_a:
+    %qa = or i128 %a, 2596148429267413814265248164610048
+    ret %qa
+check_b:
+    br %b_nan, nan_b, specials
+nan_b:
+    %qb = or i128 %b, 2596148429267413814265248164610048
+    ret %qb
+specials:
+    %signs = xor i128 %a, %b
+    %negative = icmp.slt i128 %signs, 0
+    %sign_bits = and i128 %signs, 170141183460469231731687303715884105728
+    %a_inf = icmp.eq i128 %abs_a, 170135991163610696904058773219554885632
+    %b_inf = icmp.eq i128 %abs_b, 170135991163610696904058773219554885632
+    %a_zero = icmp.eq i128 %abs_a, 0
+    %b_zero = icmp.eq i128 %abs_b, 0
+    %any_inf = or i1 %a_inf, %b_inf
+    br %any_inf, infinite, check_zero
+infinite:
+    ; inf * 0 is invalid.
+    %inf_zero = and i1 %a_inf, %b_zero
+    %zero_inf = and i1 %a_zero, %b_inf
+    %invalid = or i1 %inf_zero, %zero_inf
+    br %invalid, invalid_result, inf_result
+invalid_result:
+    ret 170138587312039964317873038467719495680
+inf_result:
+    %r_inf = or i128 %sign_bits, 170135991163610696904058773219554885632
+    ret %r_inf
+check_zero:
+    %any_zero = or i1 %a_zero, %b_zero
+    br %any_zero, zero_result, finite
+zero_result:
+    ret %sign_bits
+finite:
+    %ma = call i128 @alpine_rt_f128_norm_sig(i128 %a)
+    %mb = call i128 @alpine_rt_f128_norm_sig(i128 %b)
+    %ea = call i64 @alpine_rt_f128_norm_exp(i128 %a)
+    %eb = call i64 @alpine_rt_f128_norm_exp(i128 %b)
+    ; The 226-bit product from 64-bit halves: hi * 2^128 + lo.
+    %a0 = and i128 %ma, 18446744073709551615
+    %a1 = lshr i128 %ma, 64
+    %b0 = and i128 %mb, 18446744073709551615
+    %b1 = lshr i128 %mb, 64
+    %p00 = mul i128 %a0, %b0
+    %p01 = mul i128 %a0, %b1
+    %p10 = mul i128 %a1, %b0
+    %p11 = mul i128 %a1, %b1
+    %mid = add i128 %p01, %p10
+    %mid_lo = shl i128 %mid, 64
+    %lo = add i128 %p00, %mid_lo
+    %carry = icmp.ult i128 %lo, %p00
+    %carry128 = zext i1 %carry to i128
+    %mid_hi = lshr i128 %mid, 64
+    %hi0 = add i128 %p11, %mid_hi
+    %hi = add i128 %hi0, %carry128
+    ; The product is at least 2^224: its top 128 bits, with the rest as a sticky bit.
+    %top_hi = shl i128 %hi, 30
+    %top_lo = lshr i128 %lo, 98
+    %top = or i128 %top_hi, %top_lo
+    %low = and i128 %lo, 316912650057057350374175801343
+    %inexact = icmp.ne i128 %low, 0
+    %sticky = zext i1 %inexact to i128
+    %m = or i128 %top, %sticky
+    %e0 = add i64 %ea, %eb
+    %e = add i64 %e0, 98
+    %r = call i128 @alpine_rt_round_pack(i1 %negative, i64 %e, i128 %m, i64 112, i64 15)
+    ret %r
+}
+
+export func @alpine_rt_f128_div(i128 %a, i128 %b) -> i128 {
+entry:
+    %abs_a = and i128 %a, 170141183460469231731687303715884105727
+    %abs_b = and i128 %b, 170141183460469231731687303715884105727
+    %a_nan = icmp.ugt i128 %abs_a, 170135991163610696904058773219554885632
+    %b_nan = icmp.ugt i128 %abs_b, 170135991163610696904058773219554885632
+    br %a_nan, nan_a, check_b
+nan_a:
+    %qa = or i128 %a, 2596148429267413814265248164610048
+    ret %qa
+check_b:
+    br %b_nan, nan_b, specials
+nan_b:
+    %qb = or i128 %b, 2596148429267413814265248164610048
+    ret %qb
+specials:
+    %signs = xor i128 %a, %b
+    %negative = icmp.slt i128 %signs, 0
+    %sign_bits = and i128 %signs, 170141183460469231731687303715884105728
+    %inf_result = or i128 %sign_bits, 170135991163610696904058773219554885632
+    %a_inf = icmp.eq i128 %abs_a, 170135991163610696904058773219554885632
+    %b_inf = icmp.eq i128 %abs_b, 170135991163610696904058773219554885632
+    %a_zero = icmp.eq i128 %abs_a, 0
+    %b_zero = icmp.eq i128 %abs_b, 0
+    ; inf / inf and 0 / 0 are invalid.
+    %both_inf = and i1 %a_inf, %b_inf
+    %both_zero = and i1 %a_zero, %b_zero
+    %invalid = or i1 %both_inf, %both_zero
+    br %invalid, invalid_result, check_a_inf
+invalid_result:
+    ret 170138587312039964317873038467719495680
+check_a_inf:
+    %to_inf = or i1 %a_inf, %b_zero
+    br %to_inf, infinite, check_zero
+infinite:
+    ret %inf_result
+check_zero:
+    %to_zero = or i1 %a_zero, %b_inf
+    br %to_zero, zero_result, finite
+zero_result:
+    ret %sign_bits
+finite:
+    ; Long division of the significands, one quotient bit at a time: 116 bits of
+    ; floor(ma / mb * 2^115), and a sticky bit for the remainder.
+    %ma = call i128 @alpine_rt_f128_norm_sig(i128 %a)
+    %mb = call i128 @alpine_rt_f128_norm_sig(i128 %b)
+    %ea = call i64 @alpine_rt_f128_norm_exp(i128 %a)
+    %eb = call i64 @alpine_rt_f128_norm_exp(i128 %b)
+    jmp divide(0, %ma, 0)
+divide(i128 %q, i128 %rem, i64 %i):
+    %fits = icmp.uge i128 %rem, %mb
+    %less = sub i128 %rem, %mb
+    %rem2 = select i1 %fits, i128 %less, %rem
+    %q_shift = shl i128 %q, 1
+    %bit = zext i1 %fits to i128
+    %q2 = or i128 %q_shift, %bit
+    %rem3 = shl i128 %rem2, 1
+    %i2 = add i64 %i, 1
+    %more = icmp.ult i64 %i2, 116
+    br %more, divide(%q2, %rem3, %i2), finish
+finish:
+    %inexact = icmp.ne i128 %rem3, 0
+    %sticky = zext i1 %inexact to i128
+    %m = or i128 %q2, %sticky
+    %e0 = sub i64 %ea, %eb
+    %e = sub i64 %e0, 115
+    %r = call i128 @alpine_rt_round_pack(i1 %negative, i64 %e, i128 %m, i64 112, i64 15)
+    ret %r
+}
+
+; frem: x - n * y for the integer n = trunc(x / y), which is exact, by long division on the
+; significands as @alpine_rt_fmod does for f64.
+export func @alpine_rt_f128_rem(i128 %a, i128 %b) -> i128 {
+entry:
+    %abs_a = and i128 %a, 170141183460469231731687303715884105727
+    %abs_b = and i128 %b, 170141183460469231731687303715884105727
+    %a_nan = icmp.ugt i128 %abs_a, 170135991163610696904058773219554885632
+    %b_nan = icmp.ugt i128 %abs_b, 170135991163610696904058773219554885632
+    br %a_nan, nan_a, check_b
+nan_a:
+    %qa = or i128 %a, 2596148429267413814265248164610048
+    ret %qa
+check_b:
+    br %b_nan, nan_b, specials
+nan_b:
+    %qb = or i128 %b, 2596148429267413814265248164610048
+    ret %qb
+specials:
+    %a_inf = icmp.eq i128 %abs_a, 170135991163610696904058773219554885632
+    %b_zero = icmp.eq i128 %abs_b, 0
+    %invalid = or i1 %a_inf, %b_zero
+    br %invalid, invalid_result, check_small
+invalid_result:
+    ret 170138587312039964317873038467719495680
+check_small:
+    ; |x| < |y| (y infinite, or x zero, included): x itself.
+    %small = icmp.ult i128 %abs_a, %abs_b
+    br %small, keep, check_equal
+keep:
+    ret %a
+check_equal:
+    %sign_bits = and i128 %a, 170141183460469231731687303715884105728
+    %equal = icmp.eq i128 %abs_a, %abs_b
+    br %equal, zero_result, finite
+zero_result:
+    ret %sign_bits
+finite:
+    %ma = call i128 @alpine_rt_f128_norm_sig(i128 %a)
+    %mb = call i128 @alpine_rt_f128_norm_sig(i128 %b)
+    %ea = call i64 @alpine_rt_f128_norm_exp(i128 %a)
+    %eb = call i64 @alpine_rt_f128_norm_exp(i128 %b)
+    jmp divide(%ma, %ea)
+divide(i128 %m, i64 %e):
+    %fits = icmp.uge i128 %m, %mb
+    %less = sub i128 %m, %mb
+    %reduced = select i1 %fits, i128 %less, %m
+    %more = icmp.sgt i64 %e, %eb
+    %exact = icmp.eq i128 %reduced, 0
+    br %exact, zero_result, next
+next:
+    %m2 = shl i128 %reduced, 1
+    %e2 = sub i64 %e, 1
+    br %more, divide(%m2, %e2), done
+done:
+    %negative = icmp.slt i128 %a, 0
+    %r = call i128 @alpine_rt_round_pack(i1 %negative, i64 %eb, i128 %reduced, i64 112, i64 15)
+    ret %r
+}
+
+; Compares two f128: 0 when equal, 1 when a < b, 2 when a > b, 3 when unordered.
+export func @alpine_rt_f128_cmp(i128 %a, i128 %b) -> i32 {
+entry:
+    %abs_a = and i128 %a, 170141183460469231731687303715884105727
+    %abs_b = and i128 %b, 170141183460469231731687303715884105727
+    %a_nan = icmp.ugt i128 %abs_a, 170135991163610696904058773219554885632
+    %b_nan = icmp.ugt i128 %abs_b, 170135991163610696904058773219554885632
+    %any_nan = or i1 %a_nan, %b_nan
+    br %any_nan, unordered, ordered
+unordered:
+    ret 3
+ordered:
+    ; Zeros are equal whatever their signs; otherwise sign and magnitude order like integers.
+    %both = or i128 %abs_a, %abs_b
+    %zeros = icmp.eq i128 %both, 0
+    %neg_a = sub i128 0, %abs_a
+    %neg_b = sub i128 0, %abs_b
+    %a_negative = icmp.slt i128 %a, 0
+    %b_negative = icmp.slt i128 %b, 0
+    %ka = select i1 %a_negative, i128 %neg_a, %abs_a
+    %kb = select i1 %b_negative, i128 %neg_b, %abs_b
+    %eq = icmp.eq i128 %ka, %kb
+    %equal = or i1 %eq, %zeros
+    %lt = icmp.slt i128 %ka, %kb
+    %order = select i1 %lt, i32 1, 2
+    %r = select i1 %equal, i32 0, %order
+    ret %r
+}
+
+; A float of f fraction and eb exponent bits (its bits zero-extended) as an f128, exactly.
+export func @alpine_rt_f128_extend(i128 %x, i64 %f, i64 %eb) -> i128 {
+entry:
+    %total = add i64 %f, %eb
+    %total128 = zext i64 %total to i128
+    %one_t = shl i128 1, %total128
+    %abs_mask = sub i128 %one_t, 1
+    %abs = and i128 %x, %abs_mask
+    %sign_raw = lshr i128 %x, %total128
+    %sign_bit = and i128 %sign_raw, 1
+    %negative = icmp.ne i128 %sign_bit, 0
+    %sign_bits = shl i128 %sign_bit, 127
+    %f128 = zext i64 %f to i128
+    %eb128 = zext i64 %eb to i128
+    %emax_p = shl i128 1, %eb128
+    %emax = sub i128 %emax_p, 1
+    %inf = shl i128 %emax, %f128
+    %nan = icmp.ugt i128 %abs, %inf
+    %is_inf = icmp.eq i128 %abs, %inf
+    br %nan, nan_result, check_inf
+nan_result:
+    ; The payload moves to the top of the wider fraction; the result is quiet.
+    %one_f = shl i128 1, %f128
+    %fmask = sub i128 %one_f, 1
+    %frac = and i128 %x, %fmask
+    %up = sub i128 112, %f128
+    %payload = shl i128 %frac, %up
+    %n0 = or i128 %sign_bits, 170135991163610696904058773219554885632
+    %n1 = or i128 %n0, 2596148429267413814265248164610048
+    %n2 = or i128 %n1, %payload
+    ret %n2
+check_inf:
+    br %is_inf, inf_result, finite
+inf_result:
+    %r_inf = or i128 %sign_bits, 170135991163610696904058773219554885632
+    ret %r_inf
+finite:
+    %m = call i128 @alpine_rt_unpack_sig(i128 %abs, i64 %f, i64 %eb)
+    %e = call i64 @alpine_rt_unpack_exp(i128 %abs, i64 %f, i64 %eb)
+    %r = call i128 @alpine_rt_round_pack(i1 %negative, i64 %e, i128 %m, i64 112, i64 15)
+    ret %r
+}
+
+; An f128 rounded to the format of f fraction and eb exponent bits, as bits in the low end.
+export func @alpine_rt_f128_truncate(i128 %x, i64 %f, i64 %eb) -> i128 {
+entry:
+    %abs = and i128 %x, 170141183460469231731687303715884105727
+    %negative = icmp.slt i128 %x, 0
+    %total = add i64 %f, %eb
+    %total128 = zext i64 %total to i128
+    %sign128 = zext i1 %negative to i128
+    %sign_bits = shl i128 %sign128, %total128
+    %f128 = zext i64 %f to i128
+    %eb128 = zext i64 %eb to i128
+    %emax_p = shl i128 1, %eb128
+    %emax = sub i128 %emax_p, 1
+    %inf = shl i128 %emax, %f128
+    %nan = icmp.ugt i128 %abs, 170135991163610696904058773219554885632
+    %is_inf = icmp.eq i128 %abs, 170135991163610696904058773219554885632
+    br %nan, nan_result, check_inf
+nan_result:
+    ; The top of the payload, quiet.
+    %frac = and i128 %x, 5192296858534827628530496329220095
+    %down = sub i128 112, %f128
+    %payload = lshr i128 %frac, %down
+    %f1 = sub i128 %f128, 1
+    %quiet = shl i128 1, %f1
+    %n0 = or i128 %sign_bits, %inf
+    %n1 = or i128 %n0, %quiet
+    %n2 = or i128 %n1, %payload
+    ret %n2
+check_inf:
+    br %is_inf, inf_result, finite
+inf_result:
+    %r_inf = or i128 %sign_bits, %inf
+    ret %r_inf
+finite:
+    %m = call i128 @alpine_rt_unpack_sig(i128 %abs, i64 112, i64 15)
+    %e = call i64 @alpine_rt_unpack_exp(i128 %abs, i64 112, i64 15)
+    %r = call i128 @alpine_rt_round_pack(i1 %negative, i64 %e, i128 %m, i64 %f, i64 %eb)
+    ret %r
+}
+
+; An integer (sign- or zero-extended to 128 bits) as the nearest f128.
+export func @alpine_rt_f128_from_int(i128 %x, i1 %signed) -> i128 {
+entry:
+    %below = icmp.slt i128 %x, 0
+    %negative = and i1 %signed, %below
+    %minus = sub i128 0, %x
+    %magnitude = select i1 %negative, i128 %minus, %x
+    %r = call i128 @alpine_rt_round_pack(i1 %negative, i64 0, i128 %magnitude, i64 112, i64 15)
+    ret %r
+}
+
+; An f128 truncated toward zero to a 128-bit integer. Values out of range (poison in LIL)
+; saturate, and NaN gives 0.
+export func @alpine_rt_f128_to_int(i128 %x, i1 %signed) -> i128 {
+entry:
+    %abs = and i128 %x, 170141183460469231731687303715884105727
+    %negative = icmp.slt i128 %x, 0
+    %nan = icmp.ugt i128 %abs, 170135991163610696904058773219554885632
+    %zero = icmp.eq i128 %abs, 0
+    %nothing = or i1 %nan, %zero
+    br %nothing, zero_result, convert
+zero_result:
+    ret 0
+convert:
+    %m = call i128 @alpine_rt_unpack_sig(i128 %abs, i64 112, i64 15)
+    %e = call i64 @alpine_rt_unpack_exp(i128 %abs, i64 112, i64 15)
+    %up = icmp.sge i64 %e, 0
+    br %up, shift_left, shift_right
+shift_left:
+    ; m has 113 bits: up to 15 more still fit in 128.
+    %huge = icmp.sgt i64 %e, 15
+    br %huge, saturate, left_ok
+left_ok:
+    %e128 = zext i64 %e to i128
+    %big = shl i128 %m, %e128
+    jmp apply_sign(%big)
+shift_right:
+    %s = sub i64 0, %e
+    %gone = icmp.sgt i64 %s, 127
+    br %gone, zero_result, right_ok
+right_ok:
+    %s128 = zext i64 %s to i128
+    %small = lshr i128 %m, %s128
+    jmp apply_sign(%small)
+apply_sign(i128 %magnitude):
+    %minus = sub i128 0, %magnitude
+    %r = select i1 %negative, i128 %minus, %magnitude
+    ret %r
+saturate:
+    %smin_or_max = select i1 %negative, i128 170141183460469231731687303715884105728, 170141183460469231731687303715884105727
+    %umin_or_max = select i1 %negative, i128 0, 340282366920938463463374607431768211455
+    %sat = select i1 %signed, i128 %smin_or_max, %umin_or_max
+    ret %sat
+}

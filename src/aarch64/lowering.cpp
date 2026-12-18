@@ -37,18 +37,29 @@ constexpr std::array<reg, 30> allocatable_fpr = {
     v(18), v(19), v(20), v(21), v(22), v(23), v(24), v(25), v(26), v(27),
     v(28), v(29), v(8),  v(9),  v(10), v(11), v(12), v(13), v(14), v(15)};
 
+// Vectors only get the caller-saved v registers: v8 to v15 keep only their low halves across
+// calls.
+constexpr std::array<reg, 22> allocatable_vec = {
+    v(0),  v(1),  v(2),  v(3),  v(4),  v(5),  v(6),  v(7),  v(16), v(17), v(18),
+    v(19), v(20), v(21), v(22), v(23), v(24), v(25), v(26), v(27), v(28), v(29)};
+
 constexpr std::array<reg, 2> scratch_gpr = {ip0, ip1};
 constexpr std::array<reg, 2> scratch_fpr = {v(30), v(31)};
+// The other order, so that an instruction that reads one float and one vector from stack
+// slots gets two different registers.
+constexpr std::array<reg, 2> scratch_vec = {v(31), v(30)};
 
 class aarch64_registers final : public mir::register_target {
 public:
     [[nodiscard]] std::span<const reg> allocatable(u8 reg_class) const override {
-        return reg_class == fpr_class ? std::span<const reg>(allocatable_fpr)
-                                      : std::span<const reg>(allocatable_gpr);
+        return reg_class == fpr_class   ? std::span<const reg>(allocatable_fpr)
+               : reg_class == vec_class ? std::span<const reg>(allocatable_vec)
+                                        : std::span<const reg>(allocatable_gpr);
     }
     [[nodiscard]] std::span<const reg> scratch(u8 reg_class) const override {
-        return reg_class == fpr_class ? std::span<const reg>(scratch_fpr)
-                                      : std::span<const reg>(scratch_gpr);
+        return reg_class == fpr_class   ? std::span<const reg>(scratch_fpr)
+               : reg_class == vec_class ? std::span<const reg>(scratch_vec)
+                                        : std::span<const reg>(scratch_gpr);
     }
     [[nodiscard]] bool callee_saved(reg r) const override {
         return (r >= x(19) && r <= x(28)) || (r >= v(8) && r <= v(15));
@@ -65,7 +76,12 @@ public:
             i.ops[0].kind != operand_kind::reg_ref || i.ops[1].kind != operand_kind::reg_ref) {
             return false;
         }
-        return holds_fpr(f, i.ops[0].r) == holds_fpr(f, i.ops[1].r);
+        reg a = i.ops[0].r;
+        reg b = i.ops[1].r;
+        if (mir::is_virtual(a) && mir::is_virtual(b) && f.vreg_class(a) != f.vreg_class(b)) {
+            return false; // a float to or from a vector: the two cannot share a register
+        }
+        return holds_fpr(f, a) == holds_fpr(f, b);
     }
     [[nodiscard]] bool removable_copy(const mir::instr& i) const override {
         return i.ops[0].size == i.ops[1].size;
@@ -171,14 +187,44 @@ const mir::register_target& registers() {
 std::expected<usize, std::string> scalarize_vectors(lil::module& m) {
     codegen::vector_rules rules{
         "AArch64",
-        [](const lil::type*) { return false; },
-        [](const lil::type*) { return false; },
+        [](const lil::type* t) { return is_legal_vector(t); },
+        [](const lil::type* t) { return is_legal_vector(t); },
     };
     return codegen::scalarize_vectors(m, rules);
 }
 
-void lower_frame(mir::function& f) {
+bool needs_frame(const mir::function& f) {
+    if (!f.frame_objects().empty() || f.outgoing_args_size() != 0 || !f.saved_registers().empty()) {
+        return true;
+    }
+    auto frame_register = [](reg r) { return r == fp || r == lr || r == sp; };
+    for (const mir::block& b : f.blocks()) {
+        for (const mir::instr& i : b.instrs) {
+            auto o = static_cast<op>(i.op);
+            if (o == op::bl || o == op::blr) {
+                return true;
+            }
+            for (const operand& x : i.ops) {
+                if ((x.kind == operand_kind::reg_ref && frame_register(x.r)) ||
+                    (x.kind == operand_kind::mem &&
+                     (x.mem.frame >= 0 || frame_register(x.mem.base)))) {
+                    return true;
+                }
+            }
+            if (std::ranges::any_of(i.implicit_uses, frame_register) ||
+                std::ranges::any_of(i.implicit_defs, frame_register)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void lower_frame(mir::function& f, const compile_options& options) {
     layout_branches(f);
+    if (options.optimize && !needs_frame(f)) {
+        return; // a leaf that keeps everything in registers: sp and fp stay as they are
+    }
     // From sp up: the outgoing stack arguments, the frame objects (smallest first, so that
     // spill slots stay close), then the callee-saved registers right below the saved frame
     // pointer and link register, which fp points at.
@@ -259,7 +305,17 @@ void lower_frame(mir::function& f) {
                                               operand::use_reg(frame_scratch, 8)}));
         }
     }
+    // Two at a time where the next is of the same kind: saved[n + 1] sits right below saved[n].
+    auto pairs_with_next = [&](usize n) {
+        return n + 1 < saved.size() && is_fpr(saved[n]) == is_fpr(saved[n + 1]);
+    };
     for (usize n = 0; n < saved.size(); ++n) {
+        if (pairs_with_next(n)) {
+            prologue.push_back(make(op::stp, {operand::use_reg(saved[n + 1], 8),
+                                              operand::use_reg(saved[n], 8), saved_slot(n + 1)}));
+            ++n;
+            continue;
+        }
         prologue.push_back(make(op::str, {operand::use_reg(saved[n], 8), saved_slot(n)}));
     }
     auto& entry = f.blocks().front().instrs;
@@ -273,6 +329,13 @@ void lower_frame(mir::function& f) {
         for (mir::instr& i : b.instrs) {
             if (static_cast<op>(i.op) == op::ret) {
                 for (usize n = 0; n < saved.size(); ++n) {
+                    if (pairs_with_next(n)) {
+                        rewritten.push_back(
+                            make(op::ldp, {operand::def_reg(saved[n + 1], 8),
+                                           operand::def_reg(saved[n], 8), saved_slot(n + 1)}));
+                        ++n;
+                        continue;
+                    }
                     rewritten.push_back(
                         make(op::ldr, {operand::def_reg(saved[n], 8), saved_slot(n)}));
                 }
@@ -379,6 +442,7 @@ std::expected<obj::object_file, std::string> compile(lil::module& m,
     if (auto scalarized = scalarize_vectors(m); !scalarized) {
         return std::unexpected(scalarized.error());
     }
+    legalize_vectors(m);
     auto machine = select_instructions(m, options);
     if (!machine) {
         return std::unexpected(machine.error());
@@ -389,12 +453,18 @@ std::expected<obj::object_file, std::string> compile(lil::module& m,
         if (!r) {
             return fail("in function '@" + f->name() + "': " + r.error());
         }
-        lower_frame(*f);
+        if (options.optimize) {
+            optimize_machine_code(*f, options);
+        }
+        lower_frame(*f, options);
+    }
+    if (options.optimize && options.size) {
+        outline_machine_code(*machine);
     }
     return emit_object(*machine, std::string(m.name()), options);
 }
 
-obj::object_file linux_runtime(std::string_view main_symbol, bool memory_runtime) {
+obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc, bool memory_runtime) {
     mir::module m;
     auto add = [&](const char* name, std::vector<mir::instr> code) {
         m.symbol(name);
@@ -421,16 +491,38 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool memory_runtime
         make(op::mov, {d64(lr), k(0)}),
     };
     if (memory_runtime) {
+        // x0 holds the dynamic linker's exit function (in a dynamic executable), which the
+        // call must not lose.
+        start.push_back(make(op::mov, {d64(x(19)), r64(x(0))}));
         start.push_back(make(op::bl, {operand::symbol_ref(m.symbol("alpine_rt_memory_init"))}));
+        start.push_back(make(op::mov, {d64(x(0)), r64(x(19))}));
     }
-    std::vector<mir::instr> run_main = {
-        make(op::ldr, {d64(x(0)), operand::mem_ref(at_sp, 8)}),
-        make(op::addr, {d64(x(1)), operand::mem_ref(after_argc, 8)}),
-        make(op::bl, {operand::symbol_ref(m.symbol(main_symbol))}),
-    };
-    start.insert(start.end(), run_main.begin(), run_main.end());
-    for (mir::instr& i : syscall(94)) { // exit_group(main's result)
-        start.push_back(std::move(i));
+    if (with_libc) {
+        // As glibc's crt1.o does: __libc_start_main(main, argc, argv, init, fini, rtld_fini,
+        // stack_end) sets up the C library, calls main, and exits through exit().
+        mir::memory main_address;
+        main_address.symbol = static_cast<i32>(m.symbol(main_symbol));
+        std::vector<mir::instr> run_main = {
+            make(op::mov, {d64(x(5)), r64(x(0))}),
+            make(op::ldr, {d64(x(1)), operand::mem_ref(at_sp, 8)}),
+            make(op::addr, {d64(x(2)), operand::mem_ref(after_argc, 8)}),
+            make(op::mov, {d64(x(6)), r64(sp)}),
+            make(op::addr, {d64(x(0)), operand::mem_ref(main_address, 8)}),
+            make(op::mov, {d64(x(3)), k(0)}),
+            make(op::mov, {d64(x(4)), k(0)}),
+            make(op::bl, {operand::symbol_ref(m.symbol("__libc_start_main"))}),
+        };
+        start.insert(start.end(), run_main.begin(), run_main.end());
+    } else {
+        std::vector<mir::instr> run_main = {
+            make(op::ldr, {d64(x(0)), operand::mem_ref(at_sp, 8)}),
+            make(op::addr, {d64(x(1)), operand::mem_ref(after_argc, 8)}),
+            make(op::bl, {operand::symbol_ref(m.symbol(main_symbol))}),
+        };
+        start.insert(start.end(), run_main.begin(), run_main.end());
+        for (mir::instr& i : syscall(94)) { // exit_group(main's result)
+            start.push_back(std::move(i));
+        }
     }
     start.push_back(make(op::brk, {k(1000)}));
     add("_start", std::move(start));
@@ -457,7 +549,6 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool memory_runtime
             with(syscall(222), {make(op::ret, {})})));
     // i32 alpine_rt_madvise(i64 address, i64 length, i32 advice)
     add("alpine_rt_madvise", with(syscall(233), {make(op::ret, {})}));
-    (void)r64;
     auto object = emit_object(m, "alpine-rt");
     ALPINE_ASSERT(object.has_value());
     return std::move(*object);

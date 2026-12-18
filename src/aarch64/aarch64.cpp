@@ -1,6 +1,7 @@
 #include "alpine/aarch64/aarch64.hpp"
 
 #include <array>
+#include <bit>
 #include <vector>
 
 namespace alpine::aarch64 {
@@ -55,6 +56,12 @@ mir::instr make_cond(op o, cond c, std::initializer_list<mir::operand> operands)
     return mir::instr{static_cast<u16>(o), static_cast<u8>(c), operands, {}, {}};
 }
 
+mir::instr make_lanes(op o, u32 lane_bytes, std::initializer_list<mir::operand> operands) {
+    mir::instr i = make(o, operands);
+    i.cond = static_cast<u8>(std::countr_zero(lane_bytes));
+    return i;
+}
+
 std::string print(const mir::module& m, const mir::function& f) {
     std::string out = "func " + f.name() + (f.is_global() ? " global" : "") + "\n";
     for (usize b = 0; b < f.blocks().size(); ++b) {
@@ -69,6 +76,12 @@ std::string print(const mir::module& m, const mir::function& f) {
             } else if (o == op::ldp_post) {
                 text = "ldp";
             }
+            if (text.starts_with("v")) {
+                // A vector instruction: its lanes, as in vadd.4s.
+                static constexpr std::array<std::string_view, 4> lanes = {".16b", ".8h", ".4s",
+                                                                          ".2d"};
+                text += lanes[i.cond & 3];
+            }
             out += "    " + text;
             for (usize n = 0; n < i.ops.size(); ++n) {
                 out += n == 0 ? std::string(text.size() < 8 ? 8 - text.size() : 1, ' ') : ", ";
@@ -78,7 +91,14 @@ std::string print(const mir::module& m, const mir::function& f) {
                     out += register_name(operand.r, operand.size);
                     break;
                 case mir::operand_kind::imm:
-                    out += "#" + std::to_string(operand.imm);
+                    if (o == op::mrs) {
+                        out += operand.imm == id_aa64isar0_el1   ? "id_aa64isar0_el1"
+                               : operand.imm == id_aa64isar1_el1 ? "id_aa64isar1_el1"
+                               : operand.imm == id_aa64pfr0_el1  ? "id_aa64pfr0_el1"
+                                                                : "#" + std::to_string(operand.imm);
+                    } else {
+                        out += "#" + std::to_string(operand.imm);
+                    }
                     break;
                 case mir::operand_kind::block:
                     out += f.blocks()[static_cast<usize>(operand.imm)].name;

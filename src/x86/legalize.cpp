@@ -163,50 +163,6 @@ bool scalarizable(const lil::instruction& i, bool avx2) {
     }
 }
 
-void scalarize(lil::module& m, lil::instruction& i) {
-    lil::builder b(m);
-    b.set_insert_point(&i);
-    lil::type_table& types = m.types();
-    const lil::type* result = i.ty();
-    usize count = result->count();
-    lil::value* r = m.get_poison(result);
-    for (usize n = 0; n < count; ++n) {
-        lil::value* index = m.get_int(types.i64(), n);
-        std::vector<lil::value*> lanes;
-        for (usize k = 0; k < i.operand_count(); ++k) {
-            lil::value* v = i.operand(k);
-            lanes.push_back(v->ty()->is_vector() ? b.extract_element(v, index) : v);
-        }
-        lil::value* lane = nullptr;
-        switch (lil::category(i.op())) {
-        case lil::opcode_category::int_binary:
-        case lil::opcode_category::float_binary:
-            lane = b.binary(i.op(), lanes[0], lanes[1], i.flags());
-            break;
-        case lil::opcode_category::float_unary:
-            lane = b.fneg(lanes[0], i.flags());
-            break;
-        case lil::opcode_category::int_compare:
-            lane = b.icmp(i.int_pred(), lanes[0], lanes[1]);
-            break;
-        case lil::opcode_category::float_compare:
-            lane = b.fcmp(i.float_pred(), lanes[0], lanes[1], i.flags());
-            break;
-        case lil::opcode_category::cast:
-            lane = b.cast(i.op(), lanes[0], result->element());
-            break;
-        case lil::opcode_category::select:
-            lane = b.select(lanes[0], lanes[1], lanes[2]);
-            break;
-        default:
-            ALPINE_UNREACHABLE("not a scalarizable opcode");
-        }
-        r = b.insert_element(r, lane, index);
-    }
-    i.replace_all_uses_with(r);
-    i.erase_from_parent();
-}
-
 } // namespace
 
 bool is_legal_vector(const lil::type* t, bool avx2) {
@@ -271,11 +227,11 @@ usize legalize_vectors(lil::module& m) {
             }
         }
         for (lil::instruction* i : work) {
-            scalarize(m, *i);
+            codegen::scalarize_lanes(m, *i);
             ++rewritten;
         }
     }
-    return rewritten;
+    return rewritten + codegen::legalize_mask_memory(m);
 }
 
 } // namespace alpine::x86

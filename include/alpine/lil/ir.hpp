@@ -377,11 +377,16 @@ inline constexpr std::string_view xgetbv_name = "alpine.xgetbv";
 /// least the given x86-64 level, a constant. Folds to a constant once the CPU is known.
 inline constexpr std::string_view cpu_at_least_name = "alpine.cpu_at_least";
 
+/// `i64 @alpine.aarch64_id_reg(i32 which)`: an AArch64 ID register, which says what the CPU
+/// has: 0 for ID_AA64ISAR0_EL1, 1 for ID_AA64ISAR1_EL1, 2 for ID_AA64PFR0_EL1 (which a
+/// constant). Linux lets programs read them (mrs), and fills in the fields it supports.
+inline constexpr std::string_view aarch64_id_reg_name = "alpine.aarch64_id_reg";
+
 /// Whether f is one of the built-in functions above, which the backends expand in place and
 /// emit no symbol for.
 [[nodiscard]] inline bool is_builtin_name(std::string_view name) {
     return name == va_start_name || name == cpuid_name || name == xgetbv_name ||
-           name == cpu_at_least_name;
+           name == cpu_at_least_name || name == aarch64_id_reg_name;
 }
 
 class function final : public global_value {

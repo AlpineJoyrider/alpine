@@ -16,8 +16,9 @@ struct options {
     u64 base_address = 0x400000;
     /// Leave out the symbol table (and, for static executables, the section headers).
     bool strip = false;
-    /// The dynamic linker that loads dynamic executables.
-    std::string interpreter = "/lib64/ld-linux-x86-64.so.2";
+    /// The dynamic linker that loads dynamic executables; empty for the machine's usual one
+    /// (/lib64/ld-linux-x86-64.so.2 or /lib/ld-linux-aarch64.so.1).
+    std::string interpreter{};
     /// DT_SONAME for shared libraries; left out when empty.
     std::string soname{};
 };
@@ -36,15 +37,14 @@ select_archive_members(std::span<const obj::object_file> objects,
 /// dynamic executable: calls go through PLT entries, other references through a GOT, data the
 /// code addresses directly is copied into the executable (copy relocations), and every
 /// library that provides a symbol is recorded as needed, with the symbol versions it was
-/// linked against. All bindings happen at load time (BIND_NOW). AArch64 executables are
-/// static only, for now.
+/// linked against. All bindings happen at load time (BIND_NOW).
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_executable(std::span<const obj::object_file> objects, const options& opts = {},
                 std::span<const obj::archive> archives = {},
                 std::span<const obj::shared_library> libraries = {});
 
-/// Links position-independent objects into an x86-64 Linux ELF shared library. Every global
-/// symbol the objects define is exported. Symbols that nothing defines are left for the
+/// Links position-independent objects into an x86-64 or AArch64 Linux ELF shared library. Every
+/// global symbol the objects define is exported. Symbols that nothing defines are left for the
 /// dynamic linker to find, as GNU ld does by default.
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_shared_library(std::span<const obj::object_file> objects, const options& opts = {},

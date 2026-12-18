@@ -978,6 +978,9 @@ private:
     /// True when the module's CPU level guarantees the feature (which the optimizer folds),
     /// and otherwise the feature's bit in the runtime feature mask.
     lil::value* cpu_has(std::string_view name) {
+        if (aarch64()) {
+            return aarch64_cpu_has(name);
+        }
         auto features = cpu_features();
         usize index = 0;
         while (features[index].name != name) {
@@ -1080,6 +1083,75 @@ private:
                                     b.binary(opcode::and_, word, i32(u64{1} << c.bit)), i32(0));
             if (c.os_state != 0) {
                 on = b.binary(opcode::and_, on, c.os_state == 1 ? avx_state : avx512_state);
+            }
+            lil::value* bit = b.binary(opcode::shl, b.cast(opcode::zext, on, t_.i64()), i64(k));
+            mask = b.binary(opcode::or_, mask, bit);
+        }
+        b.store(mask, cache);
+        b.ret(mask);
+        return f;
+    }
+
+    /// @cpu_has on AArch64: true for the baseline features, and otherwise the feature's bit
+    /// in the mask that `@alpine.cpu_features()` builds from the ID registers.
+    lil::value* aarch64_cpu_has(std::string_view name) {
+        auto features = aarch64_cpu_features();
+        usize index = 0;
+        while (features[index].name != name) {
+            ++index;
+        }
+        if (features[index].baseline) {
+            return m_.get_bool(true);
+        }
+        lil::value* mask = b_.call(aarch64_cpu_features_function(), {});
+        lil::value* bit = b_.binary(opcode::and_, mask, m_.get_int(t_.i64(), u64{1} << index));
+        return b_.icmp(lil::int_predicate::ne, bit, m_.get_int(t_.i64(), 0));
+    }
+
+    /// `i64 @alpine.cpu_features()` for AArch64: one bit per aarch64_cpu_features() entry,
+    /// with bit 63 set, read from the ID registers on the first call and cached.
+    lil::function* aarch64_cpu_features_function() {
+        if (lil::function* f = m_.find_function("alpine.cpu_features")) {
+            return f;
+        }
+        lil::function* f = m_.create_function("alpine.cpu_features", t_.function(t_.i64(), {}),
+                                              lil::linkage::internal);
+        lil::global_variable* cache =
+            m_.create_global("alpine.cpu_features.cache", t_.i64(), lil::linkage::internal, false);
+        lil::initializer zero;
+        zero.which = lil::initializer::kind::zero;
+        cache->set_initializer(zero);
+
+        lil::builder b(m_);
+        const lil::type* params[] = {t_.i32()};
+        lil::function* id_reg = builtin(lil::aarch64_id_reg_name, t_.i64(), params);
+        auto i64 = [&](u64 v) { return m_.get_int(t_.i64(), v); };
+
+        lil::basic_block* entry = f->create_block("entry");
+        lil::basic_block* hit = f->create_block("hit");
+        lil::basic_block* compute = f->create_block("compute");
+        b.set_insert_point(entry);
+        lil::value* cached = b.load(t_.i64(), cache);
+        b.br(b.icmp(lil::int_predicate::ne, cached, i64(0)), {hit}, {compute});
+        b.set_insert_point(hit);
+        b.ret(cached);
+
+        b.set_insert_point(compute);
+        std::array<lil::value*, 3> registers{};
+        for (u32 n = 0; n < 3; ++n) {
+            std::array<lil::value*, 1> which{m_.get_int(t_.i32(), n)};
+            registers[n] = b.call(id_reg, which);
+        }
+        lil::value* mask = i64(u64{1} << 63);
+        auto features = aarch64_cpu_features();
+        for (usize k = 0; k < features.size(); ++k) {
+            const aarch64_cpu_feature& c = features[k];
+            lil::value* field = b.binary(
+                opcode::and_, b.binary(opcode::lshr, registers[c.reg], i64(c.shift)), i64(0xf));
+            lil::value* on = b.icmp(lil::int_predicate::uge, field, i64(c.min));
+            if (c.signed_field) {
+                // 8 to 15 are negative: not implemented.
+                on = b.binary(opcode::and_, on, b.icmp(lil::int_predicate::ult, field, i64(8)));
             }
             lil::value* bit = b.binary(opcode::shl, b.cast(opcode::zext, on, t_.i64()), i64(k));
             mask = b.binary(opcode::or_, mask, bit);
@@ -2085,6 +2157,9 @@ std::unique_ptr<lil::module> lower(const module& m, context& ctx, const lower_op
 std::unique_ptr<lil::module> compile(context& ctx, const source_manager& sources, u32 file,
                                      diagnostic_engine& diags, const lower_options& options) {
     std::unique_ptr<module> m = parse(sources, file, diags);
+    if (m != nullptr && options.target) {
+        m->set_target(*options.target); // @cpu_has names the target's features
+    }
     if (m == nullptr || !check(*m, diags)) {
         return nullptr;
     }

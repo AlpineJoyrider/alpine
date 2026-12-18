@@ -5,6 +5,7 @@ target_link_libraries(alpine_test_framework PUBLIC alpine PRIVATE alpine_options
 
 add_executable(alpine_unit_tests
   unit/aarch64_encoder_test.cpp
+  unit/aarch64_peephole_test.cpp
   unit/apint_test.cpp
   unit/arena_test.cpp
   unit/data_layout_test.cpp
@@ -79,7 +80,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
   # C ABI cross-tests against the system C compiler, when there is one.
   find_program(ALPINE_TEST_CC NAMES cc gcc clang)
   if(ALPINE_TEST_CC)
-    foreach(abi_name IN ITEMS structs variadic cpu_has)
+    foreach(abi_name IN ITEMS structs variadic cpu_has vectors)
       foreach(level IN ITEMS O0 O1 O2)
         set(abi_test abi/${abi_name}_${level})
         set(opt_flag -${level})
@@ -154,9 +155,33 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                        -DRUNNER=${aarch64_runner}
                        -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/build_and_run.cmake)
     endforeach()
+    # Dynamic executables and shared libraries need the AArch64 dynamic linker: the system's
+    # on an AArch64 host, or a cross-compilation sysroot's under qemu.
+    set(aarch64_sysroot "")
+    if(aarch64_runner AND EXISTS /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1)
+      set(aarch64_sysroot /usr/aarch64-linux-gnu)
+    endif()
+    if(ALPINE_TEST_AARCH64_CC AND (aarch64_sysroot OR (NOT aarch64_runner AND
+                                                         EXISTS /lib/ld-linux-aarch64.so.1)))
+      add_test(NAME cli/shared_library_aarch64
+               COMMAND ${CMAKE_COMMAND}
+                       -DALPINE=$<TARGET_FILE:alpine_cli>
+                       -DCC=${ALPINE_TEST_AARCH64_CC}
+                       -DTARGET=aarch64-linux
+                       -DRUNNER=${aarch64_runner}
+                       -DSYSROOT=${aarch64_sysroot}
+                       -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli/shared
+                       -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shared_library_aarch64
+                       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/shared_library.cmake)
+    endif()
     if(ALPINE_TEST_AARCH64_CC)
       # Static, so that qemu needs no AArch64 dynamic loader.
-      foreach(abi_name IN ITEMS structs variadic)
+      foreach(abi_name IN ITEMS structs variadic halves vectors quads)
+        # f128 arithmetic calls the float runtime, which an archive carries along.
+        set(abi_emit obj)
+        if(abi_name STREQUAL "quads")
+          set(abi_emit lib)
+        endif()
         foreach(level IN ITEMS O0 O1 O2)
           set(opt_flag -${level})
           if(level STREQUAL "O0")
@@ -173,6 +198,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                            -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/${abi_name}_main.c
                            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_aarch64_${abi_name}_${level}
                            -DOPT=${opt_flag}
+                           -DEMIT=${abi_emit}
                            -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
         endforeach()
       endforeach()

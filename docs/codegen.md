@@ -91,7 +91,7 @@ O0 aims for compile speed and simple, obviously correct code.
   `tests/abi` checks all of this against the system C compiler.
 - Supported today: integers up to 128 bits, structs and arrays by value, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
   loads and stores, calls (direct and indirect), `select`, `switch`, all integer arithmetic and
-  all float operations except `frem`. `f16`, `bf16`, `f128`, `frem`, vectors, integers wider
+  all float operations (`frem` through the float runtime). `f16`, `bf16`, `f128`, vectors, integers wider
   than 128 bits, and conversions between floats and integers wider than 64 bits are rejected with
   a clear "does not support" error.
 
@@ -194,7 +194,8 @@ are split into lanes first (see below). Only SSE2 is assumed, the baseline of ev
 
 - **Registers:** 16-byte virtual registers in the xmm class. Both allocators spill them to
   16-byte slots and copy them with `movups`. Vector arguments and results use the float
-  argument registers (`xmm0` to `xmm7`) and `xmm0`, as the SysV ABI passes `__m128`.
+  argument registers (`xmm0` to `xmm7`) and `xmm0`, as the SysV ABI passes `__m128`; further
+  vector arguments go on the stack, 16 bytes each, 16-byte aligned.
 - **Native instructions:** loads and stores (`movups`, any alignment); integer `add`, `sub`,
   `and`, `or`, `xor` of every lane width; `mul` of 16-bit lanes (`pmullw`) and of 32-bit lanes
   (two `pmuludq` and shuffles); shifts of 16, 32 and 64-bit lanes by one constant amount
@@ -212,7 +213,9 @@ are split into lanes first (see below). Only SSE2 is assumed, the baseline of ev
 - **Legalization** (`x86::legalize_vectors`, before instruction selection): element-wise
   operations on these types that SSE2 lacks (division, multiplication of 8 and 64-bit lanes,
   shifts by varying amounts, other compares and conversions) become one scalar operation per lane
-  between `extractelement` and `insertelement`. `codegen::compile` therefore rewrites its module.
+  between `extractelement` and `insertelement`, and loads and stores of masks (one bit a lane in
+  memory) become an integer load or store and lane moves (`codegen::legalize_mask_memory`).
+  `codegen::compile` therefore rewrites its module.
 - **Other shapes** (`x86::scalarize_vectors`, before `legalize_vectors`): a vector of any other
   type, such as `<3 x i8>`, `<7 x i64>`, `<5 x i1>` or `<4 x f64>` without AVX2, becomes one
   scalar value per lane, and each instruction on it one scalar instruction per lane. Lane reads
@@ -303,38 +306,88 @@ against 0.24 s at O2, from `div`.
 ## AArch64
 
 `--target=aarch64-linux` (`lil::module::set_target`, or `hil::lower_options::target` for HIL)
-selects the AArch64 backend, which builds static Linux executables. Its pipeline is the O0 and
-O1 one above without the x86-specific steps: `aarch64::select_instructions`, the shared fast
-(O0) or linear-scan (O1 and up) allocator, `aarch64::lower_frame`, `aarch64::encode` and
-`aarch64::emit_object`.
+selects the AArch64 backend, which builds static and dynamic Linux executables and shared
+libraries. Its pipeline: `aarch64::select_instructions`, the shared fast (O0) or linear-scan
+(O1 and up) allocator, `aarch64::optimize_machine_code` (O1 and up), `aarch64::lower_frame`,
+`aarch64::outline_machine_code` (Os and Oz), `aarch64::encode` and `aarch64::emit_object`.
 
 - Registers: MIR registers 1 to 31 are x0 to x30, 32 is sp, 33 the zero register, and 34 to 65
-  are v0 to v31 (class `aarch64::fpr_class`). x0 to x14 and v0 to v7 and v16 to v29 are
-  caller-saved; x19 to x28 and v8 to v15 callee-saved. x16 and x17 (v30 and v31) hold values
+  are v0 to v31 (class `aarch64::fpr_class` for floats, `aarch64::vec_class` for vectors). x0
+  to x14 and v0 to v7 and v16 to v29 are caller-saved; x19 to x28 and v8 to v15 callee-saved
+  (only their low 64 bits, so vectors are allocated only to the caller-saved v registers). x16 and x17 (v30 and v31) hold values
   from stack slots, x15 is frame lowering's scratch, and x18 (the platform register), x29 (the
   frame pointer) and x30 (the link register) are never allocated.
 - Calls follow AAPCS64 as Linux uses it: integers in x0 to x7 and floats in v0 to v7, counted
   separately; 128-bit integers in an even-odd register pair; homogeneous float aggregates of up
   to four members in consecutive v registers; other aggregates up to 16 bytes in one or two x
-  registers, and bigger ones by reference to a copy; results in x0 and x1, v0 to v3, or memory
-  that x8 points to. Variadic functions save x0 to x7 and q0 to q7, and `va_list` is the
+  registers, and bigger ones by reference to a copy; 128-bit vectors in one q register (or 16
+  bytes of the stack, 16-byte aligned); results in x0 and x1, v0 to v3, or memory that x8
+  points to. Variadic functions save x0 to x7 and q0 to q7, and `va_list` is the
   AAPCS64 `{ stack, gr_top, vr_top, gr_offs, vr_offs }`, which HIL's `@va_arg` reads.
 - Frames: `stp x29, x30, [sp, #-16]!` and `mov x29, sp`, then `sub sp` for the rest; callee-saved
-  registers sit right below x29, and frame objects and outgoing arguments are addressed from
-  sp. Offsets no load or store reaches go through x15.
+  registers sit right below x29, saved and restored two at a time with `stp` and `ldp`, and
+  frame objects and outgoing arguments are addressed from sp. Offsets no load or store reaches
+  go through x15. When optimizing, a function that needs no frame (`aarch64::needs_frame`: no
+  frame objects, saved registers or calls, and no use of sp, x29 or x30) gets no prologue or
+  epilogue at all.
 - Integer division does not trap on AArch64, so the backend checks for a zero divisor (and
   `MIN / -1`) and traps with `brk #1000`, as x86-64 does with `ud2`.
 - Code: immediates by `movz`/`movn`/`movk` or a logical immediate, symbols by `adrp` and
   `add` (or `ldr` from the GOT), calls by `bl`, and branches fall through where they can.
   Relocations are `R_AARCH64_ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`, the `LDST*_ABS_LO12_NC`
   family, `ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`, `JUMP26`, `CALL26`, `ABS64`, `ABS32` and `PREL32`.
+- `@cpu_has` reads the ID registers with `mrs` (`@alpine.aarch64_id_reg`).
+- `f16` and `bf16` live in the low half of a vector register (`h`), as AAPCS64 passes them,
+  and are computed with in single precision: a sum, difference, product or quotient rounded
+  to single and then to the half format is the correctly rounded result, as single has more
+  than twice their precision plus two bits. `f16` converts with `fcvt`; `bf16` widens by a
+  shift and narrows by integer rounding to nearest even (NaNs stay NaNs). From `f64`, `bf16`
+  goes through `fcvtxn` (rounding to odd), and integers keep their top 24 bits and a sticky
+  bit, so no value is rounded twice the wrong way. Structs of up to four halves of one format
+  are homogeneous aggregates (GCC 14 passes structs of `__bf16` in general registers instead,
+  unlike Clang and AAPCS64).
+- Vectors use Advanced SIMD (NEON), which every AArch64 CPU has. The legal types are the same
+  128-bit ones as on x86-64 (`aarch64::is_legal_vector`), in q registers, with masks of 128/N
+  bits a lane; other shapes are split into lanes by the shared `codegen::scalarize_vectors`.
+  Selected directly: `add`, `sub`, `mul` (8 to 32-bit lanes), the logic operations, shifts by a
+  constant (`shl`, `ushr`, `sshr`) or by a vector (`ushl`/`sshl`, with the amount negated for
+  right shifts), every integer compare (`cmeq`, `cmgt`, `cmge`, `cmhi`, `cmhs`, swapping the
+  operands or inverting), float arithmetic and every float predicate (`fcmeq`, `fcmgt`,
+  `fcmge`; `one` and `ord` from two compares, the unordered predicates as the inverse of the
+  opposite ordered one), conversions between lanes of one width (`scvtf`, `ucvtf`, `fcvtzs`,
+  `fcvtzu`), masks widened and narrowed, `select` (`bsl`; without register allocation, whose
+  stack slots go through two scratch registers, `eor`/`and`/`eor`), lanes read and written at a
+  constant index (`umov`, `dup`, `ins`) or through a stack slot at a variable one, and
+  shuffles (`dup` of one lane, else one `ins` per lane that moves). Constants are `movi` for
+  zero, else `dup` and `ins` from general registers. `aarch64::legalize_vectors` splits
+  division, remainders, 64-bit multiplication and conversions that change the lane width into
+  lanes, and both backends load and store masks (one bit a lane in memory) through
+  `codegen::legalize_mask_memory`.
 - `aarch64::linux_runtime` provides `_start` and the same `alpine_rt_*` system call wrappers as
   on x86-64, through `svc #0`.
 
-Not yet: vectors stay scalarized (one value per lane), f16, bf16, f128 and `frem` are reported
-as unsupported, `@cpu_has` (which reads x86 CPU features) does not compile, there is no
-AArch64-specific peephole pass, scheduler or outliner, and executables are static only (the
-linker refuses shared libraries for AArch64).
+- `f128` lives in q registers, whole, as vectors do; its arithmetic is already calls to the
+  float runtime (see below). Constants are built like vector constants, and bitcasts to and
+  from `i128` move the halves with `umov` and `dup`/`ins`. Structs of up to four `f128` are
+  homogeneous aggregates; `tests/abi/quads.hil` checks this against GCC's `long double`.
+
+- Machine code clean-up (`aarch64::optimize_machine_code`, O1 and up, after register
+  allocation): a `cmp r, #0` or a `tst r, #(one bit)` right before the `b.eq` or `b.ne` that
+  ends a block becomes `cbz`, `cbnz`, `tbz` or `tbnz` (instruction selection never keeps the
+  flags live into another block); a load from the address the instruction before stored to
+  becomes a move from the stored register; and blocks are placed as on x86-64: fall-through
+  made explicit, branches to blocks that only jump sent to the final target, unreachable
+  blocks removed, and chains laid out from the entry. A `tbz` or `tbnz` reaches 32 KiB; the
+  encoder turns one that cannot reach into `tst` and `b.cond` and encodes the function again.
+- For size (Os and Oz): the returns of a function with a frame branch to one shared epilogue,
+  functions are aligned to 4 bytes instead of 16, and the machine outliner
+  (`aarch64::outline_machine_code`) moves instruction sequences that repeat across the module
+  into local `__alpine_outlined_N` functions, as on x86-64. A sequence becomes a `bl` only in
+  a function with a frame (whose prologue saved x30) and must not touch sp, x29 or x30 or call;
+  a sequence that ends in `ret` becomes a `b` and may hold anything, such as the epilogue.
+  Over the run tests, `.text` shrinks by about 6% at O2 and 27% at Os with these passes.
+
+Not yet: there is no AArch64 instruction scheduler.
 
 ## Alpine assembly (provisional)
 
@@ -381,9 +434,9 @@ relocatable files, so objects from GCC and Clang can be linked too.
 
 ## The linker
 
-`link::link_executable` produces a non-PIE ELF executable for x86-64 Linux at `0x400000`, and
-`link::link_shared_library` produces a shared library. For AArch64 objects it produces a static
-executable with 64 KiB pages; dynamic executables and shared libraries are x86-64 only.
+`link::link_executable` produces a non-PIE ELF executable for x86-64 or AArch64 Linux at
+`0x400000`, and `link::link_shared_library` produces a shared library. AArch64 images use 64 KiB
+pages (Linux may run with 4, 16 or 64 KiB ones there).
 
 - Symbol resolution: one strong definition per name; weak definitions yield to strong ones; an
   undefined weak symbol resolves to 0; common symbols are merged and placed in bss unless a real
@@ -403,14 +456,17 @@ Other formats (Mach-O, COFF), PIE and LTO come in later milestones.
 ## Dynamic linking
 
 An executable becomes dynamic as soon as a shared library provides one of its symbols. It then
-gets `PT_PHDR`, `PT_INTERP` (`/lib64/ld-linux-x86-64.so.2` by default) and `PT_DYNAMIC`, and:
+gets `PT_PHDR`, `PT_INTERP` (`/lib64/ld-linux-x86-64.so.2`, or `/lib/ld-linux-aarch64.so.1`
+for AArch64, by default) and `PT_DYNAMIC`, and:
 
-- Calls to imported functions go through PLT entries (`jmp [rip + GOT slot]`), and other
-  references to them through the GOT. Everything is bound at load time (`BIND_NOW`), so there is
-  no lazy-binding machinery.
-- Imported data that code addresses directly (as GCC's non-PIC and PIE code does) is copied into
-  the executable's bss with an `R_X86_64_COPY` relocation and exported, so the library uses the
-  copy.
+- Calls to imported functions go through PLT entries (`jmp [rip + GOT slot]` on x86-64; `adrp
+  x16`, `ldr x17`, `br x17` on AArch64, for `CALL26` and `JUMP26`), and other references to them
+  through the GOT. Everything is bound at load time (`BIND_NOW`), so there is no lazy-binding
+  machinery, and GOT entries use `GLOB_DAT` relocations on both machines.
+- Imported data that code addresses directly (as GCC's non-PIC code does, and its PIE code on
+  x86-64) is copied into the executable's bss with an `R_X86_64_COPY` or `R_AARCH64_COPY`
+  relocation and exported, so the library uses the copy. On AArch64 an import addressed with
+  `adrp` is a copy, or the PLT entry for a function.
 - Each library that provides a symbol becomes a `DT_NEEDED` entry (others are dropped, as with
   `--as-needed`). Imported symbols carry the version that defines them by default in their
   library (`.gnu.version` and `.gnu.version_r`), so `memcpy` binds to `GLIBC_2.14`, not the old
@@ -419,22 +475,24 @@ gets `PT_PHDR`, `PT_INTERP` (`/lib64/ld-linux-x86-64.so.2` by default) and `PT_D
 - `.init_array` and `.fini_array` sections are gathered in priority order and recorded as
   `DT_INIT_ARRAY` and `DT_FINI_ARRAY`.
 - When a library provides glibc's `__libc_start_main`, `codegen::link_executable` starts the
-  program through it, like `crt1.o` does, so the C library is initialized and `exit` flushes
+  program through it (on both machines), like `crt1.o` does, so the C library is initialized and `exit` flushes
   stdio. Programs that use libc should therefore link it (`-lc`).
 
 Shared libraries are `ET_DYN` images based at 0. Every global symbol the objects define is
-exported, absolute addresses become `R_X86_64_RELATIVE` relocations, and read-only data that
-needs relocations moves to the writable segment. GOT entries for exported symbols use
-`R_X86_64_GLOB_DAT`, so a program's copy of an exported variable wins. Undefined symbols are
-left for the dynamic linker. 32-bit absolute relocations and direct references to another
-library's data are rejected with a hint to compile with `-fPIC`.
+exported, absolute addresses become `RELATIVE` relocations, and read-only data that needs
+relocations moves to the writable segment. GOT entries for exported symbols use `GLOB_DAT`, so a
+program's copy of an exported variable wins. Undefined symbols are left for the dynamic linker.
+32-bit absolute relocations and direct references to another library's data (on AArch64, any
+`adrp` of an import) are rejected with a hint to compile with `-fPIC`.
 
 The code generator loads the addresses of declarations and of exported variables from the GOT
 (`mov reg, [rip + sym@GOTPCREL]`), which works in executables and shared libraries alike;
 everything else is addressed directly. `obj::read_elf_shared` reads the dynamic symbols,
 `DT_SONAME` and symbol versions of a shared library. The CLI finds `-l` libraries in the `-L`
 directories and then the system ones, preferring `.so` to `.a`, and follows GNU linker scripts
-such as `libc.so` (`GROUP`, `INPUT`, `AS_NEEDED`).
+such as `libc.so` (`GROUP`, `INPUT`, `AS_NEEDED`). For AArch64 the system directories include
+the cross-compilation sysroot `/usr/aarch64-linux-gnu/lib`, and shared libraries for the other
+machine are skipped; a library given by path must match the objects' machine.
 
 Not yet: thread-local storage, lazy binding, `DT_RUNPATH`, symbol visibility (hidden symbols
 are exported too), and version scripts.
@@ -458,6 +516,30 @@ deterministic. `alpine build --emit=lib` and `alpine archive` produce them.
 - `alpine_rt_mmap(i64 address, i64 length, i32 protection, i32 flags) -> i64`: an anonymous
   `mmap`.
 - `alpine_rt_madvise(i64 address, i64 length, i32 advice) -> i32`: the `madvise` system call.
+
+### The float runtime
+
+Some float operations have no instruction. `codegen::lower_float_operations` (which `compile`
+runs) turns them into calls, and `codegen::link_executable` links the float runtime
+(`src/codegen/float_runtime.lil`, compiled at -O1) when objects call it:
+
+- `alpine_rt_fmod(f64, f64) -> f64` for `frem` of every format (f32, f16 and bf16 widen to f64
+  and narrow back, which is exact, as the remainder is). It divides the significands bit by
+  bit, as musl's `fmod` does.
+- `f128` arithmetic, compares and conversions, on the bits as `i128`, between bitcasts, so
+  that `f128` values still move, load, store and cross calls as `f128` (AAPCS64 passes them in
+  q registers, like C's `long double`). `alpine_rt_f128_add`, `_sub`, `_mul`, `_div` and `_rem`
+  take and return the bits; `_cmp` returns 0 (equal), 1 (less), 2 (greater) or 3 (unordered),
+  which a predicate tests as a 4-bit mask; `_extend(x, fraction bits, exponent bits)` and
+  `_truncate` convert from and to the other binary formats; `_from_int(x, signed)` and
+  `_to_int(x, signed)` convert from and to `i128` (saturating; narrower integers are extended
+  or truncated around them). Results round to nearest even, honor subnormals, and give the
+  default NaN `0x7fff8000...0` for an invalid operation, as AArch64 does; a NaN operand comes
+  back quieted. Vector `f128` operations go lane by lane. The interpreter runs this same
+  runtime in a nested interpreter, so it agrees with compiled code bit for bit, and it agrees
+  with GCC's `__float128` (checked on hundreds of thousands of random operands).
+- `alpine build --emit=lib` adds the compiled float runtime to the archive when the code calls
+  it, so that a C linker can resolve the calls; `--emit=obj` leaves them to the final link.
 
 ### Memory checks (safety=full)
 
@@ -511,4 +593,6 @@ clears the memory itself, since reused blocks are not zero.
   every test that runs code is also compiled with `--target=aarch64-linux` at each level and
   with the memory checks, and must print what the interpreter prints. The encoder's unit tests
   compare against GNU as, the C ABI tests (`abi/aarch64_*`) link against an AArch64 cross GCC
-  (statically) and run under qemu, and `cli/hello_aarch64_*` builds the hello example.
+  (statically) and run under qemu, `cli/hello_aarch64_*` builds the hello example, and
+  `cli/shared_library_aarch64` repeats the dynamic linking checks with the cross GCC and the
+  sysroot's dynamic linker (`qemu-aarch64 -L /usr/aarch64-linux-gnu`).

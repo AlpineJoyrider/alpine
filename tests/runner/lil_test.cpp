@@ -11,6 +11,8 @@
 //                              (at -O0 and -O2), run natively, and match the error report
 //   RUN: opt <pipeline>        run a pass pipeline (like "O1" or "dce,simplify-cfg"),
 //                              verifying after each pass, and print the result
+// A "TARGET: <triple>" line (like "// TARGET: aarch64-linux") compiles and runs the test for
+// that target only, as for @cpu_has, whose features belong to one machine.
 // The output is then matched against the file's CHECK lines.
 //
 // On x86-64 Linux, "run" tests are also compiled to a native executable and run, and the
@@ -74,10 +76,30 @@ bool is_hil(std::string_view path) {
     return path.ends_with(".hil");
 }
 
-/// Parses a LIL file, or compiles a HIL file, to verified LIL, for target when given.
+/// The target a test's "TARGET:" line names, if it has one.
+std::optional<triple> test_target(std::string_view text) {
+    for (std::string_view marker : {"// TARGET:", "; TARGET:"}) {
+        usize at = text.find(marker);
+        if (at != std::string_view::npos) {
+            usize start = at + marker.size();
+            usize end = text.find('\n', start);
+            std::string name(text.substr(start, end - start));
+            name.erase(0, name.find_first_not_of(' '));
+            name.erase(name.find_last_not_of(" \r") + 1);
+            return triple::parse(name);
+        }
+    }
+    return std::nullopt;
+}
+
+/// Parses a LIL file, or compiles a HIL file, to verified LIL, for target when given, and
+/// otherwise for the test's "TARGET:" line, if it has one.
 std::unique_ptr<lil::module> load(context& ctx, source_manager& sources, u32 file,
                                   diagnostic_engine& diags,
                                   std::optional<triple> target = std::nullopt) {
+    if (!target) {
+        target = test_target(sources.text(file));
+    }
     if (is_hil(sources.name(file))) {
         // "// SAFETY: checks" anywhere in a HIL test lowers it with run-time checks.
         hil::lower_options options;
@@ -480,50 +502,15 @@ run_result run_once(const std::string& path, const std::string& text,
     return {true, output, !result.has_value()};
 }
 
-/// Runs the program unoptimized, then after -O1, -O2, -O3, -Os and -Oz, and after -O3 for
-/// x86-64-v3 (256-bit AVX2 vectors); every run must print the same.
-run_result run_interpreter(const std::string& path, const std::string& text,
-                           const std::vector<std::string>& words) {
-    run_result plain = run_once(path, text, words, "O0");
-    if (!plain.ok || plain.program_error) {
-        return plain; // after an error (perhaps undefined behavior) any output is allowed
-    }
-    for (std::string_view level : {"O1", "O2", "O3", "Os", "Oz"}) {
-        std::string flag = "-" + std::string(level);
-        run_result optimized = run_once(path, text, words, level);
-        if (!optimized.ok) {
-            return {false, "after " + flag + ": " + optimized.output};
-        }
-        if (optimized.output != plain.output) {
-            return {false, "output after " + flag + " differs:\n--- unoptimized\n" + plain.output +
-                               "--- " + flag + "\n" + optimized.output};
-        }
-    }
-    std::string flag = "-O3 -march=x86-64-v3";
-    run_result wide = run_once(path, text, words, "O3", cpu{3});
-    if (!wide.ok) {
-        return {false, "after " + flag + ": " + wide.output};
-    }
-    if (wide.output != plain.output) {
-        return {false, "output after " + flag + " differs:\n--- unoptimized\n" + plain.output +
-                           "--- " + flag + "\n" + wide.output};
-    }
-#ifdef ALPINE_NATIVE_TESTS
-    // The memory checks of safety=full must not report a correct program.
-    for (std::string_view level : {"O0", "O2"}) {
-        std::string checked = "-" + std::string(level) + " with memory checks";
-        run_result r = run_once(path, text, words, level, std::nullopt, true);
-        if (!r.ok) {
-            return {false, "after " + checked + ": " + r.output};
-        }
-        if (r.output != plain.output) {
-            return {false, "output after " + checked + " differs:\n--- unoptimized\n" +
-                               plain.output + "--- " + checked + "\n" + r.output};
-        }
-    }
+/// Runs a "run" test compiled for AArch64 at every level and with the memory checks, natively
+/// or under qemu (only interpreted, for a test that names the target, when neither can run
+/// it); each must print what plain printed.
+run_result run_aarch64_variants(const std::string& path, const std::string& text,
+                                const std::vector<std::string>& words, const run_result& plain) {
+    bool target_only = test_target(text).has_value();
     // The same program for AArch64, at every level and with the memory checks; the
     // interpreter runs each too, as lowering HIL for AArch64 reads va_list differently.
-    if (can_run(arch::aarch64)) {
+    if (can_run(arch::aarch64) || target_only) {
         struct variant {
             std::string_view level;
             bool check_memory;
@@ -542,6 +529,63 @@ run_result run_interpreter(const std::string& path, const std::string& text,
                 return {false, "output after " + variant_flag + " differs:\n--- unoptimized\n" +
                                    plain.output + "--- " + variant_flag + "\n" + r.output};
             }
+        }
+    }
+    return plain;
+}
+
+/// Runs the program unoptimized, then after -O1, -O2, -O3, -Os and -Oz, and after -O3 for
+/// x86-64-v3 (256-bit AVX2 vectors); every run must print the same.
+run_result run_interpreter(const std::string& path, const std::string& text,
+                           const std::vector<std::string>& words) {
+    // A "TARGET:" line limits the test to one target (as for @cpu_has, whose features differ).
+    std::optional<triple> fixed = test_target(text);
+    bool aarch64_only = fixed && fixed->arch == arch::aarch64;
+    run_result plain = run_once(path, text, words, "O0", std::nullopt, false,
+                                aarch64_only ? std::optional(aarch64_linux()) : fixed);
+    if (!plain.ok || plain.program_error) {
+        return plain; // after an error (perhaps undefined behavior) any output is allowed
+    }
+    if (aarch64_only) {
+        return run_aarch64_variants(path, text, words, plain);
+    }
+    for (std::string_view level : {"O1", "O2", "O3", "Os", "Oz"}) {
+        std::string flag = "-" + std::string(level);
+        run_result optimized = run_once(path, text, words, level, std::nullopt, false, fixed);
+        if (!optimized.ok) {
+            return {false, "after " + flag + ": " + optimized.output};
+        }
+        if (optimized.output != plain.output) {
+            return {false, "output after " + flag + " differs:\n--- unoptimized\n" + plain.output +
+                               "--- " + flag + "\n" + optimized.output};
+        }
+    }
+    std::string flag = "-O3 -march=x86-64-v3";
+    run_result wide = run_once(path, text, words, "O3", cpu{3}, false, fixed);
+    if (!wide.ok) {
+        return {false, "after " + flag + ": " + wide.output};
+    }
+    if (wide.output != plain.output) {
+        return {false, "output after " + flag + " differs:\n--- unoptimized\n" + plain.output +
+                           "--- " + flag + "\n" + wide.output};
+    }
+#ifdef ALPINE_NATIVE_TESTS
+    // The memory checks of safety=full must not report a correct program.
+    for (std::string_view level : {"O0", "O2"}) {
+        std::string checked = "-" + std::string(level) + " with memory checks";
+        run_result r = run_once(path, text, words, level, std::nullopt, true, fixed);
+        if (!r.ok) {
+            return {false, "after " + checked + ": " + r.output};
+        }
+        if (r.output != plain.output) {
+            return {false, "output after " + checked + " differs:\n--- unoptimized\n" +
+                               plain.output + "--- " + checked + "\n" + r.output};
+        }
+    }
+    if (!fixed) {
+        run_result a64 = run_aarch64_variants(path, text, words, plain);
+        if (!a64.ok) {
+            return a64;
         }
     }
 #endif

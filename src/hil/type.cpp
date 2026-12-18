@@ -278,6 +278,38 @@ std::span<const cpu_feature> cpu_features() {
     return table;
 }
 
+std::span<const aarch64_cpu_feature> aarch64_cpu_features() {
+    // name, register, shift, min, signed field, baseline
+    static constexpr aarch64_cpu_feature table[] = {
+        {"fp", 2, 16, 0, true, true},         {"asimd", 2, 20, 0, true, true},
+        {"fp16", 2, 16, 1, true, false},      {"sve", 2, 32, 1, false, false},
+        {"aes", 0, 4, 1, false, false},       {"pmull", 0, 4, 2, false, false},
+        {"sha1", 0, 8, 1, false, false},      {"sha2", 0, 12, 1, false, false},
+        {"sha512", 0, 12, 2, false, false},   {"crc32", 0, 16, 1, false, false},
+        {"lse", 0, 20, 2, false, false},      {"rdm", 0, 28, 1, false, false},
+        {"sha3", 0, 32, 1, false, false},     {"sm4", 0, 40, 1, false, false},
+        {"dotprod", 0, 44, 1, false, false},  {"fhm", 0, 48, 1, false, false},
+        {"rng", 0, 60, 1, false, false},      {"jscvt", 1, 12, 1, false, false},
+        {"fcma", 1, 16, 1, false, false},     {"lrcpc", 1, 20, 1, false, false},
+        {"bfloat16", 1, 44, 1, false, false}, {"i8mm", 1, 52, 1, false, false},
+    };
+    return table;
+}
+
+std::vector<std::string_view> cpu_feature_names(const triple& target) {
+    std::vector<std::string_view> names;
+    if (target.arch == arch::aarch64) {
+        for (const aarch64_cpu_feature& f : aarch64_cpu_features()) {
+            names.push_back(f.name);
+        }
+    } else {
+        for (const cpu_feature& f : cpu_features()) {
+            names.push_back(f.name);
+        }
+    }
+    return names;
+}
+
 std::string_view spelling(binary_op op) {
     switch (op) {
     case binary_op::add:

@@ -18,7 +18,7 @@
 //                                          compile, and link a Linux executable (static, or
 //                                          dynamic when shared libraries are used), a static
 //                                          library or a shared library; for x86-64 (the
-//                                          default) or aarch64-linux (static executables only)
+//                                          default) or aarch64-linux
 //   alpine archive <out.a> <objects.o...>  bundle objects into a static library
 
 #include "alpine/aarch64/aarch64.hpp"
@@ -39,6 +39,7 @@
 #include "alpine/x86/codegen.hpp"
 #include "alpine/x86/x86.hpp"
 
+#include <array>
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
@@ -288,13 +289,29 @@ public:
     std::vector<obj::archive> archives;
     std::vector<obj::shared_library> shared;
     std::vector<std::string> directories;
+    /// The machine being linked for: libraries for another one are skipped when searching.
+    arch machine = arch::x86_64;
 
-    /// Finds lib<name>.so, then lib<name>.a, in the -L directories and then the system ones.
+    /// Finds lib<name>.so, then lib<name>.a, in the -L directories and then the system ones
+    /// (for AArch64 also the cross-compilation sysroot /usr/aarch64-linux-gnu).
     bool load_name(const std::string& name) {
         std::vector<std::string> search = directories;
-        for (const char* d :
-             {"/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64",
-              "/lib64", "/usr/lib", "/lib"}) {
+        std::initializer_list<const char*> system =
+            machine == arch::aarch64
+                ? std::initializer_list<const char*>{"/usr/local/lib",
+                                                     "/usr/lib/aarch64-linux-gnu",
+                                                     "/lib/aarch64-linux-gnu",
+                                                     "/usr/aarch64-linux-gnu/lib",
+                                                     "/usr/lib",
+                                                     "/lib"}
+                : std::initializer_list<const char*>{"/usr/local/lib",
+                                                     "/usr/lib/x86_64-linux-gnu",
+                                                     "/lib/x86_64-linux-gnu",
+                                                     "/usr/lib64",
+                                                     "/lib64",
+                                                     "/usr/lib",
+                                                     "/lib"};
+        for (const char* d : system) {
             search.emplace_back(d);
         }
         for (const std::string& dir : search) {
@@ -302,7 +319,8 @@ public:
                 std::filesystem::path candidate =
                     std::filesystem::path(dir) / ("lib" + name + suffix);
                 std::error_code ec;
-                if (std::filesystem::is_regular_file(candidate, ec)) {
+                if (std::filesystem::is_regular_file(candidate, ec) &&
+                    !for_other_machine(candidate.string())) {
                     return load_path(candidate.string());
                 }
             }
@@ -343,6 +361,18 @@ public:
     }
 
 private:
+    /// Whether path is an ELF file for another machine than the one being linked for.
+    [[nodiscard]] bool for_other_machine(const std::string& path) const {
+        std::ifstream in(path, std::ios::binary);
+        std::array<char, 20> header{};
+        if (!in.read(header.data(), header.size()) || header[0] != 0x7f || header[1] != 'E') {
+            return false;
+        }
+        auto e_machine =
+            static_cast<u16>(static_cast<u8>(header[18]) | static_cast<u8>(header[19]) << 8);
+        return e_machine != (machine == arch::aarch64 ? obj::elf::em_aarch64 : obj::elf::em_x86_64);
+    }
+
     /// The files of GROUP, INPUT and AS_NEEDED commands; everything else is ignored.
     bool load_script(const std::string& path, const std::string& text) {
         std::string cleaned;
@@ -483,6 +513,7 @@ int build_command(const std::vector<std::string>& args) {
         if (codegen_options.check_memory) {
             codegen::instrument_memory(*m);
         }
+        codegen::lower_float_operations(*m);
         aarch64::compile_options a64;
         a64.optimize = optimize_backend;
         a64.size = backend.size;
@@ -490,6 +521,7 @@ int build_command(const std::vector<std::string>& args) {
             std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
             return 1;
         }
+        aarch64::legalize_vectors(*m);
         auto machine = aarch64::select_instructions(*m, a64);
         if (!machine) {
             std::fprintf(stderr, "alpine: %s\n", machine.error().c_str());
@@ -503,7 +535,15 @@ int build_command(const std::vector<std::string>& args) {
                 std::fprintf(stderr, "alpine: %s\n", r.error().c_str());
                 return 1;
             }
-            aarch64::lower_frame(*f);
+            if (a64.optimize) {
+                aarch64::optimize_machine_code(*f, a64);
+            }
+            aarch64::lower_frame(*f, a64);
+        }
+        if (a64.optimize && a64.size) {
+            aarch64::outline_machine_code(*machine);
+        }
+        for (auto& f : machine->functions) {
             listing += aarch64::print(*machine, *f) + "\n";
         }
         std::vector<u8> bytes(listing.begin(), listing.end());
@@ -513,6 +553,7 @@ int build_command(const std::vector<std::string>& args) {
         if (codegen_options.check_memory) {
             codegen::instrument_memory(*m);
         }
+        codegen::lower_float_operations(*m);
         if (auto scalarized = x86::scalarize_vectors(*m); !scalarized) {
             std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
             return 1;
@@ -568,6 +609,16 @@ int build_command(const std::vector<std::string>& args) {
             }
             members.push_back({std::filesystem::path(path).filename().string(), std::move(*bytes)});
         }
+        // The float runtime goes along, so that any linker can resolve its calls.
+        std::span<const obj::object_file> compiled(&*object, 1);
+        if (codegen::needs_float_runtime(compiled)) {
+            auto runtime = codegen::float_runtime(compiled);
+            if (!runtime) {
+                std::fprintf(stderr, "alpine: %s\n", runtime.error().c_str());
+                return 1;
+            }
+            members.push_back({"alpine-rt-float.o", obj::write_elf_relocatable(*runtime)});
+        }
         return write_file(output, obj::write_archive(members), false) ? 0 : 1;
     }
     std::vector<obj::object_file> inputs{std::move(*object)};
@@ -583,6 +634,7 @@ int build_command(const std::vector<std::string>& args) {
         }
         inputs.push_back(std::move(*parsed));
     }
+    loader.machine = m->target().arch;
     for (const std::string& library : libraries) {
         bool loaded = library.starts_with("-l") ? loader.load_name(library.substr(2))
                                                 : loader.load_path(library);

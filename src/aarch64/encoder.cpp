@@ -3,6 +3,9 @@
 #include "alpine/aarch64/aarch64.hpp"
 
 #include <bit>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace alpine::aarch64 {
 
@@ -31,6 +34,10 @@ public:
         u32 block;
     };
     std::vector<block_fixup> block_fixups;
+    /// The tbz and tbnz instructions, by the index of their block fixup.
+    std::unordered_map<usize, const mir::instr*> tests;
+    /// tbz and tbnz instructions to encode as tst and b.cond, which reach further.
+    const std::unordered_set<const mir::instr*>* long_tests = nullptr;
 
     std::expected<void, std::string> encode(const mir::instr& i) {
         for (const operand& o : i.ops) {
@@ -44,6 +51,7 @@ public:
         }
         auto o = static_cast<op>(i.op);
         auto c = static_cast<u32>(i.cond);
+        u32 lanes = c & 3; // the lane size of vector instructions
         switch (o) {
         case op::mov:
             return mov(i);
@@ -132,14 +140,24 @@ public:
         case op::fneg:
             emit(0x1E214000 | ftype(i.ops[0]) << 22 | r(i.ops[1]) << 5 | r(i.ops[0]));
             return {};
-        case op::fcvt:
-            if (i.ops[0].size == 8 && i.ops[1].size == 4) {
-                emit(0x1E22C000 | r(i.ops[1]) << 5 | r(i.ops[0]));
-            } else if (i.ops[0].size == 4 && i.ops[1].size == 8) {
-                emit(0x1E624000 | r(i.ops[1]) << 5 | r(i.ops[0]));
-            } else {
+        case op::fcvt: {
+            // The type field: 0 single, 1 double, 3 half.
+            auto type = [](u8 size) -> std::optional<u32> {
+                return size == 4 ? 0u : size == 8 ? 1u : size == 2 ? 3u : std::optional<u32>();
+            };
+            auto to = type(i.ops[0].size);
+            auto from = type(i.ops[1].size);
+            if (!to || !from || *to == *from) {
                 return fail("fcvt between these sizes is not supported");
             }
+            emit(0x1E224000 | *from << 22 | *to << 15 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::fcvtxn:
+            emit(0x7E616800 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        case op::clz:
+            emit(sf(i.ops[0]) | 0x5AC01000 | r(i.ops[1]) << 5 | r(i.ops[0]));
             return {};
         case op::fcmp:
             emit(0x1E202000 | ftype(i.ops[0]) << 22 | r(i.ops[1]) << 16 | r(i.ops[0]) << 5);
@@ -162,7 +180,9 @@ public:
         case op::str:
             return load_store(o == op::ldr, i.ops[0], i.ops[1]);
         case op::stp_pre:
-        case op::ldp_post: {
+        case op::ldp_post:
+        case op::stp:
+        case op::ldp: {
             const operand& m = i.ops[2];
             u8 size = i.ops[0].size;
             if (m.kind != operand_kind::mem || m.mem.symbol >= 0 || (size != 8 && size != 16) ||
@@ -172,7 +192,10 @@ public:
             bool fpr = is_fpr(i.ops[0].r);
             // opc: 10 for x registers and q registers, 01 for d registers.
             u32 opc = !fpr ? 2 : size == 16 ? 2 : 1;
-            u32 base = o == op::stp_pre ? 0x29800000 : 0x28C00000;
+            u32 base = o == op::stp_pre    ? 0x29800000
+                       : o == op::ldp_post ? 0x28C00000
+                       : o == op::stp      ? 0x29000000
+                                           : 0x29400000;
             auto imm7 = static_cast<u32>(m.mem.disp / size) & 0x7f;
             emit(opc << 30 | base | (fpr ? 1u << 26 : 0) | imm7 << 15 | r(i.ops[1]) << 10 |
                  hw(m.mem.base) << 5 | r(i.ops[0]));
@@ -197,6 +220,27 @@ public:
             branch(i.ops[1],
                    sf(i.ops[0]) | (o == op::cbz ? 0x34000000u : 0x35000000u) | r(i.ops[0]));
             return {};
+        case op::tbz:
+        case op::tbnz: {
+            auto bit = static_cast<u32>(i.ops[1].imm);
+            if (bit >= 8u * i.ops[0].size) {
+                return fail("bit number out of range");
+            }
+            if (long_tests != nullptr && long_tests->contains(&i)) {
+                // Out of reach: tst and b.cond, which reach 1 MiB (the flags are dead here,
+                // as the peephole that made the tbz checked).
+                operand mask = operand::immediate(i64{1} << bit, i.ops[0].size);
+                if (auto e = encode(make(op::tst, {i.ops[0], mask})); !e) {
+                    return e;
+                }
+                branch(i.ops[2], 0x54000000 | static_cast<u32>(o == op::tbz ? cond::eq : cond::ne));
+                return {};
+            }
+            tests.emplace(block_fixups.size(), &i);
+            branch(i.ops[2], (bit >> 5) << 31 | (o == op::tbz ? 0x36000000u : 0x37000000u) |
+                                 (bit & 31) << 19 | r(i.ops[0]));
+            return {};
+        }
         case op::bl:
             relocs.push_back(
                 {4 * words.size(), static_cast<u32>(i.ops[0].imm), obj::reloc_kind::call26, 0});
@@ -213,6 +257,132 @@ public:
             return {};
         case op::brk:
             emit(0xD4200000 | static_cast<u32>(i.ops[0].imm & 0xffff) << 5);
+            return {};
+        case op::vadd:
+        case op::vsub:
+        case op::vmul:
+        case op::vushl:
+        case op::vsshl:
+        case op::vcmeq:
+        case op::vcmgt:
+        case op::vcmge:
+        case op::vcmhi:
+        case op::vcmhs: {
+            u32 base = o == op::vadd    ? 0x4E208400
+                       : o == op::vsub  ? 0x6E208400
+                       : o == op::vmul  ? 0x4E209C00
+                       : o == op::vushl ? 0x6E204400
+                       : o == op::vsshl ? 0x4E204400
+                       : o == op::vcmeq ? 0x6E208C00
+                       : o == op::vcmgt ? 0x4E203400
+                       : o == op::vcmge ? 0x4E203C00
+                       : o == op::vcmhi ? 0x6E203400
+                                        : 0x6E203C00;
+            emit(base | lanes << 22 | r(i.ops[2]) << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vand:
+        case op::vorr:
+        case op::veor:
+        case op::vbsl: {
+            u32 base = o == op::vand   ? 0x4E201C00
+                       : o == op::vorr ? 0x4EA01C00
+                       : o == op::veor ? 0x6E201C00
+                                       : 0x6E601C00;
+            emit(base | r(i.ops[2]) << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vnot:
+            emit(0x6E205800 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        case op::vneg:
+            emit(0x6E20B800 | lanes << 22 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        case op::vshl:
+        case op::vushr:
+        case op::vsshr: {
+            // immh:immb is the lane width plus the amount for shl, twice the width minus it
+            // for right shifts.
+            u32 width = 8u << lanes;
+            auto amount = static_cast<u32>(i.ops[2].imm);
+            if (o == op::vshl ? amount >= width : amount == 0 || amount > width) {
+                return fail("vector shift amount out of range");
+            }
+            u32 field = o == op::vshl ? width + amount : 2 * width - amount;
+            u32 base = o == op::vshl ? 0x4F005400 : o == op::vushr ? 0x6F000400 : 0x4F000400;
+            emit(base | field << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vfadd:
+        case op::vfsub:
+        case op::vfmul:
+        case op::vfdiv:
+        case op::vfcmeq:
+        case op::vfcmge:
+        case op::vfcmgt: {
+            u32 base = o == op::vfadd    ? 0x4E20D400
+                       : o == op::vfsub  ? 0x4EA0D400
+                       : o == op::vfmul  ? 0x6E20DC00
+                       : o == op::vfdiv  ? 0x6E20FC00
+                       : o == op::vfcmeq ? 0x4E20E400
+                       : o == op::vfcmge ? 0x6E20E400
+                                         : 0x6EA0E400;
+            emit(base | (lanes & 1) << 22 | r(i.ops[2]) << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vfneg:
+        case op::vscvtf:
+        case op::vucvtf:
+        case op::vfcvtzs:
+        case op::vfcvtzu: {
+            u32 base = o == op::vfneg     ? 0x6EA0F800
+                       : o == op::vscvtf  ? 0x4E21D800
+                       : o == op::vucvtf  ? 0x6E21D800
+                       : o == op::vfcvtzs ? 0x4EA1B800
+                                          : 0x6EA1B800;
+            emit(base | (lanes & 1) << 22 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vdup:
+            emit(0x4E000C00 | (1u << lanes) << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        case op::vins: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit(0x4E001C00 | imm5 << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vinsel: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            auto from = static_cast<u32>(i.ops[3].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit(0x6E000400 | imm5 << 16 | (from << lanes) << 11 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vumov: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit((lanes == 3 ? 0x4E003C00u : 0x0E003C00u) | imm5 << 16 | r(i.ops[1]) << 5 |
+                 r(i.ops[0]));
+            return {};
+        }
+        case op::vduplane: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit(0x4E000400 | imm5 << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vdupel: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit(0x5E000400 | imm5 << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vmovi0:
+            emit(0x6F00E400 | r(i.ops[0]));
+            return {};
+        case op::mrs:
+            emit(0xD5300000 | static_cast<u32>(i.ops[1].imm & 0x7fff) << 5 | r(i.ops[0]));
             return {};
         case op::nop:
             emit(0xD503201F);
@@ -529,32 +699,48 @@ bool memory_offset(i64 disp, u8 size) {
 }
 
 std::expected<encoded_function, std::string> encode(const mir::function& f) {
-    encoder e;
-    std::vector<usize> block_start;
-    for (const mir::block& b : f.blocks()) {
-        block_start.push_back(e.words.size());
-        for (const mir::instr& i : b.instrs) {
-            if (auto r = e.encode(i); !r) {
-                return fail("in function '" + f.name() + "': " + r.error());
+    // tbz and tbnz reach 32 KiB; one that cannot reach becomes tst and b.cond, and the function
+    // is encoded again (which only moves later code further away, so this ends).
+    std::unordered_set<const mir::instr*> long_tests;
+    for (;;) {
+        encoder e;
+        e.long_tests = &long_tests;
+        std::vector<usize> block_start;
+        for (const mir::block& b : f.blocks()) {
+            block_start.push_back(e.words.size());
+            for (const mir::instr& i : b.instrs) {
+                if (auto r = e.encode(i); !r) {
+                    return fail("in function '" + f.name() + "': " + r.error());
+                }
             }
         }
-    }
-    for (const auto& fix : e.block_fixups) {
-        auto delta = static_cast<i64>(block_start[fix.block]) - static_cast<i64>(fix.word);
-        u32& w = e.words[fix.word];
-        if ((w & 0xfc000000) == 0x14000000) { // b: 26 bits
-            if (delta < -(i64{1} << 25) || delta >= (i64{1} << 25)) {
-                return fail("in function '" + f.name() + "': branch out of range");
+        usize lengthened = long_tests.size();
+        for (usize n = 0; n < e.block_fixups.size(); ++n) {
+            const auto& fix = e.block_fixups[n];
+            auto delta = static_cast<i64>(block_start[fix.block]) - static_cast<i64>(fix.word);
+            u32& w = e.words[fix.word];
+            if (auto test = e.tests.find(n); test != e.tests.end()) { // tbz, tbnz: 14 bits
+                if (delta < -(i64{1} << 13) || delta >= (i64{1} << 13)) {
+                    long_tests.insert(test->second);
+                    continue;
+                }
+                w |= (static_cast<u32>(delta) & 0x3fff) << 5;
+            } else if ((w & 0xfc000000) == 0x14000000) { // b: 26 bits
+                if (delta < -(i64{1} << 25) || delta >= (i64{1} << 25)) {
+                    return fail("in function '" + f.name() + "': branch out of range");
+                }
+                w |= static_cast<u32>(delta) & 0x3ffffff;
+            } else { // b.cond, cbz and cbnz: 19 bits
+                if (delta < -(i64{1} << 18) || delta >= (i64{1} << 18)) {
+                    return fail("in function '" + f.name() + "': conditional branch out of range");
+                }
+                w |= (static_cast<u32>(delta) & 0x7ffff) << 5;
             }
-            w |= static_cast<u32>(delta) & 0x3ffffff;
-        } else { // b.cond, cbz and cbnz: 19 bits
-            if (delta < -(i64{1} << 18) || delta >= (i64{1} << 18)) {
-                return fail("in function '" + f.name() + "': conditional branch out of range");
-            }
-            w |= (static_cast<u32>(delta) & 0x7ffff) << 5;
+        }
+        if (long_tests.size() == lengthened) {
+            return encoded_function{bytes_of(e.words), std::move(e.relocs)};
         }
     }
-    return encoded_function{bytes_of(e.words), std::move(e.relocs)};
 }
 
 std::expected<encoded_function, std::string> encode(const mir::instr& i) {

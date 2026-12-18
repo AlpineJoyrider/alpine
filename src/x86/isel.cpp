@@ -529,7 +529,13 @@ private:
                 high_[a] = hi;
             } else if (a->ty()->is_vector()) {
                 if (next_float >= std::size(float_argument_registers)) {
-                    return fail("vector arguments on the stack are not supported yet");
+                    // 16 bytes, 16-byte aligned on the stack.
+                    next_stack += next_stack % 2;
+                    emit(make(op::movups,
+                              {def(v, 16), mem(rbp, static_cast<i32>(16 + 8 * next_stack), 16)}));
+                    next_stack += 2;
+                    values_[a] = v;
+                    continue;
                 }
                 emit(make(
                     op::movups,
@@ -2216,6 +2222,9 @@ private:
             if (name == lil::xgetbv_name) {
                 return select_xgetbv(i);
             }
+            if (name == lil::aarch64_id_reg_name) {
+                return fail("the x86-64 backend does not support AArch64 CPU identification");
+            }
             if (name == lil::cpu_at_least_name) {
                 reg r = fresh();
                 bool known = module_.cpu().level >=
@@ -2317,7 +2326,11 @@ private:
                 }
             } else if (t->is_vector()) {
                 if (next_float >= std::size(float_argument_registers)) {
-                    return fail("vector arguments on the stack are not supported yet");
+                    next_stack += next_stack % 2;
+                    emit(make(op::movups,
+                              {mem(rsp, static_cast<i32>(8 * next_stack), 16), use(args[a], 16)}));
+                    next_stack += 2;
+                    continue;
                 }
                 reg x = float_argument_registers[next_float++];
                 emit(make(op::movups, {operand::def_reg(x, 16), use(args[a], 16)}));
@@ -2883,6 +2896,32 @@ private:
     std::expected<void, std::string> select_wide_cast(const lil::instruction& i) {
         const lil::type* from = i.operand(0)->ty();
         const lil::type* to = i.ty();
+        if (i.op() == lil::opcode::bitcast && (from->is_vector() || to->is_vector())) {
+            // A 128-bit vector and an i128: through a stack slot.
+            if ((from->is_vector() ? from : to)->element()->is_bool()) {
+                return fail("unsupported vector conversion");
+            }
+            reg slot = vector_slot();
+            if (from->is_vector()) {
+                auto v = value_reg(i.operand(0));
+                if (!v) {
+                    return std::unexpected(v.error());
+                }
+                emit(make(op::movups, {mem(slot, 0, 16), use(*v, 16)}));
+                define(i, {load_bytes(slot, 0, 8), load_bytes(slot, 8, 8)});
+                return {};
+            }
+            auto v = wide(i.operand(0));
+            if (!v) {
+                return std::unexpected(v.error());
+            }
+            store_bytes(slot, 0, 8, (*v)[0]);
+            store_bytes(slot, 8, 8, (*v)[1]);
+            reg r = fresh_vector();
+            emit(make(op::movups, {def(r, 16), mem(slot, 0, 16)}));
+            values_[&i] = r;
+            return {};
+        }
         if (auto r = check_type(from); !r) {
             return r;
         }

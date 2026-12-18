@@ -242,7 +242,11 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   `movbe`) is `true` at compile time, so the code that tests it folds away; otherwise the
   first test reads cpuid, and XCR0 for features that need the OS to save AVX or AVX-512
   state, and caches the answer. `if (@cpu_has(avx2)) { ... }` dispatches at run time.
-  The features are x86-64 ones, so the AArch64 backend does not compile `@cpu_has` yet.
+  For AArch64 the features are `fp asimd fp16 sve aes pmull sha1 sha2 sha512 crc32 lse rdm
+  sha3 sm4 dotprod fhm rng jscvt fcma lrcpc bfloat16 i8mm`. `fp` and `asimd` are on every
+  AArch64 Linux system and fold to `true`; the first test of another reads the ID registers
+  (`ID_AA64ISAR0_EL1`, `ID_AA64ISAR1_EL1` and `ID_AA64PFR0_EL1`, which Linux lets programs
+  read) and caches the answer. Naming a feature of the other machine is an error.
   The vector intrinsics are:
 
   | Intrinsic | Result |
@@ -263,8 +267,8 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   with AVX2, `-march=x86-64-v3`) in one register and splits other shapes into their lanes. A
   function other modules can call (`export` or `extern`) cannot take or return a vector of
   another shape, or a 256-bit one, because the C calling convention has no rule for it; pass a
-  pointer instead. The AArch64 backend splits every vector into lanes for now, so there
-  no exported function can take or return a vector.
+  pointer instead. The AArch64 backend keeps 128-bit vectors in one q register, with the same
+  rule for other shapes.
 
 ### Conversions
 

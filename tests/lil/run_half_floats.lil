@@ -1,0 +1,161 @@
+; RUN: run @main
+; f16 and bf16: the AArch64 backend computes in single precision and rounds once, and must
+; match the interpreter bit for bit, also where rounding twice would not.
+
+extern func @print_i64(i64)
+
+func @show16(f16 %x) {
+entry:
+    %bits = bitcast f16 %x to i16
+    %wide = zext i16 %bits to i64
+    call void @print_i64(i64 %wide)
+    ret
+}
+
+func @showb(bf16 %x) {
+entry:
+    %bits = bitcast bf16 %x to i16
+    %wide = zext i16 %bits to i64
+    call void @print_i64(i64 %wide)
+    ret
+}
+
+; Halves are passed and returned in vector registers.
+func @mad16(f16 %a, f16 %b, f16 %c) -> f16 {
+entry:
+    %p = fmul f16 %a, %b
+    %s = fadd f16 %p, %c
+    ret %s
+}
+
+func @madb(bf16 %a, bf16 %b, bf16 %c) -> bf16 {
+entry:
+    %p = fmul bf16 %a, %b
+    %s = fadd bf16 %p, %c
+    ret %s
+}
+
+; A homogeneous aggregate of halves goes in consecutive registers.
+func @swap({f16, f16} %pair) -> {f16, f16} {
+entry:
+    %in = alloca {f16, f16}
+    store {f16, f16} %pair, %in
+    %a = load f16, %in
+    %bp = ptradd %in, i64 2
+    %b = load f16, %bp
+    %out = alloca {f16, f16}
+    store f16 %b, %out
+    %op = ptradd %out, i64 2
+    store f16 %a, %op
+    %r = load {f16, f16}, %out
+    ret %r
+}
+
+export func @main() -> i64 {
+entry:
+    ; Arithmetic.
+    %a = call f16 @mad16(f16 1.5, f16 2.25, f16 0.1)
+    call void @show16(f16 %a)
+    %q = fdiv f16 1.0, 3.0
+    call void @show16(f16 %q)
+    %d = fsub f16 65504.0, -65504.0
+    call void @show16(f16 %d)
+    %n = fneg f16 %q
+    call void @show16(f16 %n)
+    %b = call bf16 @madb(bf16 1.5, bf16 3.0, bf16 0.1)
+    call void @showb(bf16 %b)
+    %qb = fdiv bf16 1.0, 3.0
+    call void @showb(bf16 %qb)
+    %nb = fneg bf16 %qb
+    call void @showb(bf16 %nb)
+    ; Conversions. 1 + 2^-8 + 2^-30 lies just above the midpoint between two bf16 values:
+    ; it rounds up, though rounding to single first would land on the midpoint and go down.
+    %close = fptrunc f64 0x3ff0100000400000 to bf16
+    call void @showb(bf16 %close)
+    %to16 = fptrunc f64 0x3ff0040000100000 to f16
+    call void @show16(f16 %to16)
+    %from32 = fptrunc f32 3.14159265 to bf16
+    call void @showb(bf16 %from32)
+    %from32h = fptrunc f32 3.14159265 to f16
+    call void @show16(f16 %from32h)
+    %back = fpext bf16 %qb to f64
+    %back_bits = bitcast f64 %back to i64
+    call void @print_i64(i64 %back_bits)
+    %back16 = fpext f16 %q to f32
+    %back16_bits = bitcast f32 %back16 to i32
+    %back16_wide = zext i32 %back16_bits to i64
+    call void @print_i64(i64 %back16_wide)
+    ; 2^40 + 2^32 + 1: just above a bf16 midpoint, so it rounds up.
+    %big = sitofp i64 1103806595073 to bf16
+    call void @showb(bf16 %big)
+    %neg = sitofp i64 -1103806595073 to bf16
+    call void @showb(bf16 %neg)
+    %huge = uitofp i64 -1 to bf16
+    call void @showb(bf16 %huge)
+    %small = sitofp i32 -1234 to f16
+    call void @show16(f16 %small)
+    %overflow = sitofp i64 70000 to f16
+    call void @show16(f16 %overflow)
+    %tie = uitofp i16 2049 to f16
+    call void @show16(f16 %tie)
+    %int = fptosi f16 -1234.5 to i32
+    %int_wide = sext i32 %int to i64
+    call void @print_i64(i64 %int_wide)
+    %intb = fptoui bf16 300.0 to i64
+    call void @print_i64(i64 %intb)
+    ; Compares and selects.
+    %lt = fcmp.olt f16 %q, 0.5
+    %sel = select i1 %lt, f16 %q, %a
+    call void @show16(f16 %sel)
+    %nan = fdiv bf16 0.0, 0.0
+    %uno = fcmp.uno bf16 %nan, %nan
+    %eq = fcmp.oeq bf16 %qb, %qb
+    %both = and i1 %uno, %eq
+    %flag = zext i1 %both to i64
+    call void @print_i64(i64 %flag)
+    ; Memory and aggregates.
+    %slot = alloca [2 x bf16]
+    store bf16 %qb, %slot
+    %second = ptradd %slot, i64 2
+    store bf16 %b, %second
+    %reload = load bf16, %second
+    call void @showb(bf16 %reload)
+    %pair_slot = alloca {f16, f16}
+    store f16 1.0, %pair_slot
+    %pair_second = ptradd %pair_slot, i64 2
+    store f16 -2.0, %pair_second
+    %pair = load {f16, f16}, %pair_slot
+    %swapped = call {f16, f16} @swap({f16, f16} %pair)
+    %result_slot = alloca {f16, f16}
+    store {f16, f16} %swapped, %result_slot
+    %first = load f16, %result_slot
+    call void @show16(f16 %first)
+    ret 0
+}
+
+; CHECK: print: 17139
+; CHECK-NEXT: print: 13653
+; CHECK-NEXT: print: 31744
+; CHECK-NEXT: print: 46421
+; CHECK-NEXT: print: 16531
+; CHECK-NEXT: print: 16043
+; CHECK-NEXT: print: 48811
+; CHECK-NEXT: print: 16257
+; CHECK-NEXT: print: 15361
+; CHECK-NEXT: print: 16457
+; CHECK-NEXT: print: 16968
+; CHECK-NEXT: print: 4599688147545096192
+; CHECK-NEXT: print: 1051369472
+; CHECK-NEXT: print: 21377
+; CHECK-NEXT: print: 54145
+; CHECK-NEXT: print: 24448
+; CHECK-NEXT: print: 58578
+; CHECK-NEXT: print: 31744
+; CHECK-NEXT: print: 26624
+; CHECK-NEXT: print: -1234
+; CHECK-NEXT: print: 300
+; CHECK-NEXT: print: 13653
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 16531
+; CHECK-NEXT: print: 49152
+; CHECK-NEXT: result: 0

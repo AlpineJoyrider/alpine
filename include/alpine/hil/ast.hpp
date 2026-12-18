@@ -269,9 +269,27 @@ struct cpu_feature {
     u8 os_state; ///< 0, or 1 if the OS must save AVX state, 2 if AVX-512 state.
 };
 
-/// The features @cpu_has knows, in a fixed order (their index is their bit in the runtime
-/// feature mask).
+/// The x86-64 features @cpu_has knows, in a fixed order (their index is their bit in the
+/// runtime feature mask).
 [[nodiscard]] std::span<const cpu_feature> cpu_features();
+
+/// Where an AArch64 ID register reports a CPU feature that @cpu_has can test: a 4-bit field
+/// that is at least min.
+struct aarch64_cpu_feature {
+    std::string_view name;
+    u8 reg;            ///< As @alpine.aarch64_id_reg numbers them: 0 ISAR0, 1 ISAR1, 2 PFR0.
+    u8 shift;          ///< The field's lowest bit.
+    u8 min;            ///< The smallest field value that means the feature is there.
+    bool signed_field; ///< A signed field, where 0xf (-1) means "not implemented".
+    bool baseline;     ///< Every AArch64 Linux system has it, so it is known at compile time.
+};
+
+/// The AArch64 features @cpu_has knows, in a fixed order (their index is their bit in the
+/// runtime feature mask).
+[[nodiscard]] std::span<const aarch64_cpu_feature> aarch64_cpu_features();
+
+/// The names of the features @cpu_has knows on a target.
+[[nodiscard]] std::vector<std::string_view> cpu_feature_names(const triple& target);
 
 /// The name after '@'.
 [[nodiscard]] std::string_view intrinsic_name(intrinsic_kind k);
@@ -484,6 +502,8 @@ public:
 
     [[nodiscard]] std::string_view name() const { return name_; }
     [[nodiscard]] const triple& target() const { return target_; }
+    /// Retargets the module before it is checked (the pointer size stays 64 bits).
+    void set_target(const triple& t) { target_ = t; }
     [[nodiscard]] type_table& types() { return types_; }
     [[nodiscard]] const type_table& types() const { return types_; }
 

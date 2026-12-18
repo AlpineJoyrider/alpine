@@ -1,0 +1,478 @@
+; RUN: run @main 5
+; Vector operations at their edges, for the backends that keep vectors in registers (SSE2 on
+; x86-64, Advanced SIMD on AArch64): compares with equal lanes and NaNs, shifts by a
+; different amount in each lane, conversions, selects, lanes picked by a variable index,
+; shuffles from two vectors, masks in memory (one bit a lane), bitcasts to i128, and more
+; vector arguments than there are argument registers.
+
+extern func @print_i64(i64)
+
+; Folds the two halves of a vector's bits into one number.
+func @hash(<2 x i64> %v) -> i64 {
+entry:
+    %a = extractelement <2 x i64> %v, i64 0
+    %b = extractelement <2 x i64> %v, i64 1
+    %m = mul i64 %a, 1000003
+    %r = xor i64 %m, %b
+    ret %r
+}
+
+func @hash4(<4 x i32> %v) -> i64 {
+entry:
+    %c = bitcast <4 x i32> %v to <2 x i64>
+    %r = call i64 @hash(<2 x i64> %c)
+    ret %r
+}
+
+func @mask4(<4 x i1> %m) -> i64 {
+entry:
+    %w = sext <4 x i1> %m to <4 x i32>
+    %r = call i64 @hash4(<4 x i32> %w)
+    ret %r
+}
+
+func @splat4(i64 %n) -> <4 x i32> {
+entry:
+    %t = trunc i64 %n to i32
+    %v = insertelement <4 x i32> poison, i32 %t, i64 0
+    %s = shufflevector <4 x i32> %v, poison, <4 x i32> <0, 0, 0, 0>
+    ret %s
+}
+
+; Every integer predicate on lanes that are equal, smaller and larger, signed and unsigned.
+func @int_compares(i64 %n) -> i64 {
+entry:
+    %s = call <4 x i32> @splat4(i64 %n)
+    %a = add <4 x i32> %s, <0, 1, -1, 2147483647>
+    %b = add <4 x i32> %s, <0, 0, 0, -2147483648>
+    %eq = icmp.eq <4 x i32> %a, %b
+    %ne = icmp.ne <4 x i32> %a, %b
+    %ult = icmp.ult <4 x i32> %a, %b
+    %ule = icmp.ule <4 x i32> %a, %b
+    %ugt = icmp.ugt <4 x i32> %a, %b
+    %uge = icmp.uge <4 x i32> %a, %b
+    %slt = icmp.slt <4 x i32> %a, %b
+    %sle = icmp.sle <4 x i32> %a, %b
+    %sgt = icmp.sgt <4 x i32> %a, %b
+    %sge = icmp.sge <4 x i32> %a, %b
+    %h1 = call i64 @mask4(<4 x i1> %eq)
+    %h2 = call i64 @mask4(<4 x i1> %ne)
+    %h3 = call i64 @mask4(<4 x i1> %ult)
+    %h4 = call i64 @mask4(<4 x i1> %ule)
+    %h5 = call i64 @mask4(<4 x i1> %ugt)
+    %h6 = call i64 @mask4(<4 x i1> %uge)
+    %h7 = call i64 @mask4(<4 x i1> %slt)
+    %h8 = call i64 @mask4(<4 x i1> %sle)
+    %h9 = call i64 @mask4(<4 x i1> %sgt)
+    %h10 = call i64 @mask4(<4 x i1> %sge)
+    %x1 = mul i64 %h1, 3
+    %x2 = add i64 %x1, %h2
+    %x3 = mul i64 %x2, 3
+    %x4 = add i64 %x3, %h3
+    %x5 = mul i64 %x4, 3
+    %x6 = add i64 %x5, %h4
+    %x7 = mul i64 %x6, 3
+    %x8 = add i64 %x7, %h5
+    %x9 = mul i64 %x8, 3
+    %x10 = add i64 %x9, %h6
+    %x11 = mul i64 %x10, 3
+    %x12 = add i64 %x11, %h7
+    %x13 = mul i64 %x12, 3
+    %x14 = add i64 %x13, %h8
+    %x15 = mul i64 %x14, 3
+    %x16 = add i64 %x15, %h9
+    %x17 = mul i64 %x16, 3
+    %x18 = add i64 %x17, %h10
+    ret %x18
+}
+
+; 64-bit and 8-bit lanes too.
+func @narrow_wide_compares(i64 %n) -> i64 {
+entry:
+    %a = insertelement <2 x i64> <0, 5>, i64 %n, i64 0
+    %b = insertelement <2 x i64> <0, -5>, i64 %n, i64 0
+    %lt = icmp.slt <2 x i64> %a, %b
+    %ult = icmp.ult <2 x i64> %a, %b
+    %lw = sext <2 x i1> %lt to <2 x i64>
+    %uw = sext <2 x i1> %ult to <2 x i64>
+    %h1 = call i64 @hash(<2 x i64> %lw)
+    %h2 = call i64 @hash(<2 x i64> %uw)
+    %t = trunc i64 %n to i8
+    %c = insertelement <16 x i8> poison, i8 %t, i64 0
+    %cs = shufflevector <16 x i8> %c, poison, <16 x i32> <0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>
+    %d = add <16 x i8> %cs, <0, 1, 2, 3, 4, 5, 6, 7, 120, 121, 122, 123, 124, 125, 126, 127>
+    %ge = icmp.sge <16 x i8> %d, <0, 6, 0, 9, 0, 10, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0>
+    %gw = sext <16 x i1> %ge to <16 x i8>
+    %gc = bitcast <16 x i8> %gw to <2 x i64>
+    %h3 = call i64 @hash(<2 x i64> %gc)
+    %x = mul i64 %h1, 7
+    %y = add i64 %x, %h2
+    %z = mul i64 %y, 7
+    %r = add i64 %z, %h3
+    ret %r
+}
+
+; Every float predicate, with equal lanes and NaNs.
+func @float_compares(i64 %n) -> i64 {
+entry:
+    %f = sitofp i64 %n to f32
+    %v = insertelement <4 x f32> poison, f32 %f, i64 0
+    %s = shufflevector <4 x f32> %v, poison, <4 x i32> <0, 0, 0, 0>
+    %a = fadd <4 x f32> %s, <0.0, 1.0, nan, 2.0>
+    %b = fadd <4 x f32> %s, <0.0, 0.0, 1.0, nan>
+    %oeq = fcmp.oeq <4 x f32> %a, %b
+    %one = fcmp.one <4 x f32> %a, %b
+    %olt = fcmp.olt <4 x f32> %a, %b
+    %ole = fcmp.ole <4 x f32> %a, %b
+    %ogt = fcmp.ogt <4 x f32> %a, %b
+    %oge = fcmp.oge <4 x f32> %a, %b
+    %ord = fcmp.ord <4 x f32> %a, %b
+    %ueq = fcmp.ueq <4 x f32> %a, %b
+    %une = fcmp.une <4 x f32> %a, %b
+    %ult = fcmp.ult <4 x f32> %a, %b
+    %ule = fcmp.ule <4 x f32> %a, %b
+    %ugt = fcmp.ugt <4 x f32> %a, %b
+    %uge = fcmp.uge <4 x f32> %a, %b
+    %uno = fcmp.uno <4 x f32> %a, %b
+    %h1 = call i64 @mask4(<4 x i1> %oeq)
+    %h2 = call i64 @mask4(<4 x i1> %one)
+    %h3 = call i64 @mask4(<4 x i1> %olt)
+    %h4 = call i64 @mask4(<4 x i1> %ole)
+    %h5 = call i64 @mask4(<4 x i1> %ogt)
+    %h6 = call i64 @mask4(<4 x i1> %oge)
+    %h7 = call i64 @mask4(<4 x i1> %ord)
+    %h8 = call i64 @mask4(<4 x i1> %ueq)
+    %h9 = call i64 @mask4(<4 x i1> %une)
+    %h10 = call i64 @mask4(<4 x i1> %ult)
+    %h11 = call i64 @mask4(<4 x i1> %ule)
+    %h12 = call i64 @mask4(<4 x i1> %ugt)
+    %h13 = call i64 @mask4(<4 x i1> %uge)
+    %h14 = call i64 @mask4(<4 x i1> %uno)
+    %x1 = mul i64 %h1, 5
+    %x2 = add i64 %x1, %h2
+    %x3 = mul i64 %x2, 5
+    %x4 = add i64 %x3, %h3
+    %x5 = mul i64 %x4, 5
+    %x6 = add i64 %x5, %h4
+    %x7 = mul i64 %x6, 5
+    %x8 = add i64 %x7, %h5
+    %x9 = mul i64 %x8, 5
+    %x10 = add i64 %x9, %h6
+    %x11 = mul i64 %x10, 5
+    %x12 = add i64 %x11, %h7
+    %x13 = mul i64 %x12, 5
+    %x14 = add i64 %x13, %h8
+    %x15 = mul i64 %x14, 5
+    %x16 = add i64 %x15, %h9
+    %x17 = mul i64 %x16, 5
+    %x18 = add i64 %x17, %h10
+    %x19 = mul i64 %x18, 5
+    %x20 = add i64 %x19, %h11
+    %x21 = mul i64 %x20, 5
+    %x22 = add i64 %x21, %h12
+    %x23 = mul i64 %x22, 5
+    %x24 = add i64 %x23, %h13
+    %x25 = mul i64 %x24, 5
+    %x26 = add i64 %x25, %h14
+    ret %x26
+}
+
+; Shifts by a different amount in each lane, and by splats of 0 and of the largest amount.
+func @shifts(i64 %n) -> i64 {
+entry:
+    %s = call <4 x i32> @splat4(i64 %n)
+    %a = mul <4 x i32> %s, <-123456789, 987654321, -1, 77>
+    %k = add <4 x i32> %s, <0, 3, 10, -5>
+    %shl = shl <4 x i32> %a, %k
+    %lshr = lshr <4 x i32> %a, %k
+    %ashr = ashr <4 x i32> %a, %k
+    %z = shl <4 x i32> %a, <0, 0, 0, 0>
+    %m = lshr <4 x i32> %a, <31, 31, 31, 31>
+    %q = ashr <4 x i32> %a, <31, 31, 31, 31>
+    %h1 = call i64 @hash4(<4 x i32> %shl)
+    %h2 = call i64 @hash4(<4 x i32> %lshr)
+    %h3 = call i64 @hash4(<4 x i32> %ashr)
+    %h4 = call i64 @hash4(<4 x i32> %z)
+    %h5 = call i64 @hash4(<4 x i32> %m)
+    %h6 = call i64 @hash4(<4 x i32> %q)
+    %w = sext <4 x i32> %a to <4 x i64>
+    %wl = shufflevector <4 x i64> %w, poison, <2 x i32> <0, 3>
+    %wk = insertelement <2 x i64> <63, 0>, i64 %n, i64 1
+    %ws = ashr <2 x i64> %wl, %wk
+    %h7 = call i64 @hash(<2 x i64> %ws)
+    %b = trunc <4 x i32> %a to <4 x i16>
+    %b8 = shufflevector <4 x i16> %b, %b, <8 x i32> <0, 1, 2, 3, 4, 5, 6, 7>
+    %bk = trunc <4 x i32> %k to <4 x i16>
+    %bk8 = shufflevector <4 x i16> %bk, %bk, <8 x i32> <0, 1, 2, 3, 7, 6, 5, 4>
+    %bs = lshr <8 x i16> %b8, %bk8
+    %bc = bitcast <8 x i16> %bs to <2 x i64>
+    %h8 = call i64 @hash(<2 x i64> %bc)
+    %x1 = add i64 %h1, %h2
+    %x2 = mul i64 %x1, 11
+    %x3 = add i64 %x2, %h3
+    %x4 = mul i64 %x3, 11
+    %x5 = add i64 %x4, %h4
+    %x6 = mul i64 %x5, 11
+    %x7 = add i64 %x6, %h5
+    %x8 = mul i64 %x7, 11
+    %x9 = add i64 %x8, %h6
+    %x10 = mul i64 %x9, 11
+    %x11 = add i64 %x10, %h7
+    %x12 = mul i64 %x11, 11
+    %x13 = add i64 %x12, %h8
+    ret %x13
+}
+
+; Conversions between lanes of the same width, masks widened and narrowed, and the ones
+; that change the width (split into lanes).
+func @conversions(i64 %n) -> i64 {
+entry:
+    %s = call <4 x i32> @splat4(i64 %n)
+    %a = mul <4 x i32> %s, <-1000, 3, 1000000, -7>
+    %f = sitofp <4 x i32> %a to <4 x f32>
+    %u = uitofp <4 x i32> %a to <4 x f32>
+    %g = fmul <4 x f32> %f, <0.5, -2.25, 0.125, 3.0>
+    %back = fptosi <4 x f32> %g to <4 x i32>
+    %ub = fdiv <4 x f32> %u, <4096.0, 2.0, 1024.0, 1048576.0>
+    %uback = fptoui <4 x f32> %ub to <4 x i32>
+    %fc = bitcast <4 x f32> %f to <4 x i32>
+    %uc = bitcast <4 x f32> %u to <4 x i32>
+    %h1 = call i64 @hash4(<4 x i32> %fc)
+    %h2 = call i64 @hash4(<4 x i32> %uc)
+    %h3 = call i64 @hash4(<4 x i32> %back)
+    %h4 = call i64 @hash4(<4 x i32> %uback)
+    %odd = trunc <4 x i32> %a to <4 x i1>
+    %z = zext <4 x i1> %odd to <4 x i32>
+    %h5 = call i64 @hash4(<4 x i32> %z)
+    %d = insertelement <2 x i64> <-3, 9007199254740993>, i64 %n, i64 0
+    %df = sitofp <2 x i64> %d to <2 x f64>
+    %dn = fneg <2 x f64> %df
+    %di = fptosi <2 x f64> %dn to <2 x i64>
+    %h6 = call i64 @hash(<2 x i64> %di)
+    %du = uitofp <2 x i64> %d to <2 x f64>
+    %dc = bitcast <2 x f64> %du to <2 x i64>
+    %h7 = call i64 @hash(<2 x i64> %dc)
+    %x1 = add i64 %h1, %h2
+    %x2 = mul i64 %x1, 13
+    %x3 = add i64 %x2, %h3
+    %x4 = mul i64 %x3, 13
+    %x5 = add i64 %x4, %h4
+    %x6 = mul i64 %x5, 13
+    %x7 = add i64 %x6, %h5
+    %x8 = mul i64 %x7, 13
+    %x9 = add i64 %x8, %h6
+    %x10 = mul i64 %x9, 13
+    %x11 = add i64 %x10, %h7
+    ret %x11
+}
+
+; Selects by a mask and by one condition, divisions and 64-bit products (split into lanes).
+func @selects_and_division(i64 %n) -> i64 {
+entry:
+    %s = call <4 x i32> @splat4(i64 %n)
+    %a = mul <4 x i32> %s, <-17, 23, 1000, -3>
+    %b = add <4 x i32> %s, <1, 2, 3, 4>
+    %lt = icmp.slt <4 x i32> %a, %b
+    %min = select <4 x i1> %lt, <4 x i32> %a, %b
+    %odd = trunc i64 %n to i1
+    %pick = select i1 %odd, <4 x i32> %a, %b
+    %q = sdiv <4 x i32> %a, %b
+    %r = urem <4 x i32> %a, %b
+    %h1 = call i64 @hash4(<4 x i32> %min)
+    %h2 = call i64 @hash4(<4 x i32> %pick)
+    %h3 = call i64 @hash4(<4 x i32> %q)
+    %h4 = call i64 @hash4(<4 x i32> %r)
+    %w = insertelement <2 x i64> <-6148914691236517205, 81985529216486895>, i64 %n, i64 1
+    %p = mul <2 x i64> %w, <-7046029254386353131, 3>
+    %h5 = call i64 @hash(<2 x i64> %p)
+    %fa = insertelement <2 x f64> <1.5, -2.5>, f64 0.25, i64 1
+    %fb = sitofp i64 %n to f64
+    %fs = insertelement <2 x f64> %fa, f64 %fb, i64 0
+    %fl = fcmp.olt <2 x f64> %fs, <3.0, 3.0>
+    %fm = select <2 x i1> %fl, <2 x f64> %fs, <-1.0, -1.0>
+    %fmc = bitcast <2 x f64> %fm to <2 x i64>
+    %h6 = call i64 @hash(<2 x i64> %fmc)
+    %x1 = add i64 %h1, %h2
+    %x2 = mul i64 %x1, 17
+    %x3 = add i64 %x2, %h3
+    %x4 = mul i64 %x3, 17
+    %x5 = add i64 %x4, %h4
+    %x6 = mul i64 %x5, 17
+    %x7 = add i64 %x6, %h5
+    %x8 = mul i64 %x7, 17
+    %x9 = add i64 %x8, %h6
+    ret %x9
+}
+
+; Lanes read and written at a variable index, float lanes, and shuffles.
+func @lanes(i64 %n) -> i64 {
+entry:
+    %s = call <4 x i32> @splat4(i64 %n)
+    %a = mul <4 x i32> %s, <1, 2, 3, 4>
+    %b = add <4 x i32> %s, <100, 200, 300, 400>
+    %i = and i64 %n, 3
+    %x = extractelement <4 x i32> %a, i64 %i
+    %c = insertelement <4 x i32> %b, i32 %x, i64 %i
+    %h1 = call i64 @hash4(<4 x i32> %c)
+    %two = shufflevector <4 x i32> %a, %b, <4 x i32> <7, 0, 5, 2>
+    %h2 = call i64 @hash4(<4 x i32> %two)
+    %rev = shufflevector <4 x i32> %b, poison, <4 x i32> <3, 2, 1, 0>
+    %h3 = call i64 @hash4(<4 x i32> %rev)
+    %dup = shufflevector <4 x i32> %a, %b, <4 x i32> <6, 6, 6, 6>
+    %h4 = call i64 @hash4(<4 x i32> %dup)
+    %mostly_b = shufflevector <4 x i32> %a, %b, <4 x i32> <4, 5, 0, 7>
+    %h5 = call i64 @hash4(<4 x i32> %mostly_b)
+    %f = sitofp <4 x i32> %a to <4 x f32>
+    %f2 = extractelement <4 x f32> %f, i64 2
+    %f3 = extractelement <4 x f32> %f, i64 %i
+    %fs = fadd f32 %f2, %f3
+    %g = insertelement <4 x f32> %f, f32 %fs, i64 1
+    %g2 = insertelement <4 x f32> %g, f32 %f2, i64 %i
+    %gc = bitcast <4 x f32> %g2 to <4 x i32>
+    %h6 = call i64 @hash4(<4 x i32> %gc)
+    %fp = insertelement <4 x f32> poison, f32 %fs, i64 3
+    %fq = shufflevector <4 x f32> %fp, poison, <4 x i32> <3, 3, 3, 3>
+    %fqc = bitcast <4 x f32> %fq to <4 x i32>
+    %h7 = call i64 @hash4(<4 x i32> %fqc)
+    %m = icmp.ugt <4 x i32> %a, <3, 3, 3, 3>
+    %mb = extractelement <4 x i1> %m, i64 %i
+    %mz = zext i1 %mb to i64
+    %m2 = insertelement <4 x i1> %m, i1 true, i64 0
+    %m3 = insertelement <4 x i1> %m2, i1 false, i64 %i
+    %h8 = call i64 @mask4(<4 x i1> %m3)
+    %x1 = add i64 %h1, %h2
+    %x2 = mul i64 %x1, 19
+    %x3 = add i64 %x2, %h3
+    %x4 = mul i64 %x3, 19
+    %x5 = add i64 %x4, %h4
+    %x6 = mul i64 %x5, 19
+    %x7 = add i64 %x6, %h5
+    %x8 = mul i64 %x7, 19
+    %x9 = add i64 %x8, %h6
+    %x10 = mul i64 %x9, 19
+    %x11 = add i64 %x10, %h7
+    %x12 = mul i64 %x11, 19
+    %x13 = add i64 %x12, %h8
+    %x14 = add i64 %x13, %mz
+    ret %x14
+}
+
+; Masks in memory hold one bit a lane; vectors bitcast to and from i128.
+func @memory(i64 %n) -> i64 {
+entry:
+    %slot = alloca [4 x i8], align 4
+    %s = call <4 x i32> @splat4(i64 %n)
+    %a = mul <4 x i32> %s, <1, -1, 3, -3>
+    %m = icmp.sgt <4 x i32> %a, <0, 0, 0, 0>
+    store <4 x i1> %m, %slot
+    %bits = load i8, %slot
+    %bz = zext i8 %bits to i64
+    store i8 10, %slot
+    %m2 = load <4 x i1>, %slot
+    %h1 = call i64 @mask4(<4 x i1> %m2)
+    %t = trunc i64 %n to i16
+    %t16 = xor i16 %t, -21846
+    %p16 = ptradd %slot, i64 2
+    store i16 %t16, %p16
+    %m3 = load <16 x i1>, %p16
+    %w3 = sext <16 x i1> %m3 to <16 x i8>
+    %c3 = bitcast <16 x i8> %w3 to <2 x i64>
+    %h2 = call i64 @hash(<2 x i64> %c3)
+    %wide = bitcast <4 x i32> %a to i128
+    %hi = lshr i128 %wide, 40
+    %lo = trunc i128 %hi to i64
+    %again = add i128 %wide, 1
+    %v = bitcast i128 %again to <2 x i64>
+    %h3 = call i64 @hash(<2 x i64> %v)
+    %x1 = mul i64 %bz, 23
+    %x2 = add i64 %x1, %h1
+    %x3 = mul i64 %x2, 23
+    %x4 = add i64 %x3, %h2
+    %x5 = mul i64 %x4, 23
+    %x6 = add i64 %x5, %h3
+    %x7 = xor i64 %x6, %lo
+    ret %x7
+}
+
+; Ten vector arguments: eight in registers, two on the stack, and vectors live across calls.
+func @many(<4 x i32> %a, <4 x i32> %b, <4 x i32> %c, <4 x i32> %d, <4 x i32> %e,
+           <2 x f64> %f, <4 x i32> %g, <4 x i32> %h, <2 x f64> %i, i64 %k, <4 x i32> %j)
+    -> <4 x i32> {
+entry:
+    %ab = add <4 x i32> %a, %b
+    %cd = sub <4 x i32> %c, %d
+    %ef = add <4 x i32> %ab, %e
+    %fi = fadd <2 x f64> %f, %i
+    %fc = bitcast <2 x f64> %fi to <4 x i32>
+    %gh = mul <4 x i32> %g, %h
+    %t = trunc i64 %k to i32
+    %kv = insertelement <4 x i32> %j, i32 %t, i64 2
+    %x = xor <4 x i32> %ef, %cd
+    %y = add <4 x i32> %x, %fc
+    %z = add <4 x i32> %y, %gh
+    %r = add <4 x i32> %z, %kv
+    ret %r
+}
+
+func @calls(i64 %n) -> i64 {
+entry:
+    %s = call <4 x i32> @splat4(i64 %n)
+    %a = mul <4 x i32> %s, <1, 2, 3, 4>
+    %b = add <4 x i32> %a, <5, 6, 7, 8>
+    %c = mul <4 x i32> %b, %a
+    %d = sub <4 x i32> %c, %s
+    %e = xor <4 x i32> %d, %a
+    %fn = sitofp i64 %n to f64
+    %f = insertelement <2 x f64> <0.5, 0.25>, f64 %fn, i64 1
+    %g = add <4 x i32> %e, %b
+    %h = shl <4 x i32> %g, <1, 2, 3, 4>
+    %i = fmul <2 x f64> %f, <3.0, -1.5>
+    %j = sub <4 x i32> %h, %c
+    %r = call <4 x i32> @many(<4 x i32> %a, <4 x i32> %b, <4 x i32> %c, <4 x i32> %d,
+                              <4 x i32> %e, <2 x f64> %f, <4 x i32> %g, <4 x i32> %h,
+                              <2 x f64> %i, i64 %n, <4 x i32> %j)
+    %h1 = call i64 @hash4(<4 x i32> %r)
+    %all = add <4 x i32> %a, %b
+    %all2 = add <4 x i32> %all, %c
+    %all3 = add <4 x i32> %all2, %d
+    %all4 = add <4 x i32> %all3, %e
+    %all5 = add <4 x i32> %all4, %g
+    %all6 = add <4 x i32> %all5, %h
+    %all7 = add <4 x i32> %all6, %j
+    %h2 = call i64 @hash4(<4 x i32> %all7)
+    %x = mul i64 %h1, 29
+    %y = add i64 %x, %h2
+    ret %y
+}
+
+func @main(i64 %n) {
+entry:
+    %r1 = call i64 @int_compares(i64 %n)
+    call void @print_i64(i64 %r1)
+    %r2 = call i64 @narrow_wide_compares(i64 %n)
+    call void @print_i64(i64 %r2)
+    %r3 = call i64 @float_compares(i64 %n)
+    call void @print_i64(i64 %r3)
+    %r4 = call i64 @shifts(i64 %n)
+    call void @print_i64(i64 %r4)
+    %r5 = call i64 @conversions(i64 %n)
+    call void @print_i64(i64 %r5)
+    %r6 = call i64 @selects_and_division(i64 %n)
+    call void @print_i64(i64 %r6)
+    %r7 = call i64 @lanes(i64 %n)
+    call void @print_i64(i64 %r7)
+    %r8 = call i64 @memory(i64 %n)
+    call void @print_i64(i64 %r8)
+    %r9 = call i64 @calls(i64 %n)
+    call void @print_i64(i64 %r9)
+    ret
+}
+; CHECK: print: -2189265091702685410
+; CHECK-NEXT: print: -4278202930347461
+; CHECK-NEXT: print: 7723340599063555394
+; CHECK-NEXT: print: 4127417669723816776
+; CHECK-NEXT: print: -2729855605826333867
+; CHECK-NEXT: print: -53155196649210516
+; CHECK-NEXT: print: -2238693432018083871
+; CHECK-NEXT: print: -8418006638387165756
+; CHECK-NEXT: print: 7728610522541126637

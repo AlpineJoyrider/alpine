@@ -1,0 +1,223 @@
+; RUN: run @main
+; TARGET: aarch64-linux
+; f128 in software: arithmetic, compares and conversions are calls to the float runtime, and
+; the interpreter runs the same runtime, so both must agree bit for bit. f128 values move in
+; q registers and follow the C calling convention of long double.
+
+extern func @print_i64(i64)
+
+func @show(f128 %x) {
+entry:
+    %bits = bitcast f128 %x to i128
+    %lo = trunc i128 %bits to i64
+    %shifted = lshr i128 %bits, 64
+    %hi = trunc i128 %shifted to i64
+    call void @print_i64(i64 %hi)
+    call void @print_i64(i64 %lo)
+    ret
+}
+
+func @flag(i1 %b) {
+entry:
+    %w = zext i1 %b to i64
+    call void @print_i64(i64 %w)
+    ret
+}
+
+; Passed and returned in q registers; the ninth argument goes on the stack.
+func @mad(f128 %a, f128 %b, f128 %c) -> f128 {
+entry:
+    %p = fmul f128 %a, %b
+    %s = fadd f128 %p, %c
+    ret %s
+}
+
+func @last(f128 %a, f128 %b, f128 %c, f128 %d, f128 %e, f128 %f, f128 %g, f128 %h,
+           f128 %i) -> f128 {
+entry:
+    %r = fsub f128 %i, %a
+    ret %r
+}
+
+; A homogeneous aggregate of f128s goes in consecutive q registers.
+func @swap({f128, f128} %pair) -> {f128, f128} {
+entry:
+    %in = alloca {f128, f128}
+    store {f128, f128} %pair, %in
+    %a = load f128, %in
+    %bp = ptradd %in, i64 16
+    %b = load f128, %bp
+    %out = alloca {f128, f128}
+    store f128 %b, %out
+    %op = ptradd %out, i64 16
+    store f128 %a, %op
+    %r = load {f128, f128}, %out
+    ret %r
+}
+
+; Sum of 1/k for k = 1..n, carried around a loop.
+func @harmonic(i32 %n) -> f128 {
+entry:
+    jmp loop(1, 0.0)
+loop(i32 %k, f128 %sum):
+    %kf = sitofp i32 %k to f128
+    %term = fdiv f128 1.0, %kf
+    %acc = fadd f128 %sum, %term
+    %next = add i32 %k, 1
+    %done = icmp.sgt i32 %next, %n
+    br %done, exit, loop(%next, %acc)
+exit:
+    ret %acc
+}
+
+global @cell : f128 = zeroinit
+
+export func @main() -> i64 {
+entry:
+    %third = fdiv f128 1.0, 3.0
+    call void @show(f128 %third)
+    %back = fmul f128 %third, 3.0
+    call void @show(f128 %back)
+    %m = call f128 @mad(f128 %third, f128 %third, f128 -0.25)
+    call void @show(f128 %m)
+    %l = call f128 @last(f128 1.0, f128 2.0, f128 3.0, f128 4.0, f128 5.0, f128 6.0, f128 7.0,
+                         f128 8.0, f128 %third)
+    call void @show(f128 %l)
+    %h = call f128 @harmonic(i32 50)
+    call void @show(f128 %h)
+    %r = frem f128 %h, %third
+    call void @show(f128 %r)
+    %n = fneg f128 %h
+    call void @show(f128 %n)
+
+    ; Tiny, huge and special values, given by their bits.
+    %tiny = fmul f128 0x00000000000000000000000000000001, 0x3fff8000000000000000000000000000
+    call void @show(f128 %tiny)
+    %over = fmul f128 0x7ffe0000000000000000000000000000, 2.0
+    call void @show(f128 %over)
+    %nan = fsub f128 %over, %over
+    call void @show(f128 %nan)
+
+    ; Memory, and select between f128s.
+    store f128 %h, @cell
+    %loaded = load f128, @cell
+    %bigger = fcmp.ogt f128 %loaded, %third
+    %pick = select i1 %bigger, f128 %third, %loaded
+    call void @show(f128 %pick)
+    %pair_slot = alloca {f128, f128}
+    store f128 %third, %pair_slot
+    %pair_second = ptradd %pair_slot, i64 16
+    store f128 %h, %pair_second
+    %pair = load {f128, f128}, %pair_slot
+    %swapped = call {f128, f128} @swap({f128, f128} %pair)
+    %result_slot = alloca {f128, f128}
+    store {f128, f128} %swapped, %result_slot
+    %first = load f128, %result_slot
+    call void @show(f128 %first)
+
+    ; Compares, ordered and unordered.
+    %c0 = fcmp.olt f128 %third, %h
+    call void @flag(i1 %c0)
+    %c1 = fcmp.oeq f128 %back, 1.0
+    call void @flag(i1 %c1)
+    %c2 = fcmp.uno f128 %nan, 1.0
+    call void @flag(i1 %c2)
+    %c3 = fcmp.ult f128 %nan, 1.0
+    call void @flag(i1 %c3)
+    %c4 = fcmp.oge f128 %nan, %nan
+    call void @flag(i1 %c4)
+    %c5 = fcmp.une f128 0.0, -0.0
+    call void @flag(i1 %c5)
+
+    ; Conversions between the formats, rounding to nearest even.
+    %d = fptrunc f128 %third to f64
+    %dbits = bitcast f64 %d to i64
+    call void @print_i64(i64 %dbits)
+    %s = fptrunc f128 %h to f32
+    %sbits = bitcast f32 %s to i32
+    %swide = zext i32 %sbits to i64
+    call void @print_i64(i64 %swide)
+    %half = fptrunc f128 %h to f16
+    %hbits = bitcast f16 %half to i16
+    %hwide = zext i16 %hbits to i64
+    call void @print_i64(i64 %hwide)
+    %b = fptrunc f128 %third to bf16
+    %bbits = bitcast bf16 %b to i16
+    %bwide = zext i16 %bbits to i64
+    call void @print_i64(i64 %bwide)
+    %e1 = fpext f64 0.1 to f128
+    call void @show(f128 %e1)
+    %e2 = fpext f32 0x00000001 to f128
+    call void @show(f128 %e2)
+    %e3 = fpext f16 0x7bff to f128
+    call void @show(f128 %e3)
+
+    ; Integers.
+    %big = fmul f128 %h, 1.0e30
+    %i1 = fptosi f128 %big to i128
+    %i1lo = trunc i128 %i1 to i64
+    call void @print_i64(i64 %i1lo)
+    %i2 = fptosi f128 -7.75 to i32
+    %i2w = sext i32 %i2 to i64
+    call void @print_i64(i64 %i2w)
+    %i3 = fptoui f128 %h to i8
+    %i3w = zext i8 %i3 to i64
+    call void @print_i64(i64 %i3w)
+    %f1 = sitofp i64 -9007199254740993 to f128
+    call void @show(f128 %f1)
+    %f2 = uitofp i128 340282366920938463463374607431768211455 to f128
+    call void @show(f128 %f2)
+    %f3 = uitofp i8 200 to f128
+    call void @show(f128 %f3)
+    ret 0
+}
+
+; CHECK: print: 4610935418489492821
+; CHECK-NEXT: print: 6148914691236517205
+; CHECK-NEXT: print: 4611404543450677248
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -4612780643336818233
+; CHECK-NEXT: print: 2049638230412172402
+; CHECK-NEXT: print: -4612155143388572331
+; CHECK-NEXT: print: 6148914691236517206
+; CHECK-NEXT: print: 4612002621856843587
+; CHECK-NEXT: print: -8913990308923050683
+; CHECK-NEXT: print: 4610652154093780421
+; CHECK-NEXT: print: -2397614088657830402
+; CHECK-NEXT: print: -4611369414997932221
+; CHECK-NEXT: print: -8913990308923050683
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 2
+; CHECK-NEXT: print: 9223090561878065152
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 9223231299366420480
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 4610935418489492821
+; CHECK-NEXT: print: 6148914691236517205
+; CHECK-NEXT: print: 4612002621856843587
+; CHECK-NEXT: print: -8913990308923050683
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 4599676419421066581
+; CHECK-NEXT: print: 1083177341
+; CHECK-NEXT: print: 17536
+; CHECK-NEXT: print: 16043
+; CHECK-NEXT: print: 4610447528529861017
+; CHECK-NEXT: print: -6917529027641081856
+; CHECK-NEXT: print: 4569464771920789504
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 4615907868200140800
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -4480956539201426501
+; CHECK-NEXT: print: -7
+; CHECK-NEXT: print: 4
+; CHECK-NEXT: print: -4597049319638433792
+; CHECK-NEXT: print: 576460752303423488
+; CHECK-NEXT: print: 4647433340469641216
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 4613533197962051584
+; CHECK-NEXT: print: 0

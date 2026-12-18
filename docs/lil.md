@@ -95,7 +95,10 @@ Three more built-ins read the CPU, and passes may remove them when their result 
 `i32 @alpine.cpuid(i32 leaf, i32 subleaf, i32 register)` (register a constant, 0 to 3 for eax,
 ebx, ecx, edx), `i64 @alpine.xgetbv(i32 index)` (only valid when cpuid reports OSXSAVE), and
 `i1 @alpine.cpu_at_least(i32 level)`, true when the module's `cpu` is at least that x86-64
-level; it folds to a constant.
+level; it folds to a constant. On AArch64, `i64 @alpine.aarch64_id_reg(i32 which)` reads an ID
+register: 0 for `ID_AA64ISAR0_EL1`, 1 for `ID_AA64ISAR1_EL1`, 2 for `ID_AA64PFR0_EL1` (which
+a constant). The interpreter reads the host's on AArch64 Linux, and elsewhere returns 0, a
+CPU with floating point and Advanced SIMD and nothing optional.
 
 ## Constants
 

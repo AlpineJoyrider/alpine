@@ -49,10 +49,18 @@ inline constexpr mir::reg frame_scratch = x(15);
 /// The register class of virtual registers that hold f32 and f64 values in SIMD and
 /// floating-point registers. Class 0 is the general-purpose registers.
 inline constexpr u8 fpr_class = 1;
+/// The register class of virtual registers that hold 128-bit vectors in q registers.
+inline constexpr u8 vec_class = 2;
 
-/// Whether r is a SIMD and floating-point register, or a virtual register of their class.
+/// Whether r is a SIMD and floating-point register, or a virtual register of the float or
+/// vector class.
 [[nodiscard]] inline bool holds_fpr(const mir::function& f, mir::reg r) {
-    return mir::is_virtual(r) ? f.vreg_class(r) == fpr_class : is_fpr(r);
+    return mir::is_virtual(r) ? f.vreg_class(r) != 0 : is_fpr(r);
+}
+
+/// Whether r is a virtual register of the vector class.
+[[nodiscard]] inline bool holds_vector(const mir::function& f, mir::reg r) {
+    return mir::is_virtual(r) && f.vreg_class(r) == vec_class;
 }
 
 /// AAPCS64 argument registers.
@@ -99,6 +107,7 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
     X(sbfx)                                                                                        \
     X(mul)                                                                                         \
     X(umulh)                                                                                       \
+    X(clz)                                                                                         \
     X(smulh)                                                                                       \
     X(udiv)                                                                                        \
     X(sdiv)                                                                                        \
@@ -110,6 +119,7 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
     X(fdiv)                                                                                        \
     X(fneg)                                                                                        \
     X(fcvt)                                                                                        \
+    X(fcvtxn)                                                                                      \
     X(fcmp)                                                                                        \
     X(fcsel)                                                                                       \
     X(scvtf)                                                                                       \
@@ -120,16 +130,59 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
     X(str)                                                                                         \
     X(stp_pre)                                                                                     \
     X(ldp_post)                                                                                    \
+    X(stp)                                                                                         \
+    X(ldp)                                                                                         \
     X(addr)                                                                                        \
     X(b)                                                                                           \
     X(bcc)                                                                                         \
     X(cbz)                                                                                         \
     X(cbnz)                                                                                        \
+    X(tbz)                                                                                         \
+    X(tbnz)                                                                                        \
     X(bl)                                                                                          \
     X(blr)                                                                                         \
     X(ret)                                                                                         \
     X(svc)                                                                                         \
     X(brk)                                                                                         \
+    X(mrs)                                                                                         \
+    X(vadd)                                                                                        \
+    X(vsub)                                                                                        \
+    X(vmul)                                                                                        \
+    X(vand)                                                                                        \
+    X(vorr)                                                                                        \
+    X(veor)                                                                                        \
+    X(vbsl)                                                                                        \
+    X(vnot)                                                                                        \
+    X(vneg)                                                                                        \
+    X(vshl)                                                                                        \
+    X(vushr)                                                                                       \
+    X(vsshr)                                                                                       \
+    X(vushl)                                                                                       \
+    X(vsshl)                                                                                       \
+    X(vcmeq)                                                                                       \
+    X(vcmgt)                                                                                       \
+    X(vcmge)                                                                                       \
+    X(vcmhi)                                                                                       \
+    X(vcmhs)                                                                                       \
+    X(vfadd)                                                                                       \
+    X(vfsub)                                                                                       \
+    X(vfmul)                                                                                       \
+    X(vfdiv)                                                                                       \
+    X(vfneg)                                                                                       \
+    X(vfcmeq)                                                                                      \
+    X(vfcmge)                                                                                      \
+    X(vfcmgt)                                                                                      \
+    X(vscvtf)                                                                                      \
+    X(vucvtf)                                                                                      \
+    X(vfcvtzs)                                                                                     \
+    X(vfcvtzu)                                                                                     \
+    X(vdup)                                                                                        \
+    X(vins)                                                                                        \
+    X(vinsel)                                                                                      \
+    X(vumov)                                                                                       \
+    X(vdupel)                                                                                      \
+    X(vduplane)                                                                                    \
+    X(vmovi0)                                                                                      \
     X(nop)
 
 /// AArch64 instructions. The first operand is the destination when there is one, and operand
@@ -151,7 +204,9 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
 ///   cset                  rd: 1 if cond holds, else 0
 ///   fadd fsub fmul fdiv   rd, rn, rm (4 bytes single precision, 8 double)
 ///   fneg                  rd, rn
-///   fcvt                  rd, rn: to the other precision; the sizes say which
+///   fcvt                  rd, rn: to another precision (2 bytes half, 4 single, 8 double)
+///   fcvtxn                rd (4), rn (8): double to single, rounding to odd
+///   clz                   rd, rn: leading zero bits
 ///   fcmp                  rn, rm
 ///   fcsel                 rd, rn, rm
 ///   scvtf ucvtf           rd (float), rn (integer)
@@ -161,11 +216,35 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
 ///                         offset form, or the unscaled signed one for small offsets
 ///   stp_pre               rt1, rt2, [sp + disp]!   (store a pair, sp pre-decremented)
 ///   ldp_post              rt1, rt2, [sp], disp     (load a pair, sp post-incremented)
+///   stp ldp               rt1, rt2, [base + disp]  (a pair at a signed offset)
 ///   addr                  rd, [mem]: an address. For a symbol, adrp + add (or adrp + ldr from
 ///                         the GOT); for a register base, add rd, base, #disp
 ///   b bcc                 block (bcc tests cond)
 ///   cbz cbnz              rt, block
+///   tbz tbnz              rt, #bit, block: branch if the bit is zero (tbz) or one (tbnz);
+///                         the encoder turns one that cannot reach into tst and b.cond
 ///   bl                    symbol;    blr rn
+///
+/// Advanced SIMD (NEON) on whole 128-bit registers (q). The lane size is the instruction's
+/// cond field: 0 for 8-bit lanes, 1 for 16, 2 for 32, 3 for 64 (see make_lanes).
+///   vadd vsub vmul        vd, vn, vm (vmul: 8 to 32-bit lanes)
+///   vand vorr veor        vd, vn, vm (any lanes)
+///   vbsl                  vd (the mask, read and written), vn, vm: vn where vd is set, else vm
+///   vnot vneg             vd, vn
+///   vshl vushr vsshr      vd, vn, #amount (from 0, or 1 for right shifts, to the lane width)
+///   vushl vsshl           vd, vn, vm: each lane shifted left by vm's lane (right if negative)
+///   vcmeq vcmgt vcmge vcmhi vcmhs     vd, vn, vm: all ones where the compare holds
+///   vfadd vfsub vfmul vfdiv vfcmeq vfcmge vfcmgt   vd, vn, vm (32 or 64-bit lanes)
+///   vfneg vscvtf vucvtf vfcvtzs vfcvtzu            vd, vn
+///   vdup                  vd, rn: a general-purpose register in every lane
+///   vins                  vd (read and written), rn, #lane: rn into one lane
+///   vinsel                vd (read and written), vn, #lane, #from: vn's lane from into lane
+///   vumov                 rd, vn, #lane: a lane to a general-purpose register, zero-extended
+///   vdupel                sd, vn, #lane: a lane to the bottom of a register (a float lane)
+///   vduplane              vd, vn, #lane: one of vn's lanes in every lane
+///   vmovi0                vd: all zeros
+///   mrs                   rd, #sysreg: a system register, by its 15-bit encoding
+///                         (o0:op1:CRn:CRm:op2, as id_aa64isar0_el1 and the like below)
 ///   ret svc brk nop
 enum class op : u16 {
 #define ALPINE_X(name) name,
@@ -173,9 +252,18 @@ enum class op : u16 {
 #undef ALPINE_X
 };
 
+/// System registers mrs reads: the ID registers that say what the CPU has.
+inline constexpr i64 id_aa64isar0_el1 = 0x4030; ///< S3_0_C0_C6_0
+inline constexpr i64 id_aa64isar1_el1 = 0x4031; ///< S3_0_C0_C6_1
+inline constexpr i64 id_aa64pfr0_el1 = 0x4020;  ///< S3_0_C0_C4_0
+
 [[nodiscard]] std::string_view op_name(op o);
 [[nodiscard]] std::string_view cond_name(cond c);
 [[nodiscard]] std::string register_name(mir::reg r, u8 size);
+
+/// Makes a vector instruction (see above) on lanes of lane_bytes bytes.
+[[nodiscard]] mir::instr make_lanes(op o, u32 lane_bytes,
+                                    std::initializer_list<mir::operand> operands);
 
 /// Makes an instruction with the given operands.
 [[nodiscard]] mir::instr make(op o, std::initializer_list<mir::operand> operands);

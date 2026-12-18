@@ -296,7 +296,7 @@ bool has_side_effects(const lil::instruction& i) {
         if (callee != nullptr && callee->kind() == lil::value_kind::function) {
             std::string_view name = callee->name();
             return name != lil::cpuid_name && name != lil::xgetbv_name &&
-                   name != lil::cpu_at_least_name;
+                   name != lil::cpu_at_least_name && name != lil::aarch64_id_reg_name;
         }
         return true;
     }
