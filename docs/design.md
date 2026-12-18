@@ -205,3 +205,11 @@ lands as its own PR.
     `full` like `checks`; the memory checks are a code generator option, so LIL programs get
     them too. Stack slots get guard bytes on both sides while their function runs, and globals
     padding after them, which each module lists in a table the linker hands to the runtime.
+47. **AArch64 shares everything above the instruction.** The second backend (AArch64 Linux,
+    static executables) reuses MIR, the fast and linear-scan register allocators (now behind a
+    `mir::register_target` interface), vector scalarization and the linker, and adds only
+    instruction selection (AAPCS64), frame lowering, an encoder and AArch64 relocations. HIL
+    picks the `va_list` layout and `@va_arg` expansion by the target, and the interpreter lays
+    out variadic arguments the same way, so one module can be checked against native runs on
+    either machine. Tests run AArch64 code under qemu-aarch64 where the host is not AArch64,
+    and compare it with the interpreter at every level, like x86-64 code.

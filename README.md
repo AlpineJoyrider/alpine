@@ -96,6 +96,7 @@ alpine build program.hil -O3 -march=x86-64-v3 -o program  # also use AVX2 (256-b
 alpine build program.lil helper.o -o program --strip  # link in other ELF objects, strip symbols
 alpine build program.lil --emit=obj -o program.o      # write an ELF object file
 alpine build program.lil --emit=asm -o program.s      # print the generated assembly
+alpine build program.hil --target=aarch64-linux -o program  # a static AArch64 Linux executable
 alpine build program.hil libfoo.a -o program          # link against static libraries
 alpine build library.hil --emit=lib -o liblibrary.a   # write a static library
 alpine archive libfoo.a a.o b.o                       # bundle objects into a static library
@@ -103,9 +104,10 @@ alpine build program.hil -lc -o program               # a dynamic executable tha
 alpine build library.hil --emit=shared -lc --soname=libx.so -o libx.so   # a shared library
 ```
 
-Executables are x86-64 Linux programs: static, or dynamic when they use shared libraries. The
-entry point calls the exported LIL function `main` (`export i32 main()` in HIL, `@main` in
-LIL), and its result becomes the exit status.
+Executables are x86-64 Linux programs, static or dynamic when they use shared libraries, or with
+`--target=aarch64-linux` static AArch64 Linux programs (run them on AArch64 Linux, or elsewhere
+with `qemu-aarch64`). The entry point calls the exported LIL function `main`
+(`export i32 main()` in HIL, `@main` in LIL), and its result becomes the exit status.
 
 ## Using the library
 

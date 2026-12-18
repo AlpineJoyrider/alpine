@@ -46,12 +46,16 @@ add_library(alpine
   src/lil/printer.cpp
   src/lil/type.cpp
   src/lil/verifier.cpp
+  src/aarch64/aarch64.cpp
+  src/aarch64/encoder.cpp
+  src/aarch64/isel.cpp
+  src/aarch64/lowering.cpp
   src/mir/mir.cpp
+  src/mir/regalloc.cpp
   src/x86/encoder.cpp
   src/x86/isel.cpp
   src/x86/lowering.cpp
   src/x86/legalize.cpp
-  src/x86/scalarize.cpp
   src/x86/outliner.cpp
   src/x86/peephole.cpp
   src/x86/regalloc.cpp
@@ -97,6 +101,7 @@ add_library(alpine
   src/codegen/codegen.cpp
   src/codegen/memory_checks.cpp
   src/codegen/memory_runtime.cpp
+  src/codegen/scalarize.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/generated/memory_runtime_text.cpp
   src/hil/checker.cpp
   src/hil/lower.cpp

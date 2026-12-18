@@ -4,6 +4,7 @@ add_library(alpine_test_framework STATIC
 target_link_libraries(alpine_test_framework PUBLIC alpine PRIVATE alpine_options)
 
 add_executable(alpine_unit_tests
+  unit/aarch64_encoder_test.cpp
   unit/apint_test.cpp
   unit/arena_test.cpp
   unit/data_layout_test.cpp
@@ -29,6 +30,11 @@ add_test(NAME unit COMMAND alpine_unit_tests)
 add_executable(lil_test runner/lil_test.cpp framework/filecheck.cpp)
 target_link_libraries(lil_test PRIVATE alpine alpine_options)
 target_compile_definitions(lil_test PRIVATE ALPINE_TEST_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/native")
+# With qemu-aarch64, the runner also runs every native test compiled for AArch64 Linux.
+find_program(ALPINE_TEST_QEMU_AARCH64 NAMES qemu-aarch64 qemu-aarch64-static)
+if(ALPINE_TEST_QEMU_AARCH64)
+  target_compile_definitions(lil_test PRIVATE ALPINE_TEST_QEMU_AARCH64="${ALPINE_TEST_QEMU_AARCH64}")
+endif()
 
 file(GLOB lil_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lil/*.lil")
 foreach(lil_file IN LISTS lil_files)
@@ -111,6 +117,65 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli/archive
                        -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/static_library
                        -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/static_library.cmake)
+    endif()
+  endif()
+endif()
+
+# AArch64 Linux: the same end-to-end and C ABI tests, built with --target=aarch64-linux and run
+# natively on AArch64 Linux hosts, or elsewhere under qemu-aarch64 against a cross C compiler.
+if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(aarch64_runner "")
+  set(aarch64_can_run OFF)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    set(aarch64_can_run ON)
+    find_program(ALPINE_TEST_AARCH64_CC NAMES cc gcc clang)
+  elseif(ALPINE_TEST_QEMU_AARCH64)
+    set(aarch64_can_run ON)
+    set(aarch64_runner "${ALPINE_TEST_QEMU_AARCH64}")
+    find_program(ALPINE_TEST_AARCH64_CC
+                 NAMES aarch64-linux-gnu-gcc aarch64-linux-gnu-gcc-14 aarch64-linux-gnu-gcc-13
+                       aarch64-linux-gnu-gcc-12)
+  endif()
+  if(aarch64_can_run)
+    foreach(variant IN ITEMS hil optimized small)
+      set(extra_args "--target=aarch64-linux")
+      if(variant STREQUAL "optimized")
+        list(APPEND extra_args "-O2")
+      elseif(variant STREQUAL "small")
+        list(APPEND extra_args "-Oz")
+      endif()
+      add_test(NAME cli/hello_aarch64_${variant}
+               COMMAND ${CMAKE_COMMAND}
+                       -DALPINE=$<TARGET_FILE:alpine_cli>
+                       -DINPUT=${PROJECT_SOURCE_DIR}/examples/hello.hil
+                       -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/hello_aarch64_${variant}
+                       "-DEXPECTED_OUTPUT=Hello, world!\n"
+                       "-DEXTRA_ARGS=${extra_args}"
+                       -DRUNNER=${aarch64_runner}
+                       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/build_and_run.cmake)
+    endforeach()
+    if(ALPINE_TEST_AARCH64_CC)
+      # Static, so that qemu needs no AArch64 dynamic loader.
+      foreach(abi_name IN ITEMS structs variadic)
+        foreach(level IN ITEMS O0 O1 O2)
+          set(opt_flag -${level})
+          if(level STREQUAL "O0")
+            set(opt_flag "")
+          endif()
+          add_test(NAME abi/aarch64_${abi_name}_${level}
+                   COMMAND ${CMAKE_COMMAND}
+                           -DALPINE=$<TARGET_FILE:alpine_cli>
+                           -DCC=${ALPINE_TEST_AARCH64_CC}
+                           -DCC_ARGS=-static
+                           -DTARGET=aarch64-linux
+                           -DRUNNER=${aarch64_runner}
+                           -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/abi/${abi_name}.hil
+                           -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/${abi_name}_main.c
+                           -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_aarch64_${abi_name}_${level}
+                           -DOPT=${opt_flag}
+                           -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
+        endforeach()
+      endforeach()
     endif()
   endif()
 endif()

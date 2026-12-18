@@ -1,9 +1,10 @@
 # Code generation
 
-This page describes the native code path: LIL to x86-64 machine code, ELF objects, and
-executables and libraries. There are two backend strategies: O0, built for compile speed, and
-O1, which every level from `-O1` up uses (see [optimization](optimization.md) for the LIL passes
-that run before it).
+This page describes the native code path: LIL to x86-64 or AArch64 machine code, ELF objects,
+and executables and libraries. There are two backend strategies: O0, built for compile speed,
+and O1, which every level from `-O1` up uses (see [optimization](optimization.md) for the LIL
+passes that run before it). The x86-64 backend is the main one; the AArch64 backend (see
+[AArch64](#aarch64)) shares the MIR, the register allocators and the linker with it.
 
 ## Pipeline
 
@@ -22,8 +23,14 @@ lil::module
                            └─ link::link_executable   static ELF executable
 ```
 
-`codegen::compile(module, options)` runs the whole chain up to an object file, and
-`codegen::link_executable(objects, link_options, main_symbol)` adds the Alpine runtime and links.
+`codegen::compile(module, options)` runs the whole chain up to an object file for the module's
+target (`lil::module::target()`), and `codegen::link_executable(objects, link_options,
+main_symbol)` adds the Alpine runtime for the objects' machine and links.
+
+The register allocators (`include/alpine/mir/regalloc.hpp`) and vector scalarization
+(`codegen::scalarize_vectors`) are shared: a backend describes its registers with a
+`mir::register_target` (allocatable and scratch registers per class, callee-saved and reserved
+registers, copies, spill loads and stores) and its vectors with `codegen::vector_rules`.
 
 ## MIR
 
@@ -293,6 +300,42 @@ produces 1751, Os 1500 and Oz 1393. Branch relaxation also made O2 code faster: 
 0.48 s, `collatz` 0.89 s to 0.80 s. Oz costs speed only where it trades: `sieve` takes 0.34 s
 against 0.24 s at O2, from `div`.
 
+## AArch64
+
+`--target=aarch64-linux` (`lil::module::set_target`, or `hil::lower_options::target` for HIL)
+selects the AArch64 backend, which builds static Linux executables. Its pipeline is the O0 and
+O1 one above without the x86-specific steps: `aarch64::select_instructions`, the shared fast
+(O0) or linear-scan (O1 and up) allocator, `aarch64::lower_frame`, `aarch64::encode` and
+`aarch64::emit_object`.
+
+- Registers: MIR registers 1 to 31 are x0 to x30, 32 is sp, 33 the zero register, and 34 to 65
+  are v0 to v31 (class `aarch64::fpr_class`). x0 to x14 and v0 to v7 and v16 to v29 are
+  caller-saved; x19 to x28 and v8 to v15 callee-saved. x16 and x17 (v30 and v31) hold values
+  from stack slots, x15 is frame lowering's scratch, and x18 (the platform register), x29 (the
+  frame pointer) and x30 (the link register) are never allocated.
+- Calls follow AAPCS64 as Linux uses it: integers in x0 to x7 and floats in v0 to v7, counted
+  separately; 128-bit integers in an even-odd register pair; homogeneous float aggregates of up
+  to four members in consecutive v registers; other aggregates up to 16 bytes in one or two x
+  registers, and bigger ones by reference to a copy; results in x0 and x1, v0 to v3, or memory
+  that x8 points to. Variadic functions save x0 to x7 and q0 to q7, and `va_list` is the
+  AAPCS64 `{ stack, gr_top, vr_top, gr_offs, vr_offs }`, which HIL's `@va_arg` reads.
+- Frames: `stp x29, x30, [sp, #-16]!` and `mov x29, sp`, then `sub sp` for the rest; callee-saved
+  registers sit right below x29, and frame objects and outgoing arguments are addressed from
+  sp. Offsets no load or store reaches go through x15.
+- Integer division does not trap on AArch64, so the backend checks for a zero divisor (and
+  `MIN / -1`) and traps with `brk #1000`, as x86-64 does with `ud2`.
+- Code: immediates by `movz`/`movn`/`movk` or a logical immediate, symbols by `adrp` and
+  `add` (or `ldr` from the GOT), calls by `bl`, and branches fall through where they can.
+  Relocations are `R_AARCH64_ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`, the `LDST*_ABS_LO12_NC`
+  family, `ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`, `JUMP26`, `CALL26`, `ABS64`, `ABS32` and `PREL32`.
+- `aarch64::linux_runtime` provides `_start` and the same `alpine_rt_*` system call wrappers as
+  on x86-64, through `svc #0`.
+
+Not yet: vectors stay scalarized (one value per lane), f16, bf16, f128 and `frem` are reported
+as unsupported, `@cpu_has` (which reads x86 CPU features) does not compile, there is no
+AArch64-specific peephole pass, scheduler or outliner, and executables are static only (the
+linker refuses shared libraries for AArch64).
+
 ## Alpine assembly (provisional)
 
 `alpine build --emit=asm` prints MIR after frame lowering. The syntax is provisional and will be
@@ -330,13 +373,17 @@ entry:
 | `plt32` | L + A − P (a call) | `R_X86_64_PLT32` |
 | `gotpc32` | G + GOT + A − P | `R_X86_64_GOTPCREL`, `GOTPCRELX`, `REX_GOTPCRELX` |
 
+AArch64 adds kinds for instruction fields (`page21`, `lo12`, `lo12_ldst8` to `lo12_ldst128`,
+`got_page21`, `got_lo12`, `branch26`, `call26`), and `object_file::arch` names the machine.
+
 `obj::write_elf_relocatable` and `obj::read_elf_relocatable` convert between this model and ELF64
 relocatable files, so objects from GCC and Clang can be linked too.
 
 ## The linker
 
 `link::link_executable` produces a non-PIE ELF executable for x86-64 Linux at `0x400000`, and
-`link::link_shared_library` produces a shared library.
+`link::link_shared_library` produces a shared library. For AArch64 objects it produces a static
+executable with 64 KiB pages; dynamic executables and shared libraries are x86-64 only.
 
 - Symbol resolution: one strong definition per name; weak definitions yield to strong ones; an
   undefined weak symbol resolves to 0; common symbols are merged and placed in bss unless a real
@@ -402,7 +449,7 @@ deterministic. `alpine build --emit=lib` and `alpine archive` produce them.
 
 ## The runtime
 
-`x86::linux_runtime(main_symbol)` is a small object that the CLI and
+`x86::linux_runtime(main_symbol)` (or `aarch64::linux_runtime`) is a small object that the CLI and
 `codegen::link_executable` link in automatically. It provides:
 
 - `_start`: aligns the stack, calls `main(argc, argv)` and exits with its result.
@@ -460,3 +507,8 @@ clears the memory itself, since reused blocks are not zero.
 - `abi/structs_O1` repeats the C ABI checks with Alpine at `-O1` and the C driver at GCC `-O2`,
   which keeps values in callee-saved registers across calls into Alpine code.
 - CLI tests build and run `examples/hello.lil`, stripped and unstripped.
+- Where AArch64 code can run (an AArch64 Linux host, or qemu-aarch64, which CMake looks for),
+  every test that runs code is also compiled with `--target=aarch64-linux` at each level and
+  with the memory checks, and must print what the interpreter prints. The encoder's unit tests
+  compare against GNU as, the C ABI tests (`abi/aarch64_*`) link against an AArch64 cross GCC
+  (statically) and run under qemu, and `cli/hello_aarch64_*` builds the hello example.

@@ -44,9 +44,18 @@ jobs:
           git remote add origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}"
           git fetch --depth=1 origin "${{ github.ref }}"
           git checkout --detach FETCH_HEAD
-      - name: Install Ninja (Linux)
+      # qemu-user and the cross compiler run the AArch64 backend's tests (see tests/CMakeLists.txt).
+      - name: Install Ninja, qemu and an AArch64 cross compiler (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y ninja-build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      # A failed safety=full check traps on purpose. Under qemu, the host then dumps qemu's own
+      # memory, which holds the 16 TiB shadow reservation (qemu does not pass MADV_DONTDUMP on),
+      # and the runner's crash handler reads all of it. A plain core pattern honors ulimit -c 0.
+      - name: Turn off the crash handler's core dumps (Linux)
+        if: runner.os == 'Linux'
+        run: echo core | sudo tee /proc/sys/kernel/core_pattern
       - name: Install Ninja (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja || true

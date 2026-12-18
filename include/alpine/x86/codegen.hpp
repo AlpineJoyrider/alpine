@@ -2,6 +2,7 @@
 
 #include "alpine/lil/ir.hpp"
 #include "alpine/mir/mir.hpp"
+#include "alpine/mir/regalloc.hpp"
 #include "alpine/obj/object.hpp"
 
 #include <expected>
@@ -55,6 +56,9 @@ usize legalize_vectors(lil::module& m);
 /// control flow. Floats, vectors and wider integers are reported as unsupported.
 [[nodiscard]] std::expected<mir::module, std::string>
 select_instructions(const lil::module& m, const compile_options& options = {});
+
+/// The x86-64 registers, for the shared register allocators.
+[[nodiscard]] const mir::register_target& registers();
 
 /// The O0 register allocator: gives every virtual register a stack slot, and loads and
 /// stores it around each instruction through the scratch registers r10 and r11.

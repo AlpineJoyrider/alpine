@@ -5,6 +5,7 @@
 #include "alpine/obj/object.hpp"
 
 #include <expected>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -21,6 +22,22 @@ struct options {
     /// then needs the memory runtime, which link_executable adds.
     bool check_memory = false;
 };
+
+/// Which vectors a backend keeps whole, for scalarize_vectors.
+struct vector_rules {
+    /// The backend's name, for error messages ("x86-64").
+    std::string_view backend;
+    /// Whether instruction selection keeps a value of vector type t in one register.
+    std::function<bool(const lil::type*)> in_register;
+    /// Whether the calling convention passes vector type t to and from functions.
+    std::function<bool(const lil::type*)> passable;
+};
+
+/// Rewrites every value of a vector type the backend does not keep in a register into one
+/// scalar value per lane, and internal functions that pass or return vectors the calling
+/// convention cannot pass to pass arrays of the lanes instead. Fails for such vectors passed
+/// to or from functions other modules can call. Returns the number of instructions rewritten.
+std::expected<usize, std::string> scalarize_vectors(lil::module& m, const vector_rules& rules);
 
 /// Rewrites m for safety=full: a shadow-memory check before every load and store whose
 /// address may be invalid, and calls to malloc, calloc, realloc and free sent to the memory
@@ -42,11 +59,11 @@ memory_runtime(std::span<const obj::object_file> objects);
 [[nodiscard]] std::expected<obj::object_file, std::string> compile(lil::module& m,
                                                                    const options& opts = {});
 
-/// Links objects into an executable for x86-64 Linux, adding Alpine's startup runtime, which
-/// calls main_symbol and exits with its result. The executable is static unless the shared
-/// libraries provide symbols it uses; when they provide glibc's __libc_start_main, the runtime
-/// starts the C library through it. Objects compiled with check_memory also get the memory
-/// runtime, which the startup code starts before anything else.
+/// Links objects into an executable for x86-64 or AArch64 Linux (by the objects' machine), adding
+/// Alpine's startup runtime, which calls main_symbol and exits with its result. The executable is
+/// static unless the shared libraries provide symbols it uses; when they provide glibc's
+/// __libc_start_main, the runtime starts the C library through it. Objects compiled with
+/// check_memory also get the memory runtime, which the startup code starts before anything else.
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_executable(std::span<const obj::object_file> objects, const link::options& opts = {},
                 std::string_view main_symbol = "main", std::span<const obj::archive> archives = {},

@@ -14,12 +14,15 @@
 //   alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] [-l<name>]
 //                [-L<dir>] -o <out> [--emit=exe|obj|asm|lib|shared] [--soname=<name>] [--strip]
 //                [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>] [-march=<cpu>]
-//                [--safety=none|checks|full]
-//                                          compile, and link an x86-64 Linux executable (static,
-//                                          or dynamic when shared libraries are used), a static
-//                                          library or a shared library
+//                [--safety=none|checks|full] [--target=<triple>]
+//                                          compile, and link a Linux executable (static, or
+//                                          dynamic when shared libraries are used), a static
+//                                          library or a shared library; for x86-64 (the
+//                                          default) or aarch64-linux (static executables only)
 //   alpine archive <out.a> <objects.o...>  bundle objects into a static library
 
+#include "alpine/aarch64/aarch64.hpp"
+#include "alpine/aarch64/codegen.hpp"
 #include "alpine/codegen/codegen.hpp"
 #include "alpine/context.hpp"
 #include "alpine/hil/checker.hpp"
@@ -67,8 +70,9 @@ int usage() {
                  "[--soname=<name>] [--strip]\n"
                  "               [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>] "
                  "[-march=<cpu>]\n"
-                 "               [--safety=none|checks|full]\n"
-                 "  (cpu: x86-64, x86-64-v2, x86-64-v3, x86-64-v4 or native)\n"
+                 "               [--safety=none|checks|full] [--target=<triple>]\n"
+                 "  (cpu: x86-64, x86-64-v2, x86-64-v3, x86-64-v4 or native;\n"
+                 "   triple: x86_64-linux or aarch64-linux)\n"
                  "  alpine archive <output.a> <objects.o...>\n");
     return 2;
 }
@@ -221,6 +225,23 @@ bool march_option(const std::string& a, std::optional<cpu>& c, bool& ok) {
     c = cpu::parse(a.substr(7));
     if (!c) {
         std::fprintf(stderr, "alpine: unknown CPU '%s'\n", a.substr(7).c_str());
+        ok = false;
+    }
+    return true;
+}
+
+/// Reads --target=<triple> into t; prints the error and sets ok to false for an unknown triple
+/// or one without a backend.
+bool target_option(const std::string& a, std::optional<triple>& t, bool& ok) {
+    if (!a.starts_with("--target=")) {
+        return false;
+    }
+    t = triple::parse(a.substr(9));
+    if (!t || t->os != operating_system::linux ||
+        (t->arch != arch::x86_64 && t->arch != arch::aarch64)) {
+        std::fprintf(stderr,
+                     "alpine: unsupported target '%s' (use x86_64-linux or aarch64-linux)\n",
+                     a.substr(9).c_str());
         ok = false;
     }
     return true;
@@ -380,7 +401,8 @@ int build_command(const std::vector<std::string>& args) {
     for (usize i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         if (pipeline_option(a, pipeline) || march_option(a, march, march_ok) ||
-            safety_option(a, lower_options, march_ok)) {
+            safety_option(a, lower_options, march_ok) ||
+            target_option(a, lower_options.target, march_ok)) {
             continue;
         }
         if (a == "-o" && i + 1 < args.size()) {
@@ -420,12 +442,20 @@ int build_command(const std::vector<std::string>& args) {
     source_manager sources;
     diagnostic_engine diags(&sources);
     u32 file = sources.add_buffer(input, std::move(*text));
+    if (!march_ok) {
+        return 1;
+    }
     std::unique_ptr<lil::module> m = load(ctx, sources, file, diags, lower_options);
     if (m == nullptr) {
         std::fputs(diags.render().c_str(), stderr);
         return 1;
     }
-    if (!march_ok) {
+    if (lower_options.target) {
+        m->set_target(*lower_options.target);
+    }
+    bool aarch64 = m->target().arch == arch::aarch64;
+    if (aarch64 && march) {
+        std::fprintf(stderr, "alpine: -march selects x86-64 CPUs; it does not apply to AArch64\n");
         return 1;
     }
     if (march) {
@@ -449,6 +479,36 @@ int build_command(const std::vector<std::string>& args) {
     backend.size = pipeline == "Os" || pipeline == "Oz";
     backend.min_size = pipeline == "Oz";
     backend.schedule = pipeline == "O2" || pipeline == "O3";
+    if (emit == "asm" && aarch64) {
+        if (codegen_options.check_memory) {
+            codegen::instrument_memory(*m);
+        }
+        aarch64::compile_options a64;
+        a64.optimize = optimize_backend;
+        a64.size = backend.size;
+        if (auto scalarized = aarch64::scalarize_vectors(*m); !scalarized) {
+            std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
+            return 1;
+        }
+        auto machine = aarch64::select_instructions(*m, a64);
+        if (!machine) {
+            std::fprintf(stderr, "alpine: %s\n", machine.error().c_str());
+            return 1;
+        }
+        std::string listing;
+        for (auto& f : machine->functions) {
+            auto r = optimize_backend ? mir::allocate_registers_linear(*f, aarch64::registers())
+                                      : mir::allocate_registers_fast(*f, aarch64::registers());
+            if (!r) {
+                std::fprintf(stderr, "alpine: %s\n", r.error().c_str());
+                return 1;
+            }
+            aarch64::lower_frame(*f);
+            listing += aarch64::print(*machine, *f) + "\n";
+        }
+        std::vector<u8> bytes(listing.begin(), listing.end());
+        return write_file(output, bytes, false) ? 0 : 1;
+    }
     if (emit == "asm") {
         if (codegen_options.check_memory) {
             codegen::instrument_memory(*m);

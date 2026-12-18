@@ -242,6 +242,7 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   `movbe`) is `true` at compile time, so the code that tests it folds away; otherwise the
   first test reads cpuid, and XCR0 for features that need the OS to save AVX or AVX-512
   state, and caches the answer. `if (@cpu_has(avx2)) { ... }` dispatches at run time.
+  The features are x86-64 ones, so the AArch64 backend does not compile `@cpu_has` yet.
   The vector intrinsics are:
 
   | Intrinsic | Result |
@@ -262,7 +263,8 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   with AVX2, `-march=x86-64-v3`) in one register and splits other shapes into their lanes. A
   function other modules can call (`export` or `extern`) cannot take or return a vector of
   another shape, or a 256-bit one, because the C calling convention has no rule for it; pass a
-  pointer instead.
+  pointer instead. The AArch64 backend splits every vector into lanes for now, so there
+  no exported function can take or return a vector.
 
 ### Conversions
 

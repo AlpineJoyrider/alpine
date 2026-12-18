@@ -79,6 +79,12 @@ private:
         case type_kind::integer:
             return t_.integer(t->width());
         case type_kind::va_list: {
+            if (aarch64()) {
+                // AAPCS64: { void* stack; void* gr_top; void* vr_top; i32 gr_offs;
+                // i32 vr_offs; }.
+                const lil::type* fields[] = {t_.ptr(), t_.ptr(), t_.ptr(), t_.i32(), t_.i32()};
+                return t_.structure(fields);
+            }
             // SysV x86-64: { u32 gp_offset; u32 fp_offset; void* overflow_arg_area;
             // void* reg_save_area; }.
             const lil::type* fields[] = {t_.i32(), t_.i32(), t_.ptr(), t_.ptr()};
@@ -735,6 +741,9 @@ private:
             b_.store(m_.get_int(t_.i64(), 0), to);
             b_.store(m_.get_null(), offset(to, 8));
             b_.store(m_.get_null(), offset(to, 16));
+            if (aarch64()) {
+                b_.store(m_.get_int(t_.i64(), 0), offset(to, 24));
+            }
         } else if (t->is_struct()) {
             const auto& fields = t->decl()->fields;
             for (u32 i = 0; i < fields.size(); ++i) {
@@ -1097,6 +1106,9 @@ private:
     /// f64.
     lil::value* lower_va_arg(const intrinsic_expr& i) {
         const type* t = representation(i.ty);
+        if (aarch64()) {
+            return lower_va_arg_aapcs64(i, t);
+        }
         lil::value* list = address(i.args[0]);
         bool is_float = t->is_float();
         lil::value* offset_at = is_float ? offset(list, 4) : list;
@@ -1132,6 +1144,54 @@ private:
         }
         return b_.load(lil_type(t), slot);
     }
+
+    /// @va_arg(T, list) as AAPCS64 reads the next argument: while gr_offs (or vr_offs for
+    /// floats) is negative, from that far below gr_top (vr_top), 8 bytes (16 for vector
+    /// registers) at a time; then from the stack area, 8 bytes at a time.
+    lil::value* lower_va_arg_aapcs64(const intrinsic_expr& i, const type* t) {
+        lil::value* list = address(i.args[0]);
+        bool is_float = t->is_float();
+        lil::value* offset_at = offset(list, is_float ? 28 : 24);
+        lil::value* top_at = offset(list, is_float ? 16 : 8);
+        lil::value* used = b_.load(t_.i32(), offset_at);
+        lil::value* zero = m_.get_int(t_.i32(), 0);
+        lil::basic_block* maybe_registers = fn_->create_block("va.register.check");
+        lil::basic_block* in_registers = fn_->create_block("va.register");
+        lil::basic_block* in_memory = fn_->create_block("va.memory");
+        lil::basic_block* done = fn_->create_block("va.end");
+        lil::block_param* slot = done->add_param(t_.ptr());
+        b_.br(b_.icmp(lil::int_predicate::slt, used, zero), {maybe_registers}, {in_memory});
+
+        start(maybe_registers);
+        lil::value* next = b_.add(used, m_.get_int(t_.i32(), is_float ? 16 : 8));
+        b_.store(next, offset_at);
+        b_.br(b_.icmp(lil::int_predicate::sle, next, zero), {in_registers}, {in_memory});
+
+        start(in_registers);
+        lil::value* top = b_.load(t_.ptr(), top_at);
+        std::array<lil::value*, 1> register_slot{
+            b_.ptradd(top, b_.cast(opcode::sext, used, index_type()))};
+        b_.jmp({done, register_slot});
+
+        start(in_memory);
+        lil::value* stack_at = list;
+        std::array<lil::value*, 1> memory_slot{b_.load(t_.ptr(), stack_at)};
+        b_.store(b_.ptradd(memory_slot[0], m_.get_int(index_type(), 8)), stack_at);
+        b_.jmp({done, memory_slot});
+
+        start(done);
+        if (is_float && t->format() == float_format::f32) {
+            lil::value* wide = b_.load(t_.floating(float_format::f64), slot);
+            return b_.cast(opcode::fptrunc, wide, lil_type(t));
+        }
+        if (t->is_bool() || (t->is_integer() && t->width() < 32)) {
+            lil::value* promoted = b_.load(t_.i32(), slot);
+            return b_.cast(opcode::trunc, promoted, lil_type(t));
+        }
+        return b_.load(lil_type(t), slot);
+    }
+
+    [[nodiscard]] bool aarch64() const { return m_.target().arch == arch::aarch64; }
 
     // -- Vectors ------------------------------------------------------------------------------
 
@@ -2017,7 +2077,7 @@ private:
 } // namespace
 
 std::unique_ptr<lil::module> lower(const module& m, context& ctx, const lower_options& options) {
-    auto result = std::make_unique<lil::module>(ctx, m.name(), m.target());
+    auto result = std::make_unique<lil::module>(ctx, m.name(), options.target.value_or(m.target()));
     lowering(m, *result, options).run();
     return result;
 }

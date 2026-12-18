@@ -30,13 +30,14 @@ select_archive_members(std::span<const obj::object_file> objects,
                        std::span<const obj::archive> archives);
 
 /// Links relocatable objects, the members of archives they need, and shared libraries into an
-/// x86-64 Linux ELF executable at opts.base_address.
+/// x86-64 or AArch64 Linux ELF executable at opts.base_address, for the machine of the objects.
 ///
 /// The executable is static unless a shared library provides a symbol, in which case it is a
 /// dynamic executable: calls go through PLT entries, other references through a GOT, data the
 /// code addresses directly is copied into the executable (copy relocations), and every
 /// library that provides a symbol is recorded as needed, with the symbol versions it was
-/// linked against. All bindings happen at load time (BIND_NOW).
+/// linked against. All bindings happen at load time (BIND_NOW). AArch64 executables are
+/// static only, for now.
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_executable(std::span<const obj::object_file> objects, const options& opts = {},
                 std::span<const obj::archive> archives = {},
