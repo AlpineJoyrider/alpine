@@ -4,9 +4,15 @@
 ;
 ; Shadow memory: one byte for every 8 bytes of the address space, at (address >> 3) +
 ; 0x7fff8000. 0 means all 8 bytes may be used, k from 1 to 7 the first k, and a negative value
-; none: 0xfa (-6) is a heap guard, 0xfd (-3) freed heap memory. The whole shadow (16 TiB for the
+; none: 0xfa (-6) is a heap guard, 0xfd (-3) freed heap memory, 0xf1 (-15) and 0xf3 (-13) the
+; guards before and after a stack slot, 0xf9 (-7) the guard after a global. The whole shadow (16 TiB for the
 ; 128 TiB of user address space) is reserved at startup without backing memory; the kernel
 ; gives a page only when it is first written.
+;
+; Globals: each instrumented module defines a table, { i64 count, then { ptr, i64 size, i64
+; size with guard } for each global }. The linker appends to this file the declarations of the
+; tables and @alpine_rt_global_tables, an array of pointers to them with
+; @alpine_rt_global_table_count entries, which startup walks to poison the guards.
 ;
 ; The heap: blocks are carved in order from one reserved region and never reused, so every use
 ; after free is caught. Each block is a 16-byte header (the size asked for, and a magic word
@@ -22,6 +28,8 @@ global @heap_next : i64 = 0
 global @heap_end : i64 = 0
 
 const @prefix : [21 x i8] = c"alpine: safety=full: "
+const @text_stack : [21 x i8] = c"stack-buffer-overflow"
+const @text_global : [22 x i8] = c"global-buffer-overflow"
 const @text_overflow : [20 x i8] = c"heap-buffer-overflow"
 const @text_freed : [19 x i8] = c"heap-use-after-free"
 const @text_invalid : [21 x i8] = c"invalid memory access"
@@ -153,6 +161,67 @@ ready:
     store i64 %h, @heap_next
     %end = add i64 %h, 68719476736
     store i64 %end, @heap_end
+    %tables = load i64, @alpine_rt_global_table_count
+    jmp table(0)
+table(i64 %t):
+    %tables_done = icmp.uge i64 %t, %tables
+    br %tables_done, exit, walk
+walk:
+    %t8 = mul i64 %t, 8
+    %slot = ptradd @alpine_rt_global_tables, i64 %t8
+    %list = load ptr, %slot
+    %count = load i64, %list
+    jmp entry_loop(0)
+entry_loop(i64 %i):
+    %entries_done = icmp.uge i64 %i, %count
+    br %entries_done, next_table, guard
+guard:
+    %i24 = mul i64 %i, 24
+    %at = add i64 %i24, 8
+    %e = ptradd %list, i64 %at
+    %address_p = load ptr, %e
+    %address = ptrtoint ptr %address_p to i64
+    %size_p = ptradd %e, i64 8
+    %size = load i64, %size_p
+    %padded_p = ptradd %e, i64 16
+    %padded = load i64, %padded_p
+    call void @unpoison(i64 %address, i64 %size)
+    %size7 = add i64 %size, 7
+    %granules = and i64 %size7, -8
+    %after = add i64 %address, %granules
+    %rest = sub i64 %padded, %granules
+    call void @poison(i64 %after, i64 %rest, i8 -7)
+    %i_next = add i64 %i, 1
+    jmp entry_loop(%i_next)
+next_table:
+    %t_next = add i64 %t, 1
+    jmp table(%t_next)
+exit:
+    ret
+}
+
+; Poisons the guards around a stack slot of size bytes, left bytes into a block of total bytes
+; at base (base and left multiples of 8).
+export func @alpine_rt_stack_enter(ptr %base, i64 %left, i64 %size, i64 %total) {
+entry:
+    %b = ptrtoint ptr %base to i64
+    call void @poison(i64 %b, i64 %left, i8 -15)
+    %object = add i64 %b, %left
+    call void @unpoison(i64 %object, i64 %size)
+    %size7 = add i64 %size, 7
+    %granules = and i64 %size7, -8
+    %after = add i64 %object, %granules
+    %used = add i64 %left, %granules
+    %rest = sub i64 %total, %used
+    call void @poison(i64 %after, i64 %rest, i8 -13)
+    ret
+}
+
+; Clears the shadow of a stack slot's block before its function returns.
+export func @alpine_rt_stack_leave(ptr %base, i64 %total) {
+entry:
+    %b = ptrtoint ptr %base to i64
+    call void @poison(i64 %b, i64 %total, i8 0)
     ret
 }
 
@@ -187,7 +256,13 @@ test(i64 %b):
 classify(i64 %bad):
     %kind = call i8 @kind_at(i64 %bad)
     call void @write_text(ptr @prefix, i64 21)
-    switch i8 %kind, invalid [-6: overflow, -3: freed]
+    switch i8 %kind, invalid [-6: overflow, -3: freed, -15: stack, -13: stack, -7: global]
+stack:
+    call void @write_text(ptr @text_stack, i64 21)
+    jmp access
+global:
+    call void @write_text(ptr @text_global, i64 22)
+    jmp access
 overflow:
     call void @write_text(ptr @text_overflow, i64 20)
     jmp access

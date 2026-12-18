@@ -298,6 +298,7 @@ run time; a failed check runs a trap instruction.
 | Using a null `?^T`: `p^`, `p.f`, `p[i]`, slicing, calling a `?^fun` | not checked | traps | traps |
 | Reading or writing past a block from `malloc`, `calloc` or `realloc` | not checked | not checked | reports, traps |
 | Using a heap block after `free`, freeing it twice, freeing memory `malloc` did not give | not checked | not checked | reports, traps |
+| Reading or writing past a local variable or a global through a pointer | not checked | not checked | reports, traps |
 
 `+% -% *%` wrap at every level. Indexing a pointer (`p[i]`) and slicing a pointer are not
 bounds-checked, because a pointer has no length. Unchecked accesses outside an object, and
@@ -309,11 +310,11 @@ Alpine's own that every executable built with it carries (no sanitizer library i
 it works with or without the C library). Every load and store through a pointer checks *shadow
 memory*, one byte for every 8 bytes of memory that says how many of them may be used.
 `malloc`, `calloc`, `realloc` and `free` go to the runtime's heap, which puts guard bytes around
-each block and keeps freed blocks poisoned and never reuses them. A failed check prints what
+each block and keeps freed blocks poisoned and never reuses them. Local variables in memory
+and globals get guard bytes too. A failed check prints what
 happened to standard error, such as `alpine: safety=full: heap-use-after-free: read of 8 bytes
 at 0x00007f2937200014`, and traps. For now:
 
-- Stack slots and globals have no guard bytes yet, so overflows of them are not caught.
 - Freed memory is never reused, so a program that allocates a lot uses more memory.
 - Only executables get the runtime; a shared library cannot be built with `safety=full`.
 - Memory the C library allocates for itself (from `strdup`, say) is not checked, and a block
@@ -330,8 +331,7 @@ values.
 
 ## Not yet supported
 
-Guard bytes around stack slots and globals under `safety=full`, and reuse of freed heap
-memory through a bounded quarantine.
+Reuse of freed heap memory under `safety=full`, through a bounded quarantine.
 
 ## Tools
 

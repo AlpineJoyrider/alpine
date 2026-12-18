@@ -203,4 +203,5 @@ lands as its own PR.
     compiled when an executable that needs it is linked, and reaches the kernel through
     `alpine-rt` system call stubs, so it needs neither libasan nor the C library. HIL lowers
     `full` like `checks`; the memory checks are a code generator option, so LIL programs get
-    them too. Accesses to stack slots and globals are left unchecked until they get guard bytes.
+    them too. Stack slots get guard bytes on both sides while their function runs, and globals
+    padding after them, which each module lists in a table the linker hands to the runtime.

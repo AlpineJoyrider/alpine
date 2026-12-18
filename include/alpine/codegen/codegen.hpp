@@ -27,9 +27,11 @@ struct options {
 /// runtime (alpine_rt_malloc and so on). Returns the number of accesses checked.
 usize instrument_memory(lil::module& m);
 
-/// The memory runtime of safety=full, compiled: shadow memory, the checking heap and the error
-/// reports (src/codegen/memory_runtime.lil).
-[[nodiscard]] std::expected<obj::object_file, std::string> memory_runtime();
+/// The memory runtime of safety=full, compiled: shadow memory, the checking heap, guard bytes
+/// for stack slots and the globals of objects, and the error reports
+/// (src/codegen/memory_runtime.lil).
+[[nodiscard]] std::expected<obj::object_file, std::string>
+memory_runtime(std::span<const obj::object_file> objects);
 
 /// Whether objects call into the memory runtime, so an executable made of them needs it.
 [[nodiscard]] bool needs_memory_runtime(std::span<const obj::object_file> objects);

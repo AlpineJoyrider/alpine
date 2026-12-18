@@ -1,0 +1,27 @@
+// RUN: memory-error main
+// safety=full: globals have guard bytes after them, so reading past a global array through a
+// pointer is caught.
+
+extern void print_i64(i64 v);
+
+[5]u8 table = [5]u8{1, 2, 3, 4, 5};
+i64 after = 99;
+
+i64 total(^u8 p, u64 count) {
+    i64 sum = 0;
+    for (u64 i = 0; i < count; i += 1) {
+        sum += p[i] as i64;
+    }
+    return sum;
+}
+
+export i32 main() {
+    print_i64(total(&table[0], 5));
+    print_i64(after);
+    print_i64(total(&table[0], 6));
+    return 0;
+}
+// CHECK: print: 15
+// CHECK-NEXT: print: 99
+// CHECK-NEXT: alpine: safety=full: global-buffer-overflow: read of
+// CHECK-NEXT: error: killed by signal 4

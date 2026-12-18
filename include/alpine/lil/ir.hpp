@@ -195,12 +195,17 @@ public:
     /// Requested alignment, or 0 for the natural alignment of the value type.
     [[nodiscard]] u64 align() const { return align_; }
     void set_align(u64 align) { align_ = align; }
+    /// Zero bytes the object file puts after the value, such as the guard bytes of
+    /// safety=full. Only the code generator sets it; LIL text does not show it.
+    [[nodiscard]] u64 padding() const { return padding_; }
+    void set_padding(u64 bytes) { padding_ = bytes; }
 
 private:
     const type* value_type_;
     bool is_const_;
     lil::initializer init_;
     u64 align_ = 0;
+    u64 padding_ = 0;
 };
 
 class argument final : public value {
