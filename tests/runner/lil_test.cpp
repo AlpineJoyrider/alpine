@@ -283,7 +283,9 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     std::string output;
     // exec: no shell message on a signal. The CPU limit stops miscompiled infinite loops.
     // Standard error too: the memory checks of safety=full report there.
-    std::string command = "ulimit -t 20; exec '" + path.string() + "' 2>&1";
+    // No core dumps: a failed safety=full check traps, and dumping takes long where a core
+    // handler is installed.
+    std::string command = "ulimit -t 20; ulimit -c 0; exec '" + path.string() + "' 2>&1";
     FILE* pipe = ::popen(command.c_str(), "r");
     if (pipe == nullptr) {
         error = "cannot run the native executable";

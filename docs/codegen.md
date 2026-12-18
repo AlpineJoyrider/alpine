@@ -410,6 +410,7 @@ deterministic. `alpine build --emit=lib` and `alpine archive` produce them.
 - `alpine_rt_exit(i32 status)`: the `exit_group` system call.
 - `alpine_rt_mmap(i64 address, i64 length, i32 protection, i32 flags) -> i64`: an anonymous
   `mmap`.
+- `alpine_rt_madvise(i64 address, i64 length, i32 advice) -> i32`: the `madvise` system call.
 
 ### Memory checks (safety=full)
 
@@ -438,7 +439,8 @@ With `codegen::options::check_memory`, `codegen::compile` first runs `instrument
 (`src/codegen/memory_runtime.lil`, compiled at -O1 when needed), and `_start` calls
 `alpine_rt_memory_init` first. That reserves 16 TiB of shadow memory, enough for the whole
 user address space, and 64 GiB for the heap, both with `MAP_NORESERVE`, so pages are only
-backed once written. Heap blocks are a 16-byte header (size and a live or freed magic word),
+backed once written, and marks both `MADV_DONTDUMP` so that a core dump after a failed check
+does not try to write them out. Heap blocks are a 16-byte header (size and a live or freed magic word),
 the memory returned, and at least 16 guard bytes; header and guard are poisoned as `0xfa`, and
 `free` poisons the block as `0xfd` and puts it in a quarantine: a ring of the most recently
 freed blocks. Once they add up to more than 256 MiB, the oldest go to free lists by size
