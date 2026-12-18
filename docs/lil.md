@@ -86,7 +86,8 @@ A function whose signature ends with `...` is variadic: calls to it give a call-
 listing every argument. In its body, `call void @alpine.va_start(ptr %list)` (declared as
 `extern func @alpine.va_start(ptr)`) fills the target's C `va_list` at `%list` so that it
 reaches the first variadic argument; on x86-64 SysV that is the 24-byte
-`{i32 gp_offset, i32 fp_offset, ptr overflow_arg_area, ptr reg_save_area}`. Reading the
+`{i32 gp_offset, i32 fp_offset, ptr overflow_arg_area, ptr reg_save_area}`, and on AArch64
+(AAPCS64) the 32-byte `{ptr stack, ptr gr_top, ptr vr_top, i32 gr_offs, i32 vr_offs}`. Reading the
 arguments is ordinary code on that structure, as the C ABI describes. Passes treat the call like
 any call to an unknown function; the backend expands it in place and emits no symbol for it.
 

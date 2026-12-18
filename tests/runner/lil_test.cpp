@@ -18,6 +18,10 @@
 // "run" test is then repeated after the -O1, -O2, -O3, -Os and -Oz pipelines, interpreted and
 // native, and must print the same output, unless the unoptimized run hit undefined behavior
 // or another error.
+//
+// Where AArch64 code can run (on an AArch64 Linux host, or under qemu-aarch64, which CMake
+// finds as ALPINE_TEST_QEMU_AARCH64), every "run" and "memory-error" test is also compiled
+// for aarch64-linux at each level and must print the same again.
 
 #include "../framework/filecheck.hpp"
 
@@ -35,8 +39,9 @@
 
 #include <cstdio>
 #include <filesystem>
-#if defined(__linux__) && defined(__x86_64__)
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 #define ALPINE_NATIVE_TESTS 1
+#include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -69,12 +74,14 @@ bool is_hil(std::string_view path) {
     return path.ends_with(".hil");
 }
 
-/// Parses a LIL file, or compiles a HIL file, to verified LIL.
+/// Parses a LIL file, or compiles a HIL file, to verified LIL, for target when given.
 std::unique_ptr<lil::module> load(context& ctx, source_manager& sources, u32 file,
-                                  diagnostic_engine& diags) {
+                                  diagnostic_engine& diags,
+                                  std::optional<triple> target = std::nullopt) {
     if (is_hil(sources.name(file))) {
         // "// SAFETY: checks" anywhere in a HIL test lowers it with run-time checks.
         hil::lower_options options;
+        options.target = target;
         if (sources.text(file).find("// SAFETY: checks") != std::string_view::npos) {
             options.safety = hil::safety::checks;
         }
@@ -84,10 +91,50 @@ std::unique_ptr<lil::module> load(context& ctx, source_manager& sources, u32 fil
     if (m == nullptr) {
         return nullptr;
     }
+    if (target) {
+        m->set_target(*target);
+    }
     if (!lil::verify(*m, diags)) {
         return nullptr;
     }
     return m;
+}
+
+/// The AArch64 Linux target, for the runs that compile tests for it.
+triple aarch64_linux() {
+    triple t;
+    t.arch = arch::aarch64;
+    t.os = operating_system::linux;
+    return t;
+}
+
+/// Whether executables for a machine can run here: natively, or for AArch64 under qemu.
+[[maybe_unused]] bool can_run(arch a) {
+#if defined(__x86_64__)
+    if (a == arch::x86_64) {
+        return true;
+    }
+#elif defined(__aarch64__)
+    if (a == arch::aarch64) {
+        return true;
+    }
+#endif
+#ifdef ALPINE_TEST_QEMU_AARCH64
+    return a == arch::aarch64;
+#else
+    return false;
+#endif
+}
+
+/// The command prefix that runs an executable for machine a.
+[[maybe_unused]] std::string runner_for(arch a) {
+#if defined(ALPINE_TEST_QEMU_AARCH64) && !defined(__aarch64__)
+    if (a == arch::aarch64) {
+        return "'" + std::string(ALPINE_TEST_QEMU_AARCH64) + "' ";
+    }
+#endif
+    (void)a;
+    return "";
 }
 
 run_result run_print(const std::string& path, const std::string& text) {
@@ -203,7 +250,8 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     if (!result->is_void() && !(result->is_integer() && result->integer_width() <= 64)) {
         return std::nullopt; // not comparable yet
     }
-    if (m.cpu().level > cpu::host().level) {
+    if (!can_run(m.target().arch) ||
+        (m.target().arch == arch::x86_64 && m.cpu().level > cpu::host().level)) {
         return std::nullopt; // the host cannot run the code
     }
     lil::type_table& t = m.types();
@@ -254,7 +302,7 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     std::stringstream buffer;
     buffer << in.rdbuf();
     u32 file = sources.add_buffer("support.lil", buffer.str());
-    auto support = load(support_ctx, sources, file, diags);
+    auto support = load(support_ctx, sources, file, diags, m.target());
     if (support == nullptr) {
         error = "support library failed to load:\n" + diags.render();
         return std::nullopt;
@@ -272,7 +320,8 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     }
     std::filesystem::path path =
         std::filesystem::temp_directory_path() /
-        ("alpine-test-" + std::to_string(::getpid()) + "-" + std::string(f.name()));
+        ("alpine-test-" + std::to_string(::getpid()) + "-" + std::string(f.name()) + "-" +
+         (m.target().arch == arch::aarch64 ? "aarch64" : "x86_64"));
     {
         std::ofstream out(path, std::ios::binary);
         out.write(reinterpret_cast<const char*>(exe->data()),
@@ -285,7 +334,8 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     // Standard error too: the memory checks of safety=full report there.
     // No core dumps: a failed safety=full check traps, and dumping takes long where a core
     // handler is installed.
-    std::string command = "ulimit -t 20; ulimit -c 0; exec '" + path.string() + "' 2>&1";
+    std::string command = "ulimit -t 20; ulimit -c 0; exec " + runner_for(m.target().arch) + "'" +
+                          path.string() + "' 2>&1";
     FILE* pipe = ::popen(command.c_str(), "r");
     if (pipe == nullptr) {
         error = "cannot run the native executable";
@@ -298,8 +348,20 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
     }
     int status = ::pclose(pipe);
     std::filesystem::remove(path);
+    // qemu reports the signal that ends the program on standard error; the line below says it.
+    for (usize at = output.find("qemu: uncaught target signal"); at != std::string::npos;
+         at = output.find("qemu: uncaught target signal", at)) {
+        usize end = output.find('\n', at);
+        output.erase(at, end == std::string::npos ? std::string::npos : end + 1 - at);
+    }
     if (WIFSIGNALED(status)) {
-        output += "error: killed by signal " + std::to_string(WTERMSIG(status)) + "\n";
+        // A trap is ud2 on x86-64, which raises SIGILL, and brk on AArch64, which raises
+        // SIGTRAP; both are reported as SIGILL so the tests can expect one signal.
+        int signal = WTERMSIG(status);
+        if (m.target().arch == arch::aarch64 && signal == SIGTRAP) {
+            signal = SIGILL;
+        }
+        output += "error: killed by signal " + std::to_string(signal) + "\n";
     } else if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
         output += "error: exit code " + std::to_string(WEXITSTATUS(status)) + "\n";
     }
@@ -311,13 +373,14 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
 /// running pipeline over the module.
 run_result run_once(const std::string& path, const std::string& text,
                     const std::vector<std::string>& words, std::string_view pipeline,
-                    std::optional<cpu> march = std::nullopt, bool check_memory = false) {
+                    std::optional<cpu> march = std::nullopt, bool check_memory = false,
+                    std::optional<triple> target = std::nullopt) {
     (void)check_memory; // only native runs check memory
     context ctx;
     source_manager sources;
     diagnostic_engine diags(&sources);
     u32 file = sources.add_buffer(path, text);
-    auto m = load(ctx, sources, file, diags);
+    auto m = load(ctx, sources, file, diags, target);
     if (m == nullptr) {
         return {false, diags.render()};
     }
@@ -458,6 +521,29 @@ run_result run_interpreter(const std::string& path, const std::string& text,
                                plain.output + "--- " + checked + "\n" + r.output};
         }
     }
+    // The same program for AArch64, at every level and with the memory checks; the
+    // interpreter runs each too, as lowering HIL for AArch64 reads va_list differently.
+    if (can_run(arch::aarch64)) {
+        struct variant {
+            std::string_view level;
+            bool check_memory;
+        };
+        for (variant v : {variant{"O0", false}, variant{"O1", false}, variant{"O2", false},
+                          variant{"O3", false}, variant{"Os", false}, variant{"Oz", false},
+                          variant{"O0", true}, variant{"O2", true}}) {
+            std::string variant_flag = "--target=aarch64-linux -" + std::string(v.level) +
+                                       (v.check_memory ? " with memory checks" : "");
+            run_result r =
+                run_once(path, text, words, v.level, std::nullopt, v.check_memory, aarch64_linux());
+            if (!r.ok) {
+                return {false, "after " + variant_flag + ": " + r.output};
+            }
+            if (r.output != plain.output) {
+                return {false, "output after " + variant_flag + " differs:\n--- unoptimized\n" +
+                                   plain.output + "--- " + variant_flag + "\n" + r.output};
+            }
+        }
+    }
 #endif
     return plain;
 }
@@ -469,12 +555,21 @@ run_result run_memory_error(const std::string& path, const std::string& text,
                             const std::vector<std::string>& words) {
 #ifdef ALPINE_NATIVE_TESTS
     std::string first;
+    std::vector<std::pair<std::string_view, std::optional<triple>>> runs;
     for (std::string_view level : {"O0", "O2"}) {
+        if (can_run(arch::x86_64)) {
+            runs.emplace_back(level, std::nullopt);
+        }
+        if (can_run(arch::aarch64)) {
+            runs.emplace_back(level, aarch64_linux());
+        }
+    }
+    for (const auto& [level, target] : runs) {
         context ctx;
         source_manager sources;
         diagnostic_engine diags(&sources);
         u32 file = sources.add_buffer(path, text);
-        auto m = load(ctx, sources, file, diags);
+        auto m = load(ctx, sources, file, diags, target);
         if (m == nullptr) {
             return {false, diags.render()};
         }
@@ -500,15 +595,15 @@ run_result run_memory_error(const std::string& path, const std::string& text,
         if (!error.empty() || !output) {
             return {false, error.empty() ? "the program cannot run natively" : error};
         }
+        std::string where = "at -" + std::string(level) + (target ? " for AArch64" : "");
         if (output->find("error: killed by signal") == std::string::npos) {
-            return {false, "at -" + std::string(level) + ", the program did not trap:\n" + *output};
+            return {false, where + ", the program did not trap:\n" + *output};
         }
         std::string report = alpine::test::filecheck(text, *output, is_hil(path) ? "//" : ";");
-        if (!report.empty() && level != "O0") {
-            return {false, "at -" + std::string(level) + ": " + report + "\n" + *output};
-        }
-        if (level == "O0") {
+        if (first.empty()) {
             first = *output;
+        } else if (!report.empty()) {
+            return {false, where + ": " + report + "\n" + *output};
         }
     }
     return {true, first};

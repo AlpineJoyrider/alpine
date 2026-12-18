@@ -82,7 +82,8 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     // fmov s6, w5
     CHECK_EQ(words_of(make(op::mov, {d32(v(6)), u32r(x(5))})), words({0x1e2700a6}));
     // mov v3.16b, v4.16b
-    CHECK_EQ(words_of(make(op::mov, {operand::def_reg(v(3), 16), operand::use_reg(v(4), 16)})), words({0x4ea41c83}));
+    CHECK_EQ(words_of(make(op::mov, {operand::def_reg(v(3), 16), operand::use_reg(v(4), 16)})),
+             words({0x4ea41c83}));
     // movz x0, #0x1234
     CHECK_EQ(words_of(make(op::mov, {d64(x(0)), imm(0x1234)})), words({0xd2824680}));
     // movz x0, #0x1234, lsl #32
@@ -98,11 +99,14 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     // orr x2, xzr, #0x5555555555555555
     CHECK_EQ(words_of(make(op::mov, {d64(x(2)), imm(0x5555555555555555)})), words({0xb200f3e2}));
     // movz x3, #0x5678; movk x3, #0x1234, lsl #16; movk x3, #0xabcd, lsl #48
-    CHECK_EQ(words_of(make(op::mov, {d64(x(3)), imm(static_cast<i64>(0xabcd000012345678))})), words({0xd28acf03, 0xf2a24683, 0xf2f579a3}));
+    CHECK_EQ(words_of(make(op::mov, {d64(x(3)), imm(static_cast<i64>(0xabcd000012345678))})),
+             words({0xd28acf03, 0xf2a24683, 0xf2f579a3}));
     // movn x4, #0x1234; movk x4, #0x5678, lsl #16
-    CHECK_EQ(words_of(make(op::mov, {d64(x(4)), imm(static_cast<i64>(0xffffffff5678edcb))})), words({0x92824684, 0xf2aacf04}));
+    CHECK_EQ(words_of(make(op::mov, {d64(x(4)), imm(static_cast<i64>(0xffffffff5678edcb))})),
+             words({0x92824684, 0xf2aacf04}));
     // movz w5, #0x5678; movk w5, #0x1234, lsl #16
-    CHECK_EQ(words_of(make(op::mov, {d32(x(5)), imm(0x12345678)})), words({0x528acf05, 0x72a24685}));
+    CHECK_EQ(words_of(make(op::mov, {d32(x(5)), imm(0x12345678)})),
+             words({0x528acf05, 0x72a24685}));
     // add x0, x1, x2
     CHECK_EQ(words_of(make(op::add, {d64(x(0)), u64r(x(1)), u64r(x(2))})), words({0x8b020020}));
     // add w0, w1, w2
@@ -152,7 +156,8 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     // eor x1, x2, #0x8000000000000000
     CHECK_EQ(words_of(make(op::eor, {d64(x(1)), u64r(x(2)), imm(INT64_MIN)})), words({0xd2410041}));
     // orr w1, w2, #0x80000000
-    CHECK_EQ(words_of(make(op::orr, {d32(x(1)), u32r(x(2)), imm(0x80000000)})), words({0x32010041}));
+    CHECK_EQ(words_of(make(op::orr, {d32(x(1)), u32r(x(2)), imm(0x80000000)})),
+             words({0x32010041}));
     // tst x1, #1
     CHECK_EQ(words_of(make(op::tst, {u64r(x(1)), imm(1)})), words({0xf240003f}));
     // tst w1, w2
@@ -174,11 +179,14 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     // lsl w1, w2, #31
     CHECK_EQ(words_of(make(op::lsl, {d32(x(1)), u32r(x(2)), imm(31)})), words({0x53010041}));
     // ubfx x1, x2, #0, #8
-    CHECK_EQ(words_of(make(op::ubfx, {d64(x(1)), u64r(x(2)), imm(0), imm(8)})), words({0xd3401c41}));
+    CHECK_EQ(words_of(make(op::ubfx, {d64(x(1)), u64r(x(2)), imm(0), imm(8)})),
+             words({0xd3401c41}));
     // sbfx x1, x2, #0, #32
-    CHECK_EQ(words_of(make(op::sbfx, {d64(x(1)), u64r(x(2)), imm(0), imm(32)})), words({0x93407c41}));
+    CHECK_EQ(words_of(make(op::sbfx, {d64(x(1)), u64r(x(2)), imm(0), imm(32)})),
+             words({0x93407c41}));
     // sbfx x1, x2, #4, #7
-    CHECK_EQ(words_of(make(op::sbfx, {d64(x(1)), u64r(x(2)), imm(4), imm(7)})), words({0x93442841}));
+    CHECK_EQ(words_of(make(op::sbfx, {d64(x(1)), u64r(x(2)), imm(4), imm(7)})),
+             words({0x93442841}));
     // mul x1, x2, x3
     CHECK_EQ(words_of(make(op::mul, {d64(x(1)), u64r(x(2)), u64r(x(3))})), words({0x9b037c41}));
     // mul w1, w2, w3
@@ -192,7 +200,8 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     // sdiv w1, w2, w3
     CHECK_EQ(words_of(make(op::sdiv, {d32(x(1)), u32r(x(2)), u32r(x(3))})), words({0x1ac30c41}));
     // csel x1, x2, x3, lt
-    CHECK_EQ(words_of(make_cond(op::csel, cond::lt, {d64(x(1)), u64r(x(2)), u64r(x(3))})), words({0x9a83b041}));
+    CHECK_EQ(words_of(make_cond(op::csel, cond::lt, {d64(x(1)), u64r(x(2)), u64r(x(3))})),
+             words({0x9a83b041}));
     // cset x1, eq
     CHECK_EQ(words_of(make_cond(op::cset, cond::eq, {d64(x(1))})), words({0x9a9f17e1}));
     // cset w1, hi
@@ -218,7 +227,8 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     // fcmp s1, s2
     CHECK_EQ(words_of(make(op::fcmp, {u32r(v(1)), u32r(v(2))})), words({0x1e222020}));
     // fcsel d1, d2, d3, ne
-    CHECK_EQ(words_of(make_cond(op::fcsel, cond::ne, {d64(v(1)), u64r(v(2)), u64r(v(3))})), words({0x1e631c41}));
+    CHECK_EQ(words_of(make_cond(op::fcsel, cond::ne, {d64(v(1)), u64r(v(2)), u64r(v(3))})),
+             words({0x1e631c41}));
     // scvtf d1, x2
     CHECK_EQ(words_of(make(op::scvtf, {d64(v(1)), u64r(x(2))})), words({0x9e620041}));
     // scvtf s1, x2
@@ -244,15 +254,19 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     // ldr w1, [sp, #4]
     CHECK_EQ(words_of(make(op::ldr, {d32(x(1)), mem(sp, 4, 4)})), words({0xb94007e1}));
     // ldrh w1, [x2, #6]
-    CHECK_EQ(words_of(make(op::ldr, {operand::def_reg(x(1), 2), mem(x(2), 6, 2)})), words({0x79400c41}));
+    CHECK_EQ(words_of(make(op::ldr, {operand::def_reg(x(1), 2), mem(x(2), 6, 2)})),
+             words({0x79400c41}));
     // ldrb w1, [x2, #4095]
-    CHECK_EQ(words_of(make(op::ldr, {operand::def_reg(x(1), 1), mem(x(2), 4095, 1)})), words({0x397ffc41}));
+    CHECK_EQ(words_of(make(op::ldr, {operand::def_reg(x(1), 1), mem(x(2), 4095, 1)})),
+             words({0x397ffc41}));
     // str x1, [sp, #16]
     CHECK_EQ(words_of(make(op::str, {u64r(x(1)), mem(sp, 16, 8)})), words({0xf9000be1}));
     // strb w1, [x2, #1]
-    CHECK_EQ(words_of(make(op::str, {operand::use_reg(x(1), 1), mem(x(2), 1, 1)})), words({0x39000441}));
+    CHECK_EQ(words_of(make(op::str, {operand::use_reg(x(1), 1), mem(x(2), 1, 1)})),
+             words({0x39000441}));
     // strh w1, [x2, #2]
-    CHECK_EQ(words_of(make(op::str, {operand::use_reg(x(1), 2), mem(x(2), 2, 2)})), words({0x79000441}));
+    CHECK_EQ(words_of(make(op::str, {operand::use_reg(x(1), 2), mem(x(2), 2, 2)})),
+             words({0x79000441}));
     // str w1, [x2, #8]
     CHECK_EQ(words_of(make(op::str, {u32r(x(1)), mem(x(2), 8, 4)})), words({0xb9000841}));
     // stur x1, [x29, #-16]
@@ -266,23 +280,30 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     // stur d9, [x29, #-24]
     CHECK_EQ(words_of(make(op::str, {u64r(v(9)), mem(x(29), -24, 8)})), words({0xfc1e83a9}));
     // ldr q1, [x2, #16]
-    CHECK_EQ(words_of(make(op::ldr, {operand::def_reg(v(1), 16), mem(x(2), 16, 16)})), words({0x3dc00441}));
+    CHECK_EQ(words_of(make(op::ldr, {operand::def_reg(v(1), 16), mem(x(2), 16, 16)})),
+             words({0x3dc00441}));
     // str q1, [x2, #32]
-    CHECK_EQ(words_of(make(op::str, {operand::use_reg(v(1), 16), mem(x(2), 32, 16)})), words({0x3d800841}));
+    CHECK_EQ(words_of(make(op::str, {operand::use_reg(v(1), 16), mem(x(2), 32, 16)})),
+             words({0x3d800841}));
     // stp x29, x30, [sp, #-16]!
-    CHECK_EQ(words_of(make(op::stp_pre, {u64r(x(29)), u64r(x(30)), mem(sp, -16, 8)})), words({0xa9bf7bfd}));
+    CHECK_EQ(words_of(make(op::stp_pre, {u64r(x(29)), u64r(x(30)), mem(sp, -16, 8)})),
+             words({0xa9bf7bfd}));
     // ldp x29, x30, [sp], #16
-    CHECK_EQ(words_of(make(op::ldp_post, {d64(x(29)), d64(x(30)), mem(sp, 16, 8)})), words({0xa8c17bfd}));
+    CHECK_EQ(words_of(make(op::ldp_post, {d64(x(29)), d64(x(30)), mem(sp, 16, 8)})),
+             words({0xa8c17bfd}));
     // stp d8, d9, [sp, #-16]!
-    CHECK_EQ(words_of(make(op::stp_pre, {u64r(v(8)), u64r(v(9)), mem(sp, -16, 8)})), words({0x6dbf27e8}));
+    CHECK_EQ(words_of(make(op::stp_pre, {u64r(v(8)), u64r(v(9)), mem(sp, -16, 8)})),
+             words({0x6dbf27e8}));
     // ldp d8, d9, [sp], #16
-    CHECK_EQ(words_of(make(op::ldp_post, {d64(v(8)), d64(v(9)), mem(sp, 16, 8)})), words({0x6cc127e8}));
+    CHECK_EQ(words_of(make(op::ldp_post, {d64(v(8)), d64(v(9)), mem(sp, 16, 8)})),
+             words({0x6cc127e8}));
     // add x0, x29, #24
     CHECK_EQ(words_of(make(op::addr, {d64(x(0)), mem(x(29), 24, 8)})), words({0x910063a0}));
     // sub x0, x29, #24
     CHECK_EQ(words_of(make(op::addr, {d64(x(0)), mem(x(29), -24, 8)})), words({0xd10063a0}));
     // add x0, sp, #1, lsl #12; add x0, x0, #8
-    CHECK_EQ(words_of(make(op::addr, {d64(x(0)), mem(sp, 4104, 8)})), words({0x914007e0, 0x91002000}));
+    CHECK_EQ(words_of(make(op::addr, {d64(x(0)), mem(sp, 4104, 8)})),
+             words({0x914007e0, 0x91002000}));
     // blr x3
     CHECK_EQ(words_of(make(op::blr, {u64r(x(3))})), words({0xd63f0060}));
     // ret
