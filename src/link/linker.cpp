@@ -21,7 +21,86 @@ u64 align_to(u64 value, u64 align) {
     return (value + align - 1) / align * align;
 }
 
-constexpr u64 page_size = 0x1000;
+/// Segments are aligned to the largest page size the target's kernels use: 4 KiB on x86-64,
+/// 64 KiB on AArch64 (where Linux may run with 4, 16 or 64 KiB pages).
+u64 page_size_for(arch a) {
+    return a == arch::aarch64 ? 0x10000 : 0x1000;
+}
+
+u32 read32(const std::vector<u8>& bytes, usize at) {
+    u32 v = 0;
+    for (usize n = 0; n < 4; ++n) {
+        v |= static_cast<u32>(bytes[at + n]) << (8 * n);
+    }
+    return v;
+}
+
+/// Applies an AArch64 relocation to the instruction at bytes[at], which is at address place.
+/// value is S + A, or the address of the GOT entry for the GOT kinds.
+std::expected<void, std::string> patch_aarch64(std::vector<u8>& bytes, usize at,
+                                               obj::reloc_kind kind, u64 value, u64 place) {
+    if (at + 4 > bytes.size()) {
+        return fail("relocation outside of its section");
+    }
+    u32 insn = read32(bytes, at);
+    auto low_field = [&](u32 shift) -> std::expected<void, std::string> {
+        u64 low = value & 0xfff;
+        if ((low & ((u64{1} << shift) - 1)) != 0) {
+            return fail("misaligned target of a load or store relocation");
+        }
+        insn = (insn & ~(u32{0xfff} << 10)) | static_cast<u32>((low >> shift) << 10);
+        return {};
+    };
+    std::expected<void, std::string> ok;
+    switch (kind) {
+    case obj::reloc_kind::page21:
+    case obj::reloc_kind::got_page21: {
+        i64 pages = (static_cast<i64>(value & ~u64{0xfff}) - static_cast<i64>(place & ~u64{0xfff})) /
+                    4096;
+        if (pages < -(i64{1} << 20) || pages >= (i64{1} << 20)) {
+            return fail("adrp target out of range");
+        }
+        auto p = static_cast<u32>(pages);
+        insn = (insn & 0x9f00001f) | ((p & 3) << 29) | (((p >> 2) & 0x7ffff) << 5);
+        break;
+    }
+    case obj::reloc_kind::lo12:
+    case obj::reloc_kind::lo12_ldst8:
+        ok = low_field(0);
+        break;
+    case obj::reloc_kind::lo12_ldst16:
+        ok = low_field(1);
+        break;
+    case obj::reloc_kind::lo12_ldst32:
+        ok = low_field(2);
+        break;
+    case obj::reloc_kind::lo12_ldst64:
+    case obj::reloc_kind::got_lo12:
+        ok = low_field(3);
+        break;
+    case obj::reloc_kind::lo12_ldst128:
+        ok = low_field(4);
+        break;
+    case obj::reloc_kind::branch26:
+    case obj::reloc_kind::call26: {
+        i64 delta = static_cast<i64>(value - place);
+        if (delta % 4 != 0 || delta < -(i64{1} << 27) || delta >= (i64{1} << 27)) {
+            return fail("branch target out of range");
+        }
+        insn = (insn & 0xfc000000) | (static_cast<u32>(delta >> 2) & 0x3ffffff);
+        break;
+    }
+    default:
+        return fail("not an AArch64 instruction relocation");
+    }
+    if (!ok) {
+        return ok;
+    }
+    for (usize n = 0; n < 4; ++n) {
+        bytes[at + n] = static_cast<u8>(insn >> (8 * n));
+    }
+    return {};
+}
 
 /// Where a symbol of an input object ends up.
 struct symbol_ref {
@@ -159,6 +238,14 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
         objects = all_objects;
     }
 
+    arch machine = objects.empty() ? arch::x86_64 : objects.front().arch;
+    for (const obj::object_file& object : objects) {
+        if (object.arch != machine) {
+            return fail(object.name + " is for a different machine than " + objects.front().name);
+        }
+    }
+    u64 page_size = page_size_for(machine);
+
     // 1. Resolve global symbols: definitions in the objects first, then shared libraries.
     std::unordered_map<std::string, symbol_ref> globals;
     for (u32 o = 0; o < objects.size(); ++o) {
@@ -222,6 +309,11 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
         }
     }
     bool dynamic = shared_output || !imports.empty();
+    if (dynamic && machine == arch::aarch64) {
+        return fail(shared_output ? "shared libraries for AArch64 are not supported yet"
+                                  : "dynamic linking for AArch64 is not supported yet; '" +
+                                        imports.begin()->first + "' comes from a shared library");
+    }
     if (!shared_output && !globals.contains(opts.entry)) {
         return fail("the entry symbol '" + opts.entry + "' is not defined");
     }
@@ -284,6 +376,12 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
                     }
                     break;
                 case obj::reloc_kind::abs64:
+                    break;
+                case obj::reloc_kind::got_page21:
+                case obj::reloc_kind::got_lo12:
+                    got_offsets.emplace(name, 0);
+                    break;
+                default: // other AArch64 kinds: static executables only
                     break;
                 }
             }
@@ -350,8 +448,10 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
             offset = end;
             seg.bss_size = end + sec.bss_size - seg.bytes.size();
         } else {
+            // Padding in code traps: int3 on x86-64, and an undefined instruction (0) on
+            // AArch64.
             seg.bytes.resize(align_to(seg.bytes.size(), sec.align),
-                             index == text_segment ? 0xcc : 0);
+                             index == text_segment && machine == arch::x86_64 ? 0xcc : 0);
             offset = seg.bytes.size();
             seg.bytes.insert(seg.bytes.end(), sec.bytes.begin(), sec.bytes.end());
         }
@@ -784,6 +884,16 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
                 usize at = static_cast<usize>(p.offset + rel.offset);
                 i64 value = 0;
                 usize size = 4;
+                if (obj::is_aarch64_reloc(rel.kind)) {
+                    bool got = rel.kind == obj::reloc_kind::got_page21 ||
+                               rel.kind == obj::reloc_kind::got_lo12;
+                    u64 v = got ? data.address + got_offsets.at(name)
+                                : *target + static_cast<u64>(rel.addend);
+                    if (auto r = patch_aarch64(seg.bytes, at, rel.kind, v, place); !r) {
+                        return fail(r.error() + ": '" + name + "' in " + objects[o].name);
+                    }
+                    continue;
+                }
                 switch (rel.kind) {
                 case obj::reloc_kind::abs64:
                     size = 8;
@@ -810,6 +920,8 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
                     value = static_cast<i64>(got) + rel.addend - static_cast<i64>(place);
                     break;
                 }
+                default:
+                    break;
                 }
                 bool fits = size == 8 || (rel.kind == obj::reloc_kind::abs32
                                               ? value >= 0 && value <= UINT32_MAX
@@ -1104,7 +1216,7 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
     const u8 ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     std::copy(std::begin(ident), std::end(ident), out.bytes.begin());
     out.patch(16, shared_output ? obj::elf::et_dyn : obj::elf::et_exec, 2);
-    out.patch(18, obj::elf::em_x86_64, 2);
+    out.patch(18, machine == arch::aarch64 ? obj::elf::em_aarch64 : obj::elf::em_x86_64, 2);
     out.patch(20, 1, 4);
     out.patch(24, entry, 8);
     out.patch(32, 64, 8); // e_phoff

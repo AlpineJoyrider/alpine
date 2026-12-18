@@ -1,6 +1,7 @@
 #pragma once
 
 #include "alpine/support/common.hpp"
+#include "alpine/target/triple.hpp"
 
 #include <string>
 #include <vector>
@@ -15,7 +16,25 @@ enum class reloc_kind : u8 {
     pc32,    ///< S + A - P, 32 bits.
     plt32,   ///< L + A - P: a call; resolved like pc32 when linking statically.
     gotpc32, ///< G + GOT + A - P: pc-relative address of the symbol's GOT entry.
+
+    // AArch64: fields of 32-bit instructions. Page(x) is x with its low 12 bits cleared.
+    page21,       ///< Page(S + A) - Page(P), in an adrp.
+    lo12,         ///< (S + A) & 0xfff, in an add immediate.
+    lo12_ldst8,   ///< (S + A) & 0xfff, in a 1-byte load or store offset.
+    lo12_ldst16,  ///< The same, scaled down by 2, in a 2-byte load or store.
+    lo12_ldst32,  ///< ... by 4, in a 4-byte load or store.
+    lo12_ldst64,  ///< ... by 8, in an 8-byte load or store.
+    lo12_ldst128, ///< ... by 16, in a 16-byte load or store.
+    got_page21,   ///< Page(G + GOT) - Page(P): the page of the symbol's GOT entry, in an adrp.
+    got_lo12,     ///< (G + GOT) & 0xfff, scaled down by 8, in the ldr that reads the entry.
+    branch26,     ///< (S + A - P) / 4, in a b: a jump within 128 MiB.
+    call26,       ///< (S + A - P) / 4, in a bl: a call within 128 MiB.
 };
+
+/// Whether a relocation kind patches an AArch64 instruction (instead of storing bytes).
+[[nodiscard]] constexpr bool is_aarch64_reloc(reloc_kind k) {
+    return k >= reloc_kind::page21;
+}
 
 struct relocation {
     u64 offset = 0; ///< Position in the section.
@@ -56,6 +75,7 @@ struct symbol {
 /// COFF and Mach-O readers and writers translate, and what the linker consumes.
 struct object_file {
     std::string name;
+    alpine::arch arch = arch::x86_64; ///< The machine the code is for.
     std::vector<section> sections;
     std::vector<symbol> symbols;
 

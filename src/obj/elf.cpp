@@ -1,6 +1,7 @@
 #include "alpine/obj/elf.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <unordered_map>
 
 namespace alpine::obj {
@@ -31,7 +32,41 @@ struct string_table {
     }
 };
 
-u32 elf_reloc_type(reloc_kind kind) {
+u32 elf_reloc_type(arch a, reloc_kind kind) {
+    if (a == arch::aarch64) {
+        switch (kind) {
+        case reloc_kind::abs64:
+            return elf::r_aarch64_abs64;
+        case reloc_kind::abs32:
+            return elf::r_aarch64_abs32;
+        case reloc_kind::pc32:
+            return elf::r_aarch64_prel32;
+        case reloc_kind::page21:
+            return elf::r_aarch64_adr_prel_pg_hi21;
+        case reloc_kind::lo12:
+            return elf::r_aarch64_add_abs_lo12_nc;
+        case reloc_kind::lo12_ldst8:
+            return elf::r_aarch64_ldst8_abs_lo12_nc;
+        case reloc_kind::lo12_ldst16:
+            return elf::r_aarch64_ldst16_abs_lo12_nc;
+        case reloc_kind::lo12_ldst32:
+            return elf::r_aarch64_ldst32_abs_lo12_nc;
+        case reloc_kind::lo12_ldst64:
+            return elf::r_aarch64_ldst64_abs_lo12_nc;
+        case reloc_kind::lo12_ldst128:
+            return elf::r_aarch64_ldst128_abs_lo12_nc;
+        case reloc_kind::got_page21:
+            return elf::r_aarch64_adr_got_page;
+        case reloc_kind::got_lo12:
+            return elf::r_aarch64_ld64_got_lo12_nc;
+        case reloc_kind::branch26:
+            return elf::r_aarch64_jump26;
+        case reloc_kind::call26:
+            return elf::r_aarch64_call26;
+        default:
+            return 0;
+        }
+    }
     switch (kind) {
     case reloc_kind::abs64:
         return elf::r_x86_64_64;
@@ -45,8 +80,46 @@ u32 elf_reloc_type(reloc_kind kind) {
         return elf::r_x86_64_plt32;
     case reloc_kind::gotpc32:
         return elf::r_x86_64_rex_gotpcrelx;
+    default:
+        return 0;
     }
-    return 0;
+}
+
+/// The relocation kind of an AArch64 ELF relocation type, if Alpine models it.
+std::optional<reloc_kind> aarch64_reloc_kind(u32 type) {
+    switch (type) {
+    case elf::r_aarch64_abs64:
+        return reloc_kind::abs64;
+    case elf::r_aarch64_abs32:
+        return reloc_kind::abs32;
+    case elf::r_aarch64_prel32:
+        return reloc_kind::pc32;
+    case elf::r_aarch64_adr_prel_pg_hi21:
+    case elf::r_aarch64_adr_prel_pg_hi21_nc:
+        return reloc_kind::page21;
+    case elf::r_aarch64_add_abs_lo12_nc:
+        return reloc_kind::lo12;
+    case elf::r_aarch64_ldst8_abs_lo12_nc:
+        return reloc_kind::lo12_ldst8;
+    case elf::r_aarch64_ldst16_abs_lo12_nc:
+        return reloc_kind::lo12_ldst16;
+    case elf::r_aarch64_ldst32_abs_lo12_nc:
+        return reloc_kind::lo12_ldst32;
+    case elf::r_aarch64_ldst64_abs_lo12_nc:
+        return reloc_kind::lo12_ldst64;
+    case elf::r_aarch64_ldst128_abs_lo12_nc:
+        return reloc_kind::lo12_ldst128;
+    case elf::r_aarch64_adr_got_page:
+        return reloc_kind::got_page21;
+    case elf::r_aarch64_ld64_got_lo12_nc:
+        return reloc_kind::got_lo12;
+    case elf::r_aarch64_jump26:
+        return reloc_kind::branch26;
+    case elf::r_aarch64_call26:
+        return reloc_kind::call26;
+    default:
+        return std::nullopt;
+    }
 }
 
 struct section_header {
@@ -166,7 +239,8 @@ std::vector<u8> write_elf_relocatable(const object_file& object) {
         byte_writer w;
         for (const relocation& r : sec.relocs) {
             w.u64_(r.offset);
-            w.u64_((static_cast<u64>(elf_index[r.symbol]) << 32) | elf_reloc_type(r.kind));
+            w.u64_((static_cast<u64>(elf_index[r.symbol]) << 32) |
+                   elf_reloc_type(object.arch, r.kind));
             w.u64_(static_cast<u64>(r.addend));
         }
         section_header h;
@@ -255,7 +329,7 @@ std::vector<u8> write_elf_relocatable(const object_file& object) {
     const u8 ident[16] = {0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     std::copy(std::begin(ident), std::end(ident), out.bytes.begin());
     out.patch(16, elf::et_rel, 2);
-    out.patch(18, elf::em_x86_64, 2);
+    out.patch(18, object.arch == arch::aarch64 ? elf::em_aarch64 : elf::em_x86_64, 2);
     out.patch(20, 1, 4);                      // version
     out.patch(40, section_headers_offset, 8); // e_shoff
     out.patch(52, 64, 2);                     // e_ehsize
@@ -278,9 +352,11 @@ std::expected<object_file, std::string> read_elf_relocatable(std::span<const u8>
     if (r.read(16, 2) != elf::et_rel) {
         return fail(name + ": not a relocatable object");
     }
-    if (r.read(18, 2) != elf::em_x86_64) {
-        return fail(name + ": not an x86-64 object");
+    u64 machine = r.read(18, 2);
+    if (machine != elf::em_x86_64 && machine != elf::em_aarch64) {
+        return fail(name + ": not an x86-64 or AArch64 object");
     }
+    bool aarch64 = machine == elf::em_aarch64;
     u64 shoff = r.read(40, 8);
     u64 shentsize = r.read(58, 2);
     u64 shnum = r.read(60, 2);
@@ -312,6 +388,7 @@ std::expected<object_file, std::string> read_elf_relocatable(std::span<const u8>
 
     object_file out;
     out.name = name;
+    out.arch = aarch64 ? arch::aarch64 : arch::x86_64;
     std::vector<i32> section_map(shnum, -1);
     for (u64 s = 1; s < shnum; ++s) {
         const section_header& h = headers[s];
@@ -409,7 +486,15 @@ std::expected<object_file, std::string> read_elf_relocatable(std::span<const u8>
             if (type == 0) {
                 continue;
             }
-            switch (type) {
+            if (aarch64) {
+                std::optional<reloc_kind> kind = aarch64_reloc_kind(type);
+                if (!kind) {
+                    return fail(name + ": relocation type " + std::to_string(type) + " in " +
+                                target.name + " is not supported");
+                }
+                rel.kind = *kind;
+            } else {
+                switch (type) {
             case elf::r_x86_64_64:
                 rel.kind = reloc_kind::abs64;
                 break;
@@ -433,6 +518,7 @@ std::expected<object_file, std::string> read_elf_relocatable(std::span<const u8>
             default:
                 return fail(name + ": relocation type " + std::to_string(type) + " in " +
                             target.name + " is not supported");
+            }
             }
             if (sym >= symbol_map.size() || symbol_map[sym] < 0) {
                 return fail(name + ": relocation in " + target.name +

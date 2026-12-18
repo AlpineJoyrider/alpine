@@ -10,11 +10,11 @@
 
 namespace alpine::obj {
 
-/// Writes an ELF64 little-endian x86-64 relocatable object (ET_REL).
+/// Writes an ELF64 little-endian relocatable object (ET_REL) for x86-64 or AArch64.
 [[nodiscard]] std::vector<u8> write_elf_relocatable(const object_file& object);
 
-/// Reads an ELF64 little-endian x86-64 relocatable object, such as one produced by Alpine,
-/// GCC or Clang. Only allocated sections are kept; debug and note sections are dropped.
+/// Reads an ELF64 little-endian x86-64 or AArch64 relocatable object, such as one produced
+/// by Alpine, GCC or Clang. Only allocated sections are kept; debug and note sections are dropped.
 [[nodiscard]] std::expected<object_file, std::string>
 read_elf_relocatable(std::span<const u8> bytes, std::string name);
 
@@ -49,6 +49,7 @@ inline constexpr u16 et_rel = 1;
 inline constexpr u16 et_exec = 2;
 inline constexpr u16 et_dyn = 3;
 inline constexpr u16 em_x86_64 = 62;
+inline constexpr u16 em_aarch64 = 183;
 inline constexpr u32 sht_progbits = 1;
 inline constexpr u32 sht_symtab = 2;
 inline constexpr u32 sht_strtab = 3;
@@ -82,6 +83,21 @@ inline constexpr u32 r_x86_64_glob_dat = 6;
 inline constexpr u32 r_x86_64_relative = 8;
 inline constexpr u32 r_x86_64_gotpcrelx = 41;
 inline constexpr u32 r_x86_64_rex_gotpcrelx = 42;
+inline constexpr u32 r_aarch64_abs64 = 257;
+inline constexpr u32 r_aarch64_abs32 = 258;
+inline constexpr u32 r_aarch64_prel32 = 261;
+inline constexpr u32 r_aarch64_adr_prel_pg_hi21 = 275;
+inline constexpr u32 r_aarch64_adr_prel_pg_hi21_nc = 276;
+inline constexpr u32 r_aarch64_add_abs_lo12_nc = 277;
+inline constexpr u32 r_aarch64_ldst8_abs_lo12_nc = 278;
+inline constexpr u32 r_aarch64_jump26 = 282;
+inline constexpr u32 r_aarch64_call26 = 283;
+inline constexpr u32 r_aarch64_ldst16_abs_lo12_nc = 284;
+inline constexpr u32 r_aarch64_ldst32_abs_lo12_nc = 285;
+inline constexpr u32 r_aarch64_ldst64_abs_lo12_nc = 286;
+inline constexpr u32 r_aarch64_ldst128_abs_lo12_nc = 299;
+inline constexpr u32 r_aarch64_adr_got_page = 311;
+inline constexpr u32 r_aarch64_ld64_got_lo12_nc = 312;
 } // namespace elf
 
 /// Little-endian byte writing helpers used by the object writers and the linker.
