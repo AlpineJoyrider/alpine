@@ -51,6 +51,7 @@ add_library(alpine
   src/x86/isel.cpp
   src/x86/lowering.cpp
   src/x86/legalize.cpp
+  src/x86/scalarize.cpp
   src/x86/outliner.cpp
   src/x86/peephole.cpp
   src/x86/regalloc.cpp

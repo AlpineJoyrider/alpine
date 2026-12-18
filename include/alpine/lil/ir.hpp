@@ -399,6 +399,10 @@ public:
     /// in keep, in order; the other arguments must be unused and are dropped. Calls are not
     /// updated.
     void change_signature(const type* signature, std::span<const usize> keep);
+    /// Changes the signature to any other, giving the function new arguments of the new
+    /// parameter types. Returns the old arguments, which keep their uses until the caller
+    /// replaces them. Calls are not updated.
+    std::vector<argument*> replace_signature(const type* signature);
 
     [[nodiscard]] source_location location() const { return location_; }
     void set_location(source_location l) { location_ = l; }

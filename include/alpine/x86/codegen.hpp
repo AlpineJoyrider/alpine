@@ -34,6 +34,13 @@ struct compile_options {
 /// vectors) has no instruction for.
 [[nodiscard]] bool selects_natively(const lil::instruction& i, bool avx2 = false);
 
+/// Rewrites every value of a vector type that is not legal (see is_legal_vector) into one
+/// scalar value per lane, and internal functions that pass or return such vectors, or 256-bit
+/// ones, to pass arrays of the lanes instead. Fails for such vectors passed to or from
+/// functions other modules can call. Runs before legalize_vectors; returns the number of
+/// instructions rewritten.
+std::expected<usize, std::string> scalarize_vectors(lil::module& m);
+
 /// Rewrites element-wise operations on legal vectors that SSE2 cannot do (division, 64-bit
 /// multiplication and ordering compares, shifts by varying amounts, most conversions) into one
 /// scalar operation per lane between extractelement and insertelement; with AVX2 (the module's

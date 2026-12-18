@@ -258,9 +258,11 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
   until one is left, so a float sum adds in that tree order; other counts combine the lanes
   from first to last.
 
-  The x86-64 backend compiles vectors of 128 bits (and 256 bits with AVX2, `-march=x86-64-v3`)
-  and the `bool` vectors of 2, 4, 8 and 16 lanes; other shapes, and lane casts that change the
-  total width, run in the interpreter but not natively yet.
+  Every shape compiles natively. The x86-64 backend keeps vectors of 128 bits (and 256 bits
+  with AVX2, `-march=x86-64-v3`) in one register and splits other shapes into their lanes. A
+  function other modules can call (`export` or `extern`) cannot take or return a vector of
+  another shape, or a 256-bit one, because the C calling convention has no rule for it; pass a
+  pointer instead.
 
 ### Conversions
 

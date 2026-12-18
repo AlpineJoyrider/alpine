@@ -447,6 +447,10 @@ int build_command(const std::vector<std::string>& args) {
     backend.min_size = pipeline == "Oz";
     backend.schedule = pipeline == "O2" || pipeline == "O3";
     if (emit == "asm") {
+        if (auto scalarized = x86::scalarize_vectors(*m); !scalarized) {
+            std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
+            return 1;
+        }
         x86::legalize_vectors(*m);
         auto machine = x86::select_instructions(*m, backend);
         if (!machine) {

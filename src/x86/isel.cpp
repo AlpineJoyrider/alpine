@@ -1535,6 +1535,51 @@ private:
         return mask;
     }
 
+    /// A shuffle whose result has another lane count than its operands. Half of a ymm
+    /// register is one vextracti128; anything else goes through memory.
+    std::expected<void, std::string> select_resizing_shuffle(const lil::instruction& i, reg a,
+                                                             reg b, const std::vector<i64>& mask) {
+        const lil::type* source_type = i.operand(0)->ty();
+        u8 source_size = vector_size(source_type);
+        u8 size = vector_size(i.ty());
+        auto source_count = static_cast<i64>(source_type->count());
+        if (source_size == 32 && size == 16) {
+            for (i64 half : {i64{0}, source_count / 2}) {
+                bool picks_half = true;
+                for (usize n = 0; n < mask.size(); ++n) {
+                    picks_half =
+                        picks_half && (mask[n] < 0 || mask[n] == half + static_cast<i64>(n));
+                }
+                if (picks_half) {
+                    reg r = fresh_vector(16);
+                    emit(make(op::vextracti128,
+                              {def(r, 16), use(a, 32), imm(half != 0 ? 1 : 0, 1)}));
+                    values_[&i] = r;
+                    return {};
+                }
+            }
+        }
+        reg sources = vector_slot(2U * source_size);
+        for (auto [src, offset] : {std::pair{a, 0}, std::pair{b, static_cast<i32>(source_size)}}) {
+            if (src != mir::no_reg) {
+                emit(make(op::movups, {mem(sources, offset, source_size), use(src, source_size)}));
+            }
+        }
+        reg result = vector_slot(size);
+        u32 bytes = lane_bits(i.ty()) / 8;
+        for (usize n = 0; n < mask.size(); ++n) {
+            if (mask[n] < 0) {
+                continue;
+            }
+            reg lane = load_bytes(sources, static_cast<i32>(mask[n] * bytes), bytes);
+            store_bytes(result, static_cast<i32>(n * bytes), bytes, lane);
+        }
+        reg r = fresh_vector(size);
+        emit(make(op::movups, {def(r, size), mem(result, 0, size)}));
+        values_[&i] = r;
+        return {};
+    }
+
     std::expected<void, std::string> select_shuffle(const lil::instruction& i, reg a, reg b) {
         const lil::type* t = i.ty();
         u8 size = vector_size(t);
@@ -1545,6 +1590,9 @@ private:
         auto count = static_cast<i64>(t->count());
         u32 w = lane_bits(t);
         std::vector<i64> mask = shuffle_mask(i);
+        if (static_cast<i64>(i.operand(0)->ty()->count()) != count) {
+            return select_resizing_shuffle(i, a, b, mask);
+        }
         // Every lane picked comes from one source, at a lane number below limit.
         auto from = [&](bool second, i64 limit) {
             return std::ranges::all_of(mask, [&](i64 k) {

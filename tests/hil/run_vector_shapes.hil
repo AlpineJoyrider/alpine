@@ -1,7 +1,7 @@
 // RUN: run main
 // Vectors of any lane count and width: lane counts that are not powers of two, vectors
-// narrower or wider than 128 bits, and casts that change the lane width. (The x86-64 backend
-// compiles 128-bit vectors, and 256-bit ones with AVX2; the rest run in the interpreter.)
+// narrower or wider than 128 bits, and casts that change the lane width. The x86-64 backend
+// splits the shapes it has no register for into lanes.
 
 extern void print_i64(i64 v);
 

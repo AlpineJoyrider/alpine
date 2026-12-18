@@ -1,8 +1,8 @@
 // RUN: run main
 // SIMD vectors: <N>T values with lane-by-lane arithmetic, compares giving <N>bool, lane
 // reads and writes, casts, and the @splat, @select, @shuffle and reduction intrinsics. Every
-// vector here is 128 bits, so the x86-64 backend compiles all of it; run_vector_shapes.hil has
-// the other shapes.
+// vector here is 128 bits, which the x86-64 backend keeps in one register;
+// run_vector_shapes.hil has the other shapes.
 
 extern void print_i64(i64 v);
 

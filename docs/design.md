@@ -190,3 +190,10 @@ lands as its own PR.
     a bit of `@alpine.cpu_features()`, an internal function made from `@alpine.cpuid` and
     `@alpine.xgetbv` that reads the CPU once and caches the mask. The interpreter runs cpuid on
     the host, so it agrees with native runs. Multiversioned functions can build on this later.
+45. **Odd vector shapes are split into lanes before instruction selection**, not widened to
+    the next register size. Widening would need a rule for every operation on the padding
+    lanes (division, compares, reductions, memory past the end), while lanes need none and
+    reuse the scalar instructions. Odd shapes are rare in real code, which the vectorizers
+    make at register width, so the speed of the split code matters little. Internal functions
+    pass them, and 256-bit vectors, as arrays of lanes; exported ones cannot, since C has no
+    rule for them.
