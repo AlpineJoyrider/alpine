@@ -71,7 +71,7 @@ private:
                                              u32 depth, const type* call_signature = nullptr);
     /// @alpine.va_start: lays out the frame's variadic arguments as the SysV x86-64 C ABI
     /// does and fills the va_list at list.
-    std::expected<rt_value, std::string> va_start(frame& fr, const rt_value& list);
+    std::expected<rt_value, std::string> start_varargs(frame& fr, const rt_value& list);
     std::expected<rt_value, std::string> evaluate(frame& fr, const value* v);
     std::expected<rt_value, std::string> execute(frame& fr, const instruction& i, u32 depth);
     /// An element-wise operation on scalars: t is the result type, from the first operand's.

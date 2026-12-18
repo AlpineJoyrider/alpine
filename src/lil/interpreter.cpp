@@ -506,7 +506,7 @@ std::expected<rt_value, std::string> interpreter::call(const function& f,
     return run(f, args, 0);
 }
 
-std::expected<rt_value, std::string> interpreter::va_start(frame& fr, const rt_value& list) {
+std::expected<rt_value, std::string> interpreter::start_varargs(frame& fr, const rt_value& list) {
     if (list.poison) {
         return fail("va_start on a poison address");
     }
@@ -1181,7 +1181,7 @@ std::expected<rt_value, std::string> interpreter::execute(frame& fr, const instr
         }
         const function* f = target->second;
         if (f->is_declaration() && f->name() == va_start_name) {
-            return va_start(fr, args.at(0));
+            return start_varargs(fr, args.at(0));
         }
         if (f->is_declaration() && f->name() == cpu_at_least_name) {
             return rt_value::of(apint(1, module_.cpu().level >= args.at(0).bits.low_u64()));
