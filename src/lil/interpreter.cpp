@@ -28,6 +28,14 @@ struct interpreter::allocation {
     const function* fn = nullptr; ///< Set when this is a function's address.
 };
 
+/// The f128 runtime (the float runtime's LIL), parsed and run in a nested interpreter.
+struct interpreter::f128_runtime {
+    context ctx;
+    source_manager sources;
+    std::unique_ptr<module> m;
+    std::unique_ptr<interpreter> run;
+};
+
 struct interpreter::frame {
     const function* fn = nullptr;
     std::unordered_map<const value*, rt_value> values;
@@ -404,13 +412,6 @@ extern const std::string_view float_runtime_text;
 } // namespace alpine::codegen
 
 namespace alpine::lil {
-
-struct interpreter::f128_runtime {
-    context ctx;
-    source_manager sources;
-    std::unique_ptr<module> m;
-    std::unique_ptr<interpreter> run;
-};
 
 std::expected<apint, std::string> interpreter::call_f128(std::string_view name,
                                                          std::vector<rt_value> args) {
