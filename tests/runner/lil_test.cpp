@@ -101,7 +101,7 @@ std::unique_ptr<lil::module> load(context& ctx, source_manager& sources, u32 fil
 }
 
 /// The AArch64 Linux target, for the runs that compile tests for it.
-triple aarch64_linux() {
+[[maybe_unused]] triple aarch64_linux() {
     triple t;
     t.arch = arch::aarch64;
     t.os = operating_system::linux;
