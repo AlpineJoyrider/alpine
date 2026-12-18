@@ -4,6 +4,8 @@
 
 #include <bit>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace alpine::aarch64 {
 
@@ -32,6 +34,10 @@ public:
         u32 block;
     };
     std::vector<block_fixup> block_fixups;
+    /// The tbz and tbnz instructions, by the index of their block fixup.
+    std::unordered_map<usize, const mir::instr*> tests;
+    /// tbz and tbnz instructions to encode as tst and b.cond, which reach further.
+    const std::unordered_set<const mir::instr*>* long_tests = nullptr;
 
     std::expected<void, std::string> encode(const mir::instr& i) {
         for (const operand& o : i.ops) {
@@ -174,7 +180,9 @@ public:
         case op::str:
             return load_store(o == op::ldr, i.ops[0], i.ops[1]);
         case op::stp_pre:
-        case op::ldp_post: {
+        case op::ldp_post:
+        case op::stp:
+        case op::ldp: {
             const operand& m = i.ops[2];
             u8 size = i.ops[0].size;
             if (m.kind != operand_kind::mem || m.mem.symbol >= 0 || (size != 8 && size != 16) ||
@@ -184,7 +192,10 @@ public:
             bool fpr = is_fpr(i.ops[0].r);
             // opc: 10 for x registers and q registers, 01 for d registers.
             u32 opc = !fpr ? 2 : size == 16 ? 2 : 1;
-            u32 base = o == op::stp_pre ? 0x29800000 : 0x28C00000;
+            u32 base = o == op::stp_pre    ? 0x29800000
+                       : o == op::ldp_post ? 0x28C00000
+                       : o == op::stp      ? 0x29000000
+                                           : 0x29400000;
             auto imm7 = static_cast<u32>(m.mem.disp / size) & 0x7f;
             emit(opc << 30 | base | (fpr ? 1u << 26 : 0) | imm7 << 15 | r(i.ops[1]) << 10 |
                  hw(m.mem.base) << 5 | r(i.ops[0]));
@@ -209,6 +220,27 @@ public:
             branch(i.ops[1],
                    sf(i.ops[0]) | (o == op::cbz ? 0x34000000u : 0x35000000u) | r(i.ops[0]));
             return {};
+        case op::tbz:
+        case op::tbnz: {
+            auto bit = static_cast<u32>(i.ops[1].imm);
+            if (bit >= 8u * i.ops[0].size) {
+                return fail("bit number out of range");
+            }
+            if (long_tests != nullptr && long_tests->contains(&i)) {
+                // Out of reach: tst and b.cond, which reach 1 MiB (the flags are dead here,
+                // as the peephole that made the tbz checked).
+                operand mask = operand::immediate(i64{1} << bit, i.ops[0].size);
+                if (auto e = encode(make(op::tst, {i.ops[0], mask})); !e) {
+                    return e;
+                }
+                branch(i.ops[2], 0x54000000 | static_cast<u32>(o == op::tbz ? cond::eq : cond::ne));
+                return {};
+            }
+            tests.emplace(block_fixups.size(), &i);
+            branch(i.ops[2], (bit >> 5) << 31 | (o == op::tbz ? 0x36000000u : 0x37000000u) |
+                                 (bit & 31) << 19 | r(i.ops[0]));
+            return {};
+        }
         case op::bl:
             relocs.push_back(
                 {4 * words.size(), static_cast<u32>(i.ops[0].imm), obj::reloc_kind::call26, 0});
@@ -667,32 +699,48 @@ bool memory_offset(i64 disp, u8 size) {
 }
 
 std::expected<encoded_function, std::string> encode(const mir::function& f) {
-    encoder e;
-    std::vector<usize> block_start;
-    for (const mir::block& b : f.blocks()) {
-        block_start.push_back(e.words.size());
-        for (const mir::instr& i : b.instrs) {
-            if (auto r = e.encode(i); !r) {
-                return fail("in function '" + f.name() + "': " + r.error());
+    // tbz and tbnz reach 32 KiB; one that cannot reach becomes tst and b.cond, and the function
+    // is encoded again (which only moves later code further away, so this ends).
+    std::unordered_set<const mir::instr*> long_tests;
+    for (;;) {
+        encoder e;
+        e.long_tests = &long_tests;
+        std::vector<usize> block_start;
+        for (const mir::block& b : f.blocks()) {
+            block_start.push_back(e.words.size());
+            for (const mir::instr& i : b.instrs) {
+                if (auto r = e.encode(i); !r) {
+                    return fail("in function '" + f.name() + "': " + r.error());
+                }
             }
         }
-    }
-    for (const auto& fix : e.block_fixups) {
-        auto delta = static_cast<i64>(block_start[fix.block]) - static_cast<i64>(fix.word);
-        u32& w = e.words[fix.word];
-        if ((w & 0xfc000000) == 0x14000000) { // b: 26 bits
-            if (delta < -(i64{1} << 25) || delta >= (i64{1} << 25)) {
-                return fail("in function '" + f.name() + "': branch out of range");
+        usize lengthened = long_tests.size();
+        for (usize n = 0; n < e.block_fixups.size(); ++n) {
+            const auto& fix = e.block_fixups[n];
+            auto delta = static_cast<i64>(block_start[fix.block]) - static_cast<i64>(fix.word);
+            u32& w = e.words[fix.word];
+            if (auto test = e.tests.find(n); test != e.tests.end()) { // tbz, tbnz: 14 bits
+                if (delta < -(i64{1} << 13) || delta >= (i64{1} << 13)) {
+                    long_tests.insert(test->second);
+                    continue;
+                }
+                w |= (static_cast<u32>(delta) & 0x3fff) << 5;
+            } else if ((w & 0xfc000000) == 0x14000000) { // b: 26 bits
+                if (delta < -(i64{1} << 25) || delta >= (i64{1} << 25)) {
+                    return fail("in function '" + f.name() + "': branch out of range");
+                }
+                w |= static_cast<u32>(delta) & 0x3ffffff;
+            } else { // b.cond, cbz and cbnz: 19 bits
+                if (delta < -(i64{1} << 18) || delta >= (i64{1} << 18)) {
+                    return fail("in function '" + f.name() + "': conditional branch out of range");
+                }
+                w |= (static_cast<u32>(delta) & 0x7ffff) << 5;
             }
-            w |= static_cast<u32>(delta) & 0x3ffffff;
-        } else { // b.cond, cbz and cbnz: 19 bits
-            if (delta < -(i64{1} << 18) || delta >= (i64{1} << 18)) {
-                return fail("in function '" + f.name() + "': conditional branch out of range");
-            }
-            w |= (static_cast<u32>(delta) & 0x7ffff) << 5;
+        }
+        if (long_tests.size() == lengthened) {
+            return encoded_function{bytes_of(e.words), std::move(e.relocs)};
         }
     }
-    return encoded_function{bytes_of(e.words), std::move(e.relocs)};
 }
 
 std::expected<encoded_function, std::string> encode(const mir::instr& i) {

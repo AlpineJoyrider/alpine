@@ -535,7 +535,15 @@ int build_command(const std::vector<std::string>& args) {
                 std::fprintf(stderr, "alpine: %s\n", r.error().c_str());
                 return 1;
             }
-            aarch64::lower_frame(*f);
+            if (a64.optimize) {
+                aarch64::optimize_machine_code(*f, a64);
+            }
+            aarch64::lower_frame(*f, a64);
+        }
+        if (a64.optimize && a64.size) {
+            aarch64::outline_machine_code(*machine);
+        }
+        for (auto& f : machine->functions) {
             listing += aarch64::print(*machine, *f) + "\n";
         }
         std::vector<u8> bytes(listing.begin(), listing.end());

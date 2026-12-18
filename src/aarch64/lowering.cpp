@@ -193,8 +193,38 @@ std::expected<usize, std::string> scalarize_vectors(lil::module& m) {
     return codegen::scalarize_vectors(m, rules);
 }
 
-void lower_frame(mir::function& f) {
+bool needs_frame(const mir::function& f) {
+    if (!f.frame_objects().empty() || f.outgoing_args_size() != 0 || !f.saved_registers().empty()) {
+        return true;
+    }
+    auto frame_register = [](reg r) { return r == fp || r == lr || r == sp; };
+    for (const mir::block& b : f.blocks()) {
+        for (const mir::instr& i : b.instrs) {
+            auto o = static_cast<op>(i.op);
+            if (o == op::bl || o == op::blr) {
+                return true;
+            }
+            for (const operand& x : i.ops) {
+                if ((x.kind == operand_kind::reg_ref && frame_register(x.r)) ||
+                    (x.kind == operand_kind::mem &&
+                     (x.mem.frame >= 0 || frame_register(x.mem.base)))) {
+                    return true;
+                }
+            }
+            if (std::ranges::any_of(i.implicit_uses, frame_register) ||
+                std::ranges::any_of(i.implicit_defs, frame_register)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void lower_frame(mir::function& f, const compile_options& options) {
     layout_branches(f);
+    if (options.optimize && !needs_frame(f)) {
+        return; // a leaf that keeps everything in registers: sp and fp stay as they are
+    }
     // From sp up: the outgoing stack arguments, the frame objects (smallest first, so that
     // spill slots stay close), then the callee-saved registers right below the saved frame
     // pointer and link register, which fp points at.
@@ -275,7 +305,17 @@ void lower_frame(mir::function& f) {
                                               operand::use_reg(frame_scratch, 8)}));
         }
     }
+    // Two at a time where the next is of the same kind: saved[n + 1] sits right below saved[n].
+    auto pairs_with_next = [&](usize n) {
+        return n + 1 < saved.size() && is_fpr(saved[n]) == is_fpr(saved[n + 1]);
+    };
     for (usize n = 0; n < saved.size(); ++n) {
+        if (pairs_with_next(n)) {
+            prologue.push_back(make(op::stp, {operand::use_reg(saved[n + 1], 8),
+                                              operand::use_reg(saved[n], 8), saved_slot(n + 1)}));
+            ++n;
+            continue;
+        }
         prologue.push_back(make(op::str, {operand::use_reg(saved[n], 8), saved_slot(n)}));
     }
     auto& entry = f.blocks().front().instrs;
@@ -289,6 +329,13 @@ void lower_frame(mir::function& f) {
         for (mir::instr& i : b.instrs) {
             if (static_cast<op>(i.op) == op::ret) {
                 for (usize n = 0; n < saved.size(); ++n) {
+                    if (pairs_with_next(n)) {
+                        rewritten.push_back(
+                            make(op::ldp, {operand::def_reg(saved[n + 1], 8),
+                                           operand::def_reg(saved[n], 8), saved_slot(n + 1)}));
+                        ++n;
+                        continue;
+                    }
                     rewritten.push_back(
                         make(op::ldr, {operand::def_reg(saved[n], 8), saved_slot(n)}));
                 }
@@ -406,7 +453,13 @@ std::expected<obj::object_file, std::string> compile(lil::module& m,
         if (!r) {
             return fail("in function '@" + f->name() + "': " + r.error());
         }
-        lower_frame(*f);
+        if (options.optimize) {
+            optimize_machine_code(*f, options);
+        }
+        lower_frame(*f, options);
+    }
+    if (options.optimize && options.size) {
+        outline_machine_code(*machine);
     }
     return emit_object(*machine, std::string(m.name()), options);
 }

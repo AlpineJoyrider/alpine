@@ -208,7 +208,10 @@ lands as its own PR.
 47. **AArch64 shares everything above the instruction.** The second backend (AArch64 Linux)
     reuses MIR, the fast and linear-scan register allocators (now behind a
     `mir::register_target` interface), vector scalarization and the linker, and adds only
-    instruction selection (AAPCS64), frame lowering, an encoder and AArch64 relocations. HIL
+    instruction selection (AAPCS64), frame lowering, an encoder, AArch64 relocations, and its
+    own peephole, block placement and outliner (ported from x86-64's, with the link register
+    in mind). f128 has no hardware on either machine, so its arithmetic is calls to a runtime
+    written in LIL, which the interpreter runs too. HIL
     picks the `va_list` layout and `@va_arg` expansion by the target, and the interpreter lays
     out variadic arguments the same way, so one module can be checked against native runs on
     either machine. Tests run AArch64 code under qemu-aarch64 where the host is not AArch64,

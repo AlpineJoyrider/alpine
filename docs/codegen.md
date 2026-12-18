@@ -306,10 +306,10 @@ against 0.24 s at O2, from `div`.
 ## AArch64
 
 `--target=aarch64-linux` (`lil::module::set_target`, or `hil::lower_options::target` for HIL)
-selects the AArch64 backend, which builds static Linux executables. Its pipeline is the O0 and
-O1 one above without the x86-specific steps: `aarch64::select_instructions`, the shared fast
-(O0) or linear-scan (O1 and up) allocator, `aarch64::lower_frame`, `aarch64::encode` and
-`aarch64::emit_object`.
+selects the AArch64 backend, which builds static and dynamic Linux executables and shared
+libraries. Its pipeline: `aarch64::select_instructions`, the shared fast (O0) or linear-scan
+(O1 and up) allocator, `aarch64::optimize_machine_code` (O1 and up), `aarch64::lower_frame`,
+`aarch64::outline_machine_code` (Os and Oz), `aarch64::encode` and `aarch64::emit_object`.
 
 - Registers: MIR registers 1 to 31 are x0 to x30, 32 is sp, 33 the zero register, and 34 to 65
   are v0 to v31 (class `aarch64::fpr_class` for floats, `aarch64::vec_class` for vectors). x0
@@ -325,8 +325,11 @@ O1 one above without the x86-specific steps: `aarch64::select_instructions`, the
   points to. Variadic functions save x0 to x7 and q0 to q7, and `va_list` is the
   AAPCS64 `{ stack, gr_top, vr_top, gr_offs, vr_offs }`, which HIL's `@va_arg` reads.
 - Frames: `stp x29, x30, [sp, #-16]!` and `mov x29, sp`, then `sub sp` for the rest; callee-saved
-  registers sit right below x29, and frame objects and outgoing arguments are addressed from
-  sp. Offsets no load or store reaches go through x15.
+  registers sit right below x29, saved and restored two at a time with `stp` and `ldp`, and
+  frame objects and outgoing arguments are addressed from sp. Offsets no load or store reaches
+  go through x15. When optimizing, a function that needs no frame (`aarch64::needs_frame`: no
+  frame objects, saved registers or calls, and no use of sp, x29 or x30) gets no prologue or
+  epilogue at all.
 - Integer division does not trap on AArch64, so the backend checks for a zero divisor (and
   `MIN / -1`) and traps with `brk #1000`, as x86-64 does with `ud2`.
 - Code: immediates by `movz`/`movn`/`movk` or a logical immediate, symbols by `adrp` and
@@ -368,7 +371,23 @@ O1 one above without the x86-specific steps: `aarch64::select_instructions`, the
   from `i128` move the halves with `umov` and `dup`/`ins`. Structs of up to four `f128` are
   homogeneous aggregates; `tests/abi/quads.hil` checks this against GCC's `long double`.
 
-Not yet: there is no AArch64-specific peephole pass, scheduler or outliner.
+- Machine code clean-up (`aarch64::optimize_machine_code`, O1 and up, after register
+  allocation): a `cmp r, #0` or a `tst r, #(one bit)` right before the `b.eq` or `b.ne` that
+  ends a block becomes `cbz`, `cbnz`, `tbz` or `tbnz` (instruction selection never keeps the
+  flags live into another block); a load from the address the instruction before stored to
+  becomes a move from the stored register; and blocks are placed as on x86-64: fall-through
+  made explicit, branches to blocks that only jump sent to the final target, unreachable
+  blocks removed, and chains laid out from the entry. A `tbz` or `tbnz` reaches 32 KiB; the
+  encoder turns one that cannot reach into `tst` and `b.cond` and encodes the function again.
+- For size (Os and Oz): the returns of a function with a frame branch to one shared epilogue,
+  functions are aligned to 4 bytes instead of 16, and the machine outliner
+  (`aarch64::outline_machine_code`) moves instruction sequences that repeat across the module
+  into local `__alpine_outlined_N` functions, as on x86-64. A sequence becomes a `bl` only in
+  a function with a frame (whose prologue saved x30) and must not touch sp, x29 or x30 or call;
+  a sequence that ends in `ret` becomes a `b` and may hold anything, such as the epilogue.
+  Over the run tests, `.text` shrinks by about 6% at O2 and 27% at Os with these passes.
+
+Not yet: there is no AArch64 instruction scheduler.
 
 ## Alpine assembly (provisional)
 

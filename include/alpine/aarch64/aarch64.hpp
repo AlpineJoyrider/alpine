@@ -130,11 +130,15 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
     X(str)                                                                                         \
     X(stp_pre)                                                                                     \
     X(ldp_post)                                                                                    \
+    X(stp)                                                                                         \
+    X(ldp)                                                                                         \
     X(addr)                                                                                        \
     X(b)                                                                                           \
     X(bcc)                                                                                         \
     X(cbz)                                                                                         \
     X(cbnz)                                                                                        \
+    X(tbz)                                                                                         \
+    X(tbnz)                                                                                        \
     X(bl)                                                                                          \
     X(blr)                                                                                         \
     X(ret)                                                                                         \
@@ -212,10 +216,13 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
 ///                         offset form, or the unscaled signed one for small offsets
 ///   stp_pre               rt1, rt2, [sp + disp]!   (store a pair, sp pre-decremented)
 ///   ldp_post              rt1, rt2, [sp], disp     (load a pair, sp post-incremented)
+///   stp ldp               rt1, rt2, [base + disp]  (a pair at a signed offset)
 ///   addr                  rd, [mem]: an address. For a symbol, adrp + add (or adrp + ldr from
 ///                         the GOT); for a register base, add rd, base, #disp
 ///   b bcc                 block (bcc tests cond)
 ///   cbz cbnz              rt, block
+///   tbz tbnz              rt, #bit, block: branch if the bit is zero (tbz) or one (tbnz);
+///                         the encoder turns one that cannot reach into tst and b.cond
 ///   bl                    symbol;    blr rn
 ///
 /// Advanced SIMD (NEON) on whole 128-bit registers (q). The lane size is the instruction's

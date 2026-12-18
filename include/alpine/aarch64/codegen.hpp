@@ -49,27 +49,44 @@ usize legalize_vectors(lil::module& m);
 /// Lowers a verified LIL module (whose vectors are legalized) to AArch64 machine IR with
 /// virtual registers, following the AAPCS64 calling convention as Linux uses it.
 ///
-/// Supported: integers up to 128 bits, pointers, f16, bf16, f32 and f64, legal vectors (in
-/// q registers, with Advanced SIMD), structs and arrays by value, globals, memory, calls
-/// (direct, indirect and variadic) and all control flow. f128, frem (see
-/// codegen::lower_float_operations) and integers wider than 128 bits are reported as
-/// unsupported.
+/// Supported: integers up to 128 bits, pointers, f16, bf16, f32 and f64, f128 values (in q
+/// registers; their arithmetic is calls, see codegen::lower_float_operations), legal vectors
+/// (in q registers, with Advanced SIMD), structs and arrays by value, globals, memory, calls
+/// (direct, indirect and variadic) and all control flow. frem and f128 arithmetic left as
+/// instructions, and integers wider than 128 bits, are reported as unsupported.
 [[nodiscard]] std::expected<mir::module, std::string>
 select_instructions(const lil::module& m, const compile_options& options = {});
 
+/// Machine code clean-up after register allocation (O1 and up): compare-and-branch and
+/// test-bit-and-branch instead of a compare and b.cond, store-to-load forwarding, one shared
+/// epilogue for size (Os and Oz), and block placement (see src/aarch64/peephole.cpp).
+void optimize_machine_code(mir::function& f, const compile_options& options = {});
+
+/// Whether f needs a stack frame: it has frame objects or outgoing stack arguments, saves
+/// callee-saved registers, calls, or refers to the frame pointer or link register (as for
+/// stack arguments). Without one, an optimized function has no prologue or epilogue.
+[[nodiscard]] bool needs_frame(const mir::function& f);
+
 /// Lets blocks fall through to the next one, then assigns frame offsets, saves and restores
-/// the callee-saved registers the function uses, rewrites frame references to sp-relative
-/// memory, and inserts the prologue and epilogues.
-void lower_frame(mir::function& f);
+/// the callee-saved registers the function uses (two at a time with stp and ldp), rewrites
+/// frame references to sp-relative memory, and inserts the prologue and epilogues. When
+/// optimizing, a function that needs no frame (needs_frame) gets neither.
+void lower_frame(mir::function& f, const compile_options& options = {});
+
+/// The machine outliner (Os and Oz), after frame lowering: instruction sequences repeated
+/// across the module move into new local functions (`__alpine_outlined_N`) when that saves
+/// bytes, each copy becoming a bl (or, for a sequence that ends in ret, a b). Returns the
+/// number of functions made.
+usize outline_machine_code(mir::module& m);
 
 /// Encodes machine functions and data into a relocatable AArch64 object.
 [[nodiscard]] std::expected<obj::object_file, std::string>
 emit_object(const mir::module& m, std::string name, const compile_options& options = {});
 
 /// The whole pipeline: vector scalarization and legalization (which rewrite m), instruction
-/// selection,
-/// register allocation (the fast O0 allocator, or linear scan when optimizing), frame
-/// lowering, encoding.
+/// selection, register allocation (the fast O0 allocator, or linear scan when optimizing),
+/// the machine code clean-up when optimizing, frame lowering, the outliner for size,
+/// encoding.
 [[nodiscard]] std::expected<obj::object_file, std::string>
 compile(lil::module& m, const compile_options& options = {});
 

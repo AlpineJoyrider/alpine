@@ -5,6 +5,7 @@ target_link_libraries(alpine_test_framework PUBLIC alpine PRIVATE alpine_options
 
 add_executable(alpine_unit_tests
   unit/aarch64_encoder_test.cpp
+  unit/aarch64_peephole_test.cpp
   unit/apint_test.cpp
   unit/arena_test.cpp
   unit/data_layout_test.cpp

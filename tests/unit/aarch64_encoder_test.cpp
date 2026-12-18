@@ -512,3 +512,46 @@ ALPINE_TEST(aarch64_encoder, rejects) {
     CHECK(!encode(make(op::ldr, {d64(x(0)), mem(x(1), 257, 8)})).has_value());
     CHECK(!encode(make(op::add, {d64(mir::first_virtual), u64r(x(1)), imm(1)})).has_value());
 }
+
+ALPINE_TEST(aarch64_encoder, pairs_and_bit_tests) {
+    // Checked against GNU as.
+    // stp x20, x19, [x29, #-16]; ldp x20, x19, [x29, #-16]
+    CHECK_EQ(words_of(make(op::stp, {u64r(x(20)), u64r(x(19)), mem(x(29), -16, 8)})),
+             words({0xa93f4fb4}));
+    CHECK_EQ(words_of(make(op::ldp, {d64(x(20)), d64(x(19)), mem(x(29), -16, 8)})),
+             words({0xa97f4fb4}));
+    // stp d9, d8, [x29, #-32]; ldp d9, d8, [x29, #-32]
+    CHECK_EQ(words_of(make(op::stp, {u64r(v(9)), u64r(v(8)), mem(x(29), -32, 8)})),
+             words({0x6d3e23a9}));
+    CHECK_EQ(words_of(make(op::ldp, {d64(v(9)), d64(v(8)), mem(x(29), -32, 8)})),
+             words({0x6d7e23a9}));
+
+    // a: tbz x3, #0, b; tbnz w4, #5, a; tbnz x1, #40, a; b: (empty)
+    mir::function f("f");
+    f.add_block("a");
+    f.add_block("b");
+    f.blocks()[0].instrs = {
+        make(op::tbz, {u64r(x(3)), imm(0), operand::block_ref(1)}),
+        make(op::tbnz, {u32r(x(4)), imm(5), operand::block_ref(0)}),
+        make(op::tbnz, {u64r(x(1)), imm(40), operand::block_ref(0)}),
+    };
+    f.blocks()[1].instrs = {make(op::ret, {})};
+    auto code = encode(f);
+    REQUIRE(code.has_value());
+    CHECK_EQ(code->code, words({0x36000063, 0x372fffe4, 0xb747ffc1, 0xd65f03c0}));
+
+    // A test that cannot reach becomes tst and b.cond.
+    mir::function far("far");
+    far.add_block("a");
+    far.add_block("b");
+    far.blocks()[0].instrs = {make(op::tbnz, {u64r(x(3)), imm(2), operand::block_ref(1)})};
+    for (int n = 0; n < 9000; ++n) {
+        far.blocks()[0].instrs.push_back(make(op::add, {d64(x(0)), u64r(x(0)), imm(1)}));
+    }
+    far.blocks()[1].instrs = {make(op::ret, {})};
+    auto long_code = encode(far);
+    REQUIRE(long_code.has_value());
+    // tst x3, #4; b.ne b (9001 instructions on)
+    CHECK_EQ(std::vector<u8>(long_code->code.begin(), long_code->code.begin() + 8),
+             words({0xf27e007f, 0x54046521}));
+}
