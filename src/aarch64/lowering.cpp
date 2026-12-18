@@ -411,7 +411,7 @@ std::expected<obj::object_file, std::string> compile(lil::module& m,
     return emit_object(*machine, std::string(m.name()), options);
 }
 
-obj::object_file linux_runtime(std::string_view main_symbol, bool memory_runtime) {
+obj::object_file linux_runtime(std::string_view main_symbol, bool with_libc, bool memory_runtime) {
     mir::module m;
     auto add = [&](const char* name, std::vector<mir::instr> code) {
         m.symbol(name);
@@ -438,16 +438,38 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool memory_runtime
         make(op::mov, {d64(lr), k(0)}),
     };
     if (memory_runtime) {
+        // x0 holds the dynamic linker's exit function (in a dynamic executable), which the
+        // call must not lose.
+        start.push_back(make(op::mov, {d64(x(19)), r64(x(0))}));
         start.push_back(make(op::bl, {operand::symbol_ref(m.symbol("alpine_rt_memory_init"))}));
+        start.push_back(make(op::mov, {d64(x(0)), r64(x(19))}));
     }
-    std::vector<mir::instr> run_main = {
-        make(op::ldr, {d64(x(0)), operand::mem_ref(at_sp, 8)}),
-        make(op::addr, {d64(x(1)), operand::mem_ref(after_argc, 8)}),
-        make(op::bl, {operand::symbol_ref(m.symbol(main_symbol))}),
-    };
-    start.insert(start.end(), run_main.begin(), run_main.end());
-    for (mir::instr& i : syscall(94)) { // exit_group(main's result)
-        start.push_back(std::move(i));
+    if (with_libc) {
+        // As glibc's crt1.o does: __libc_start_main(main, argc, argv, init, fini, rtld_fini,
+        // stack_end) sets up the C library, calls main, and exits through exit().
+        mir::memory main_address;
+        main_address.symbol = static_cast<i32>(m.symbol(main_symbol));
+        std::vector<mir::instr> run_main = {
+            make(op::mov, {d64(x(5)), r64(x(0))}),
+            make(op::ldr, {d64(x(1)), operand::mem_ref(at_sp, 8)}),
+            make(op::addr, {d64(x(2)), operand::mem_ref(after_argc, 8)}),
+            make(op::mov, {d64(x(6)), r64(sp)}),
+            make(op::addr, {d64(x(0)), operand::mem_ref(main_address, 8)}),
+            make(op::mov, {d64(x(3)), k(0)}),
+            make(op::mov, {d64(x(4)), k(0)}),
+            make(op::bl, {operand::symbol_ref(m.symbol("__libc_start_main"))}),
+        };
+        start.insert(start.end(), run_main.begin(), run_main.end());
+    } else {
+        std::vector<mir::instr> run_main = {
+            make(op::ldr, {d64(x(0)), operand::mem_ref(at_sp, 8)}),
+            make(op::addr, {d64(x(1)), operand::mem_ref(after_argc, 8)}),
+            make(op::bl, {operand::symbol_ref(m.symbol(main_symbol))}),
+        };
+        start.insert(start.end(), run_main.begin(), run_main.end());
+        for (mir::instr& i : syscall(94)) { // exit_group(main's result)
+            start.push_back(std::move(i));
+        }
     }
     start.push_back(make(op::brk, {k(1000)}));
     add("_start", std::move(start));
@@ -474,7 +496,6 @@ obj::object_file linux_runtime(std::string_view main_symbol, bool memory_runtime
             with(syscall(222), {make(op::ret, {})})));
     // i32 alpine_rt_madvise(i64 address, i64 length, i32 advice)
     add("alpine_rt_madvise", with(syscall(233), {make(op::ret, {})}));
-    (void)r64;
     auto object = emit_object(m, "alpine-rt");
     ALPINE_ASSERT(object.has_value());
     return std::move(*object);

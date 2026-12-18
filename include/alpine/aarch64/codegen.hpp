@@ -75,8 +75,10 @@ compile(lil::module& m, const compile_options& options = {});
 
 /// The startup code and system call wrappers that Linux executables need: _start, which calls
 /// main_symbol and exits with its result, alpine_rt_write, alpine_rt_exit, alpine_rt_mmap and
-/// alpine_rt_madvise. With memory_runtime, _start first calls alpine_rt_memory_init.
+/// alpine_rt_madvise. With with_libc, _start goes through glibc's __libc_start_main instead, so
+/// that the C library is set up and exit() flushes its buffers. With memory_runtime, _start
+/// first calls alpine_rt_memory_init.
 [[nodiscard]] obj::object_file linux_runtime(std::string_view main_symbol = "main",
-                                             bool memory_runtime = false);
+                                             bool with_libc = false, bool memory_runtime = false);
 
 } // namespace alpine::aarch64

@@ -245,6 +245,18 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
         }
     }
     u64 page_size = page_size_for(machine);
+    for (const obj::shared_library& library : libraries) {
+        if (library.machine != machine) {
+            return fail(library.name + " is for a different machine than " +
+                        (objects.empty() ? std::string("the objects") : objects.front().name));
+        }
+    }
+    bool a64 = machine == arch::aarch64;
+    // The dynamic relocation types of the machine.
+    const u32 r_glob_dat = a64 ? obj::elf::r_aarch64_glob_dat : obj::elf::r_x86_64_glob_dat;
+    const u32 r_relative = a64 ? obj::elf::r_aarch64_relative : obj::elf::r_x86_64_relative;
+    const u32 r_copy = a64 ? obj::elf::r_aarch64_copy : obj::elf::r_x86_64_copy;
+    const u32 r_abs64 = a64 ? obj::elf::r_aarch64_abs64 : obj::elf::r_x86_64_64;
 
     // 1. Resolve global symbols: definitions in the objects first, then shared libraries.
     std::unordered_map<std::string, symbol_ref> globals;
@@ -309,11 +321,6 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
         }
     }
     bool dynamic = shared_output || !imports.empty();
-    if (dynamic && machine == arch::aarch64) {
-        return fail(shared_output ? "shared libraries for AArch64 are not supported yet"
-                                  : "dynamic linking for AArch64 is not supported yet; '" +
-                                        imports.begin()->first + "' comes from a shared library");
-    }
     if (!shared_output && !globals.contains(opts.entry)) {
         return fail("the entry symbol '" + opts.entry + "' is not defined");
     }
@@ -381,7 +388,30 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
                 case obj::reloc_kind::got_lo12:
                     got_offsets.emplace(name, 0);
                     break;
-                default: // other AArch64 kinds: static executables only
+                case obj::reloc_kind::branch26:
+                case obj::reloc_kind::call26:
+                    if (imp != nullptr) { // a call or tail call to another module: its PLT entry
+                        plt_offsets.emplace(name, 0);
+                        got_offsets.emplace(name, 0);
+                    }
+                    break;
+                default:
+                    // adrp and the low 12 bits of an address: PC-relative, so an import is
+                    // its PLT entry (a function) or a copy (data), as for x86-64's pc32.
+                    if (imp == nullptr || !obj::is_aarch64_reloc(rel.kind)) {
+                        break;
+                    }
+                    if (shared_output) {
+                        return fail("'" + name + "' in " + objects[o].name +
+                                    " is addressed directly, which a shared library cannot "
+                                    "do; compile with -fPIC");
+                    }
+                    if (function) {
+                        plt_offsets.emplace(name, 0);
+                        got_offsets.emplace(name, 0);
+                    } else {
+                        copy_offsets.emplace(name, 0);
+                    }
                     break;
                 }
             }
@@ -505,15 +535,19 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
         }
     }
 
-    // PLT entries at the end of the text: jmp [rip + GOT slot], padded to 16 bytes.
+    // PLT entries at the end of the text, 16 bytes each: jmp [rip + GOT slot] on x86-64, and
+    // adrp x16, slot; ldr x17, [x16, :lo12:slot]; br x17; nop on AArch64.
     if (!plt_offsets.empty()) {
         segment& text = segments[text_segment];
-        text.bytes.resize(align_to(text.bytes.size(), 16), 0xcc);
+        text.bytes.resize(align_to(text.bytes.size(), 16), a64 ? 0 : 0xcc);
         for (auto& [name, offset] : plt_offsets) {
             offset = text.bytes.size();
-            const u8 stub[16] = {0xff, 0x25, 0,    0,    0,    0,    0xcc, 0xcc,
-                                 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc};
-            text.bytes.insert(text.bytes.end(), std::begin(stub), std::end(stub));
+            const u8 x86_stub[16] = {0xff, 0x25, 0,    0,    0,    0,    0xcc, 0xcc,
+                                     0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc};
+            const u8 a64_stub[16] = {0x10, 0x00, 0x00, 0x90, 0x11, 0x02, 0x40, 0xf9,
+                                     0x20, 0x02, 0x1f, 0xd6, 0x1f, 0x20, 0x03, 0xd5};
+            const u8* stub = a64 ? a64_stub : x86_stub;
+            text.bytes.insert(text.bytes.end(), stub, stub + 16);
         }
     }
 
@@ -585,8 +619,11 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
             ro.bytes.resize(ro.bytes.size() + size, 0);
         };
         if (!shared_output) {
-            reserve(interp, opts.interpreter.size() + 1, 1);
-            std::copy(opts.interpreter.begin(), opts.interpreter.end(),
+            std::string interpreter = !opts.interpreter.empty() ? opts.interpreter
+                                      : a64 ? std::string("/lib/ld-linux-aarch64.so.1")
+                                            : std::string("/lib64/ld-linux-x86-64.so.2");
+            reserve(interp, interpreter.size() + 1, 1);
+            std::copy(interpreter.begin(), interpreter.end(),
                       ro.bytes.begin() + static_cast<std::ptrdiff_t>(interp.offset));
         }
         u32 buckets = std::max<u32>(1, dynsym_count / 2);
@@ -831,12 +868,12 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
         u64 place = data.address + offset;
         auto imp = imports.find(name);
         if (imp != imports.end() && !copy_offsets.contains(name)) {
-            relocs.push_back({place, obj::elf::r_x86_64_glob_dat, imp->second.dynsym, 0});
+            relocs.push_back({place, r_glob_dat, imp->second.dynsym, 0});
             continue;
         }
         if (shared_output && export_index.contains(name)) {
             // An exported symbol: a program may have its own copy, which then wins.
-            relocs.push_back({place, obj::elf::r_x86_64_glob_dat, export_index.at(name), 0});
+            relocs.push_back({place, r_glob_dat, export_index.at(name), 0});
             continue;
         }
         u64 address = 0;
@@ -851,17 +888,28 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
         }
         put(data.bytes, offset, address, 8);
         if (shared_output) {
-            relocs.push_back({place, obj::elf::r_x86_64_relative, 0, static_cast<i64>(address)});
+            relocs.push_back({place, r_relative, 0, static_cast<i64>(address)});
         }
     }
     for (const auto& [name, offset] : plt_offsets) {
         u64 got = data.address + got_offsets.at(name);
+        if (a64) {
+            u64 place = text.address + offset;
+            auto r = patch_aarch64(text.bytes, offset, obj::reloc_kind::got_page21, got, place);
+            if (r) {
+                r = patch_aarch64(text.bytes, offset + 4, obj::reloc_kind::got_lo12, got,
+                                  place + 4);
+            }
+            if (!r) {
+                return fail(r.error() + ": the PLT entry of '" + name + "'");
+            }
+            continue;
+        }
         u64 next = text.address + offset + 6;
         put(text.bytes, offset + 2, static_cast<u64>(static_cast<i64>(got - next)), 4);
     }
     for (const auto& [name, offset] : copy_offsets) {
-        relocs.push_back(
-            {data.address + offset, obj::elf::r_x86_64_copy, export_index.at(name), 0});
+        relocs.push_back({data.address + offset, r_copy, export_index.at(name), 0});
     }
 
     for (u32 o = 0; o < objects.size(); ++o) {
@@ -898,13 +946,13 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
                 case obj::reloc_kind::abs64:
                     size = 8;
                     if (through_dynamic) {
-                        relocs.push_back({place, obj::elf::r_x86_64_64, imp->dynsym, rel.addend});
+                        relocs.push_back({place, r_abs64, imp->dynsym, rel.addend});
                         value = 0;
                         break;
                     }
                     value = static_cast<i64>(*target) + rel.addend;
                     if (shared_output) {
-                        relocs.push_back({place, obj::elf::r_x86_64_relative, 0, value});
+                        relocs.push_back({place, r_relative, 0, value});
                     }
                     break;
                 case obj::reloc_kind::abs32:
@@ -986,10 +1034,10 @@ link_image(std::span<const obj::object_file> inputs, const options& opts,
             put(ro.bytes, at + 16, size, 8);
         }
         // Relative relocations first, as the dynamic linker prefers.
-        std::ranges::stable_sort(relocs, [](const dynamic_reloc& a, const dynamic_reloc& b) {
-            return (a.type == obj::elf::r_x86_64_relative) >
-                   (b.type == obj::elf::r_x86_64_relative);
-        });
+        std::ranges::stable_sort(relocs,
+                                 [r_relative](const dynamic_reloc& a, const dynamic_reloc& b) {
+                                     return (a.type == r_relative) > (b.type == r_relative);
+                                 });
         if (relocs.size() * 24 != rela.size) {
             return fail("internal error: counted " + std::to_string(rela.size / 24) +
                         " dynamic relocations but made " + std::to_string(relocs.size()));

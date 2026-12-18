@@ -57,7 +57,7 @@ link_executable(std::span<const obj::object_file> objects, const link::options& 
     }
     bool aarch64 = !objects.empty() && objects.front().arch == arch::aarch64;
     if (aarch64) {
-        all.push_back(aarch64::linux_runtime(main_symbol, memory));
+        all.push_back(aarch64::linux_runtime(main_symbol, with_libc, memory));
     } else {
         all.push_back(x86::linux_runtime(main_symbol, with_libc, memory));
     }

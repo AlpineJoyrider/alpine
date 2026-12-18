@@ -363,9 +363,8 @@ O1 one above without the x86-specific steps: `aarch64::select_instructions`, the
 - `aarch64::linux_runtime` provides `_start` and the same `alpine_rt_*` system call wrappers as
   on x86-64, through `svc #0`.
 
-Not yet: f128 is reported as unsupported, there
-is no AArch64-specific peephole pass, scheduler or outliner, and executables are static only (the
-linker refuses shared libraries for AArch64).
+Not yet: f128 is reported as unsupported, and there is no AArch64-specific peephole pass,
+scheduler or outliner.
 
 ## Alpine assembly (provisional)
 
@@ -412,9 +411,9 @@ relocatable files, so objects from GCC and Clang can be linked too.
 
 ## The linker
 
-`link::link_executable` produces a non-PIE ELF executable for x86-64 Linux at `0x400000`, and
-`link::link_shared_library` produces a shared library. For AArch64 objects it produces a static
-executable with 64 KiB pages; dynamic executables and shared libraries are x86-64 only.
+`link::link_executable` produces a non-PIE ELF executable for x86-64 or AArch64 Linux at
+`0x400000`, and `link::link_shared_library` produces a shared library. AArch64 images use 64 KiB
+pages (Linux may run with 4, 16 or 64 KiB ones there).
 
 - Symbol resolution: one strong definition per name; weak definitions yield to strong ones; an
   undefined weak symbol resolves to 0; common symbols are merged and placed in bss unless a real
@@ -434,14 +433,17 @@ Other formats (Mach-O, COFF), PIE and LTO come in later milestones.
 ## Dynamic linking
 
 An executable becomes dynamic as soon as a shared library provides one of its symbols. It then
-gets `PT_PHDR`, `PT_INTERP` (`/lib64/ld-linux-x86-64.so.2` by default) and `PT_DYNAMIC`, and:
+gets `PT_PHDR`, `PT_INTERP` (`/lib64/ld-linux-x86-64.so.2`, or `/lib/ld-linux-aarch64.so.1`
+for AArch64, by default) and `PT_DYNAMIC`, and:
 
-- Calls to imported functions go through PLT entries (`jmp [rip + GOT slot]`), and other
-  references to them through the GOT. Everything is bound at load time (`BIND_NOW`), so there is
-  no lazy-binding machinery.
-- Imported data that code addresses directly (as GCC's non-PIC and PIE code does) is copied into
-  the executable's bss with an `R_X86_64_COPY` relocation and exported, so the library uses the
-  copy.
+- Calls to imported functions go through PLT entries (`jmp [rip + GOT slot]` on x86-64; `adrp
+  x16`, `ldr x17`, `br x17` on AArch64, for `CALL26` and `JUMP26`), and other references to them
+  through the GOT. Everything is bound at load time (`BIND_NOW`), so there is no lazy-binding
+  machinery, and GOT entries use `GLOB_DAT` relocations on both machines.
+- Imported data that code addresses directly (as GCC's non-PIC code does, and its PIE code on
+  x86-64) is copied into the executable's bss with an `R_X86_64_COPY` or `R_AARCH64_COPY`
+  relocation and exported, so the library uses the copy. On AArch64 an import addressed with
+  `adrp` is a copy, or the PLT entry for a function.
 - Each library that provides a symbol becomes a `DT_NEEDED` entry (others are dropped, as with
   `--as-needed`). Imported symbols carry the version that defines them by default in their
   library (`.gnu.version` and `.gnu.version_r`), so `memcpy` binds to `GLIBC_2.14`, not the old
@@ -450,22 +452,24 @@ gets `PT_PHDR`, `PT_INTERP` (`/lib64/ld-linux-x86-64.so.2` by default) and `PT_D
 - `.init_array` and `.fini_array` sections are gathered in priority order and recorded as
   `DT_INIT_ARRAY` and `DT_FINI_ARRAY`.
 - When a library provides glibc's `__libc_start_main`, `codegen::link_executable` starts the
-  program through it, like `crt1.o` does, so the C library is initialized and `exit` flushes
+  program through it (on both machines), like `crt1.o` does, so the C library is initialized and `exit` flushes
   stdio. Programs that use libc should therefore link it (`-lc`).
 
 Shared libraries are `ET_DYN` images based at 0. Every global symbol the objects define is
-exported, absolute addresses become `R_X86_64_RELATIVE` relocations, and read-only data that
-needs relocations moves to the writable segment. GOT entries for exported symbols use
-`R_X86_64_GLOB_DAT`, so a program's copy of an exported variable wins. Undefined symbols are
-left for the dynamic linker. 32-bit absolute relocations and direct references to another
-library's data are rejected with a hint to compile with `-fPIC`.
+exported, absolute addresses become `RELATIVE` relocations, and read-only data that needs
+relocations moves to the writable segment. GOT entries for exported symbols use `GLOB_DAT`, so a
+program's copy of an exported variable wins. Undefined symbols are left for the dynamic linker.
+32-bit absolute relocations and direct references to another library's data (on AArch64, any
+`adrp` of an import) are rejected with a hint to compile with `-fPIC`.
 
 The code generator loads the addresses of declarations and of exported variables from the GOT
 (`mov reg, [rip + sym@GOTPCREL]`), which works in executables and shared libraries alike;
 everything else is addressed directly. `obj::read_elf_shared` reads the dynamic symbols,
 `DT_SONAME` and symbol versions of a shared library. The CLI finds `-l` libraries in the `-L`
 directories and then the system ones, preferring `.so` to `.a`, and follows GNU linker scripts
-such as `libc.so` (`GROUP`, `INPUT`, `AS_NEEDED`).
+such as `libc.so` (`GROUP`, `INPUT`, `AS_NEEDED`). For AArch64 the system directories include
+the cross-compilation sysroot `/usr/aarch64-linux-gnu/lib`, and shared libraries for the other
+machine are skipped; a library given by path must match the objects' machine.
 
 Not yet: thread-local storage, lazy binding, `DT_RUNPATH`, symbol visibility (hidden symbols
 are exported too), and version scripts.
@@ -552,4 +556,6 @@ clears the memory itself, since reused blocks are not zero.
   every test that runs code is also compiled with `--target=aarch64-linux` at each level and
   with the memory checks, and must print what the interpreter prints. The encoder's unit tests
   compare against GNU as, the C ABI tests (`abi/aarch64_*`) link against an AArch64 cross GCC
-  (statically) and run under qemu, and `cli/hello_aarch64_*` builds the hello example.
+  (statically) and run under qemu, `cli/hello_aarch64_*` builds the hello example, and
+  `cli/shared_library_aarch64` repeats the dynamic linking checks with the cross GCC and the
+  sysroot's dynamic linker (`qemu-aarch64 -L /usr/aarch64-linux-gnu`).

@@ -154,6 +154,25 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                        -DRUNNER=${aarch64_runner}
                        -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/build_and_run.cmake)
     endforeach()
+    # Dynamic executables and shared libraries need the AArch64 dynamic linker: the system's
+    # on an AArch64 host, or a cross-compilation sysroot's under qemu.
+    set(aarch64_sysroot "")
+    if(aarch64_runner AND EXISTS /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1)
+      set(aarch64_sysroot /usr/aarch64-linux-gnu)
+    endif()
+    if(ALPINE_TEST_AARCH64_CC AND (aarch64_sysroot OR (NOT aarch64_runner AND
+                                                         EXISTS /lib/ld-linux-aarch64.so.1)))
+      add_test(NAME cli/shared_library_aarch64
+               COMMAND ${CMAKE_COMMAND}
+                       -DALPINE=$<TARGET_FILE:alpine_cli>
+                       -DCC=${ALPINE_TEST_AARCH64_CC}
+                       -DTARGET=aarch64-linux
+                       -DRUNNER=${aarch64_runner}
+                       -DSYSROOT=${aarch64_sysroot}
+                       -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/cli/shared
+                       -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shared_library_aarch64
+                       -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/shared_library.cmake)
+    endif()
     if(ALPINE_TEST_AARCH64_CC)
       # Static, so that qemu needs no AArch64 dynamic loader.
       foreach(abi_name IN ITEMS structs variadic halves vectors)

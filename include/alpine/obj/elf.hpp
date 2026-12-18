@@ -32,11 +32,12 @@ struct dynamic_symbol {
 struct shared_library {
     std::string name;   ///< The path it was read from.
     std::string soname; ///< DT_SONAME, or the file name when it has none.
+    arch machine = arch::x86_64;
     std::vector<dynamic_symbol> symbols;
 };
 
-/// Reads the dynamic symbol table of an ELF64 x86-64 shared library (ET_DYN). Symbols defined
-/// only under hidden (non-default) versions are left out.
+/// Reads the dynamic symbol table of an ELF64 x86-64 or AArch64 shared library (ET_DYN). Symbols
+/// defined only under hidden (non-default) versions are left out.
 [[nodiscard]] std::expected<shared_library, std::string> read_elf_shared(std::span<const u8> bytes,
                                                                          std::string name);
 
@@ -84,6 +85,10 @@ inline constexpr u32 r_x86_64_relative = 8;
 inline constexpr u32 r_x86_64_gotpcrelx = 41;
 inline constexpr u32 r_x86_64_rex_gotpcrelx = 42;
 inline constexpr u32 r_aarch64_abs64 = 257;
+inline constexpr u32 r_aarch64_copy = 1024;
+inline constexpr u32 r_aarch64_glob_dat = 1025;
+inline constexpr u32 r_aarch64_jump_slot = 1026;
+inline constexpr u32 r_aarch64_relative = 1027;
 inline constexpr u32 r_aarch64_abs32 = 258;
 inline constexpr u32 r_aarch64_prel32 = 261;
 inline constexpr u32 r_aarch64_adr_prel_pg_hi21 = 275;

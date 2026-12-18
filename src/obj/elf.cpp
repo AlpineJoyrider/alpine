@@ -551,8 +551,10 @@ std::expected<shared_library, std::string> read_elf_shared(std::span<const u8> b
         bytes[3] != 'F') {
         return fail(name + ": not an ELF file");
     }
-    if (bytes[4] != 2 || bytes[5] != 1 || r.read(18, 2) != elf::em_x86_64) {
-        return fail(name + ": not a 64-bit x86-64 ELF file");
+    u64 machine = r.read(18, 2);
+    if (bytes[4] != 2 || bytes[5] != 1 ||
+        (machine != elf::em_x86_64 && machine != elf::em_aarch64)) {
+        return fail(name + ": not a 64-bit x86-64 or AArch64 ELF file");
     }
     if (r.read(16, 2) != elf::et_dyn) {
         return fail(name + ": not a shared library");
@@ -595,6 +597,7 @@ std::expected<shared_library, std::string> read_elf_shared(std::span<const u8> b
     shared_library out;
     out.name = name;
     out.soname = name.substr(name.find_last_of('/') + 1);
+    out.machine = machine == elf::em_aarch64 ? arch::aarch64 : arch::x86_64;
     if (const header* dynamic = find(elf::sht_dynamic)) {
         for (u64 at = 0; at + 16 <= dynamic->size; at += 16) {
             u64 tag = r.read(dynamic->offset + at, 8);
