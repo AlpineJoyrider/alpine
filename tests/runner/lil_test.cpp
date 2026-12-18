@@ -310,6 +310,7 @@ std::optional<std::string> run_native(lil::module& m, lil::function& f,
 run_result run_once(const std::string& path, const std::string& text,
                     const std::vector<std::string>& words, std::string_view pipeline,
                     std::optional<cpu> march = std::nullopt, bool check_memory = false) {
+    (void)check_memory; // only native runs check memory
     context ctx;
     source_manager sources;
     diagnostic_engine diags(&sources);
