@@ -1,0 +1,29 @@
+// RUN: memory-error main
+// safety=full: stack slots have guard bytes, so writing past a local array through a pointer
+// is caught, in the function that owns it or in one it passed the pointer to.
+
+extern void print_i64(i64 v);
+
+void fill(^i32 p, u64 count) {
+    for (u64 i = 0; i < count; i += 1) {
+        p[i] = i as i32;
+        print_i64(i as i64);
+    }
+}
+
+export i32 main() {
+    [3]i32 a = [3]i32{0, 0, 0};
+    fill(&a[0], 3);
+    print_i64((a[0] + a[1] + a[2]) as i64);
+    fill(&a[0], 4);
+    return 0;
+}
+// CHECK: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: print: 3
+// CHECK-NEXT: print: 0
+// CHECK-NEXT: print: 1
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: alpine: safety=full: stack-buffer-overflow: write of 4 bytes at 0x
+// CHECK-NEXT: error: killed by signal 4

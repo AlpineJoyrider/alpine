@@ -415,7 +415,8 @@ deterministic. `alpine build --emit=lib` and `alpine archive` produce them.
 
 With `codegen::options::check_memory`, `codegen::compile` first runs `instrument_memory`:
 
-- Before each load and store whose address is not based on a stack slot or a global, it reads
+- Before each load and store, unless it is at a constant offset inside a stack slot or a
+  global, it reads
   the shadow byte at `(address >> 3) + 0x7fff8000`. Accesses of 1, 2, 4 and 8 bytes at their
   natural alignment are checked inline: a shadow byte of 0 lets them through, and a byte k from
   1 to 7 lets through accesses that end before byte k of the granule. Any other access calls
@@ -423,6 +424,15 @@ With `codegen::options::check_memory`, `codegen::compile` first runs `instrument
   the kind (`heap-buffer-overflow`, `heap-use-after-free`), the access and the address to
   standard error, and traps.
 - Calls to `malloc`, `calloc`, `realloc` and `free` go to `alpine_rt_malloc` and the like.
+- Every stack slot becomes a block with at least 32 guard bytes on each side. The function
+  calls `alpine_rt_stack_enter` for it at the start, which poisons the guards (`0xf1` before,
+  `0xf3` after), and `alpine_rt_stack_leave` before each return and guaranteed tail call,
+  which clears them.
+- Every global defined in the module gets zero padding after it (`global_variable::padding`),
+  at least 32 bytes and up to a multiple of 32, and an alignment of at least 32. The module
+  defines `alpine.memory.globals.<hash>`, a table of each global's address, size and padded
+  size. The linker lists the tables it finds for the runtime, which poisons the padding
+  (`0xf9`) at startup.
 
 `codegen::link_executable` sees calls to those functions and links the memory runtime
 (`src/codegen/memory_runtime.lil`, compiled at -O1 when needed), and `_start` calls

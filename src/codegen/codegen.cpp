@@ -34,7 +34,7 @@ link_executable(std::span<const obj::object_file> objects, const link::options& 
     std::vector<obj::object_file> all(objects.begin(), objects.end());
     bool memory = needs_memory_runtime(objects);
     if (memory) {
-        auto runtime = memory_runtime();
+        auto runtime = memory_runtime(objects);
         if (!runtime) {
             return std::unexpected(runtime.error());
         }

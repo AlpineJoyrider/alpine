@@ -3036,7 +3036,7 @@ private:
         d.name = std::string(g.name());
         d.global = g.linkage() == lil::linkage::external;
         d.align = std::max(g.align(), layout.alignment(g.value_type()));
-        d.size = layout.alloc_size(g.value_type());
+        d.size = layout.alloc_size(g.value_type()) + g.padding();
         const lil::initializer& init = g.init();
         d.section = g.is_const() ? mir::data_object::kind::rodata : mir::data_object::kind::data;
         if (init.which == lil::initializer::kind::zero && !g.is_const()) {
