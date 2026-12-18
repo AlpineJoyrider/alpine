@@ -1,0 +1,64 @@
+; RUN: run @main
+; frem, which no instruction does: the backends call the float runtime's alpine_rt_fmod, and
+; the result must be exact, as C's fmod, for every format, sign and size.
+
+extern func @print_i64(i64)
+
+func @rem64(f64 %x, f64 %y) {
+entry:
+    %r = frem f64 %x, %y
+    %bits = bitcast f64 %r to i64
+    call void @print_i64(i64 %bits)
+    ret
+}
+
+func @rem32(f32 %x, f32 %y) {
+entry:
+    %r = frem f32 %x, %y
+    %bits = bitcast f32 %r to i32
+    %wide = zext i32 %bits to i64
+    call void @print_i64(i64 %wide)
+    ret
+}
+
+export func @main() -> i64 {
+entry:
+    call void @rem64(f64 5.5, f64 2.0)
+    call void @rem64(f64 -5.5, f64 2.0)
+    call void @rem64(f64 5.5, f64 -2.0)
+    call void @rem64(f64 1.0e300, f64 3.0)
+    call void @rem64(f64 1.0e300, f64 1.0e-300)
+    call void @rem64(f64 7.0, f64 7.0)
+    call void @rem64(f64 -7.0, f64 7.0)
+    call void @rem64(f64 0.1, f64 0.01)
+    call void @rem64(f64 2.0, f64 3.0)
+    ; Subnormals: 0x0000000000001234 and 0x0000000000000007.
+    %sub_x = bitcast i64 4660 to f64
+    %sub_y = bitcast i64 7 to f64
+    call void @rem64(f64 %sub_x, f64 %sub_y)
+    call void @rem64(f64 1.0, f64 %sub_y)
+    ; Infinite y: x itself; zero x: zero.
+    call void @rem64(f64 3.0, f64 0x7ff0000000000000)
+    call void @rem64(f64 0.0, f64 3.0)
+    call void @rem32(f32 10.5, f32 3.0)
+    call void @rem32(f32 -1.0e30, f32 7.0)
+    call void @rem32(f32 3.4e38, f32 1.1754944e-38)
+    ; Vectors lane by lane.
+    %v = frem <2 x f64> <9.0, -9.0>, <4.0, 4.0>
+    %lane = extractelement <2 x f64> %v, i32 1
+    %lane_bits = bitcast f64 %lane to i64
+    call void @print_i64(i64 %lane_bits)
+    ; NaN for a zero divisor or an infinite x: only whether it is a NaN is compared.
+    %nan = frem f64 1.0, 0.0
+    %is_nan = fcmp.uno f64 %nan, %nan
+    %inf_x = frem f64 0x7ff0000000000000, 2.0
+    %is_nan2 = fcmp.uno f64 %inf_x, %inf_x
+    %both = and i1 %is_nan, %is_nan2
+    %r = zext i1 %both to i64
+    ret %r
+}
+
+; CHECK: print: 4609434218613702656
+; CHECK-NEXT: print: -4613937818241073152
+; CHECK-NEXT: print: 4609434218613702656
+; CHECK: result: 1

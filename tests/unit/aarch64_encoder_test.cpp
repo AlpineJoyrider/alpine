@@ -312,6 +312,15 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     CHECK_EQ(words_of(make(op::svc, {imm(0)})), words({0xd4000001}));
     // brk #0x3e8
     CHECK_EQ(words_of(make(op::brk, {imm(1000)})), words({0xd4207d00}));
+    // fcvtxn s3, d4; clz x1, x2; fcvt h1, s2; fcvt s1, h2; fcvt d1, h2; fcvt h1, d2
+    CHECK_EQ(words_of(make(op::fcvtxn, {d32(v(3)), u64r(v(4))})), words({0x7e616883}));
+    CHECK_EQ(words_of(make(op::clz, {d64(x(1)), u64r(x(2))})), words({0xdac01041}));
+    CHECK_EQ(words_of(make(op::fcvt, {operand::def_reg(v(1), 2), u32r(v(2))})),
+             words({0x1e23c041}));
+    CHECK_EQ(words_of(make(op::fcvt, {d32(v(1)), operand::use_reg(v(2), 2)})), words({0x1ee24041}));
+    CHECK_EQ(words_of(make(op::fcvt, {d64(v(1)), operand::use_reg(v(2), 2)})), words({0x1ee2c041}));
+    CHECK_EQ(words_of(make(op::fcvt, {operand::def_reg(v(1), 2), u64r(v(2))})),
+             words({0x1e63c041}));
     // mrs x3, id_aa64isar0_el1; mrs x0, id_aa64isar1_el1; mrs x17, id_aa64pfr0_el1
     CHECK_EQ(words_of(make(op::mrs, {d64(x(3)), imm(id_aa64isar0_el1)})), words({0xd5380603}));
     CHECK_EQ(words_of(make(op::mrs, {d64(x(0)), imm(id_aa64isar1_el1)})), words({0xd5380620}));

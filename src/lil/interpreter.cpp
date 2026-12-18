@@ -98,9 +98,12 @@ u64 align_up(u64 value, u64 align) {
 bool is_f32(const type* t) {
     return t->is_float() && t->float_kind() == float_format::f32;
 }
+/// The formats the interpreter computes with: f16, bf16, f32 and f64 decode exactly to a
+/// double. A sum, difference, product or quotient of two of them, rounded to double and then
+/// to the format, is rounded correctly, since double has more than twice their precision plus
+/// two bits.
 bool is_supported_float(const type* t) {
-    return t->is_float() &&
-           (t->float_kind() == float_format::f32 || t->float_kind() == float_format::f64);
+    return t->is_float() && t->float_kind() != float_format::f128;
 }
 
 double to_double(const type* t, const apint& bits) {
@@ -112,6 +115,22 @@ apint from_double(const type* t, double v) {
         return {32, std::bit_cast<u32>(static_cast<float>(v))};
     }
     return encode_float(t->float_kind(), v);
+}
+
+/// Converts an unsigned integer of any width to a double from which the nearest value of a
+/// format narrower than double rounds correctly: exact up to 52 bits, and otherwise the top 52
+/// bits and a sticky bit for the rest, so the second rounding cannot go the wrong way.
+double unsigned_to_narrow_float(const apint& v) {
+    u32 bits = v.active_bits();
+    if (bits <= 52) {
+        return static_cast<double>(v.low_u64());
+    }
+    u32 shift = bits - 52;
+    u64 top = v.lshr(shift).low_u64();
+    if (v.count_trailing_zeros() < shift) {
+        top |= 1;
+    }
+    return std::ldexp(static_cast<double>(top), static_cast<int>(shift));
 }
 
 /// Converts an unsigned integer of any width to the nearest double or float.
@@ -900,6 +919,10 @@ std::expected<rt_value, std::string> interpreter::compute(const instruction& i, 
                     : std::fmod(a, b);
             break;
         case opcode::fneg:
+            if (t->scalar_bits() == 16) {
+                // Only the sign changes, even for a NaN.
+                return rt_value::of(ops[0].bits.bit_xor(apint(16, 0x8000)));
+            }
             r = -a;
             break;
         default:
@@ -971,8 +994,11 @@ std::expected<rt_value, std::string> interpreter::compute(const instruction& i, 
                             " yet");
             }
             bool negative = i.op() == opcode::sitofp && v.is_negative();
-            double magnitude =
-                unsigned_to_float(negative ? v.neg().zext(v.width() + 1) : v, is_f32(t));
+            apint absolute = negative ? v.neg().zext(v.width() + 1) : v;
+            bool narrow =
+                t->float_kind() == float_format::f16 || t->float_kind() == float_format::bf16;
+            double magnitude = narrow ? unsigned_to_narrow_float(absolute)
+                                      : unsigned_to_float(absolute, is_f32(t));
             return rt_value::of(from_double(t, negative ? -magnitude : magnitude));
         }
         default:

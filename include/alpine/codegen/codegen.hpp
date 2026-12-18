@@ -50,6 +50,18 @@ usize instrument_memory(lil::module& m);
 [[nodiscard]] std::expected<obj::object_file, std::string>
 memory_runtime(std::span<const obj::object_file> objects);
 
+/// Turns the floating-point operations no instruction does into calls to the float runtime:
+/// frem becomes alpine_rt_fmod (in f64, which is exact for every format). Returns the number
+/// of instructions rewritten. compile runs it.
+usize lower_float_operations(lil::module& m);
+
+/// The float runtime (src/codegen/float_runtime.lil), compiled for the objects' machine.
+[[nodiscard]] std::expected<obj::object_file, std::string>
+float_runtime(std::span<const obj::object_file> objects);
+
+/// Whether objects call into the float runtime, so an executable made of them needs it.
+[[nodiscard]] bool needs_float_runtime(std::span<const obj::object_file> objects);
+
 /// Whether objects call into the memory runtime, so an executable made of them needs it.
 [[nodiscard]] bool needs_memory_runtime(std::span<const obj::object_file> objects);
 

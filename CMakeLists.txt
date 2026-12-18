@@ -99,10 +99,12 @@ add_library(alpine
   src/opt/sroa.cpp
   src/opt/tailcallelim.cpp
   src/codegen/codegen.cpp
+  src/codegen/float_operations.cpp
   src/codegen/memory_checks.cpp
   src/codegen/memory_runtime.cpp
   src/codegen/scalarize.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/generated/memory_runtime_text.cpp
+  ${CMAKE_CURRENT_BINARY_DIR}/generated/float_runtime_text.cpp
   src/hil/checker.cpp
   src/hil/lower.cpp
   src/hil/parser.cpp
@@ -119,6 +121,15 @@ add_custom_command(
   DEPENDS ${PROJECT_SOURCE_DIR}/src/codegen/memory_runtime.lil
           ${PROJECT_SOURCE_DIR}/cmake/embed_text.cmake
   COMMENT "Embedding the memory runtime")
+# So is the float runtime, for the operations no instruction does (frem, f128 arithmetic).
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/float_runtime_text.cpp
+  COMMAND ${CMAKE_COMMAND} -DINPUT=${PROJECT_SOURCE_DIR}/src/codegen/float_runtime.lil
+          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/float_runtime_text.cpp
+          -DNAME=float_runtime_text -P ${PROJECT_SOURCE_DIR}/cmake/embed_text.cmake
+  DEPENDS ${PROJECT_SOURCE_DIR}/src/codegen/float_runtime.lil
+          ${PROJECT_SOURCE_DIR}/cmake/embed_text.cmake
+  COMMENT "Embedding the float runtime")
 target_include_directories(alpine PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)

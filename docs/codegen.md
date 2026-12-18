@@ -91,7 +91,7 @@ O0 aims for compile speed and simple, obviously correct code.
   `tests/abi` checks all of this against the system C compiler.
 - Supported today: integers up to 128 bits, structs and arrays by value, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
   loads and stores, calls (direct and indirect), `select`, `switch`, all integer arithmetic and
-  all float operations except `frem`. `f16`, `bf16`, `f128`, `frem`, vectors, integers wider
+  all float operations (`frem` through the float runtime). `f16`, `bf16`, `f128`, vectors, integers wider
   than 128 bits, and conversions between floats and integers wider than 64 bits are rejected with
   a clear "does not support" error.
 
@@ -329,12 +329,20 @@ O1 one above without the x86-specific steps: `aarch64::select_instructions`, the
   Relocations are `R_AARCH64_ADR_PREL_PG_HI21`, `ADD_ABS_LO12_NC`, the `LDST*_ABS_LO12_NC`
   family, `ADR_GOT_PAGE`, `LD64_GOT_LO12_NC`, `JUMP26`, `CALL26`, `ABS64`, `ABS32` and `PREL32`.
 - `@cpu_has` reads the ID registers with `mrs` (`@alpine.aarch64_id_reg`).
+- `f16` and `bf16` live in the low half of a vector register (`h`), as AAPCS64 passes them,
+  and are computed with in single precision: a sum, difference, product or quotient rounded
+  to single and then to the half format is the correctly rounded result, as single has more
+  than twice their precision plus two bits. `f16` converts with `fcvt`; `bf16` widens by a
+  shift and narrows by integer rounding to nearest even (NaNs stay NaNs). From `f64`, `bf16`
+  goes through `fcvtxn` (rounding to odd), and integers keep their top 24 bits and a sticky
+  bit, so no value is rounded twice the wrong way. Structs of up to four halves of one format
+  are homogeneous aggregates (GCC 14 passes structs of `__bf16` in general registers instead,
+  unlike Clang and AAPCS64).
 - `aarch64::linux_runtime` provides `_start` and the same `alpine_rt_*` system call wrappers as
   on x86-64, through `svc #0`.
 
-Not yet: vectors stay scalarized (one value per lane), f16, bf16, f128 and `frem` are reported
-as unsupported, there is no
-AArch64-specific peephole pass, scheduler or outliner, and executables are static only (the
+Not yet: vectors stay scalarized (one value per lane), f128 is reported as unsupported, there
+is no AArch64-specific peephole pass, scheduler or outliner, and executables are static only (the
 linker refuses shared libraries for AArch64).
 
 ## Alpine assembly (provisional)
@@ -459,6 +467,16 @@ deterministic. `alpine build --emit=lib` and `alpine archive` produce them.
 - `alpine_rt_mmap(i64 address, i64 length, i32 protection, i32 flags) -> i64`: an anonymous
   `mmap`.
 - `alpine_rt_madvise(i64 address, i64 length, i32 advice) -> i32`: the `madvise` system call.
+
+### The float runtime
+
+Some float operations have no instruction. `codegen::lower_float_operations` (which `compile`
+runs) turns them into calls, and `codegen::link_executable` links the float runtime
+(`src/codegen/float_runtime.lil`, compiled at -O1) when objects call it:
+
+- `alpine_rt_fmod(f64, f64) -> f64` for `frem` of every format (f32, f16 and bf16 widen to f64
+  and narrow back, which is exact, as the remainder is). It divides the significands bit by
+  bit, as musl's `fmod` does.
 
 ### Memory checks (safety=full)
 

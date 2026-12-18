@@ -99,6 +99,7 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
     X(sbfx)                                                                                        \
     X(mul)                                                                                         \
     X(umulh)                                                                                       \
+    X(clz)                                                                                         \
     X(smulh)                                                                                       \
     X(udiv)                                                                                        \
     X(sdiv)                                                                                        \
@@ -110,6 +111,7 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
     X(fdiv)                                                                                        \
     X(fneg)                                                                                        \
     X(fcvt)                                                                                        \
+    X(fcvtxn)                                                                                      \
     X(fcmp)                                                                                        \
     X(fcsel)                                                                                       \
     X(scvtf)                                                                                       \
@@ -152,7 +154,9 @@ enum class cond : u8 { eq, ne, hs, lo, mi, pl, vs, vc, hi, ls, ge, lt, gt, le, a
 ///   cset                  rd: 1 if cond holds, else 0
 ///   fadd fsub fmul fdiv   rd, rn, rm (4 bytes single precision, 8 double)
 ///   fneg                  rd, rn
-///   fcvt                  rd, rn: to the other precision; the sizes say which
+///   fcvt                  rd, rn: to another precision (2 bytes half, 4 single, 8 double)
+///   fcvtxn                rd (4), rn (8): double to single, rounding to odd
+///   clz                   rd, rn: leading zero bits
 ///   fcmp                  rn, rm
 ///   fcsel                 rd, rn, rm
 ///   scvtf ucvtf           rd (float), rn (integer)

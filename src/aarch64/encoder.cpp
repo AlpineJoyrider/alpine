@@ -3,6 +3,7 @@
 #include "alpine/aarch64/aarch64.hpp"
 
 #include <bit>
+#include <optional>
 
 namespace alpine::aarch64 {
 
@@ -132,14 +133,24 @@ public:
         case op::fneg:
             emit(0x1E214000 | ftype(i.ops[0]) << 22 | r(i.ops[1]) << 5 | r(i.ops[0]));
             return {};
-        case op::fcvt:
-            if (i.ops[0].size == 8 && i.ops[1].size == 4) {
-                emit(0x1E22C000 | r(i.ops[1]) << 5 | r(i.ops[0]));
-            } else if (i.ops[0].size == 4 && i.ops[1].size == 8) {
-                emit(0x1E624000 | r(i.ops[1]) << 5 | r(i.ops[0]));
-            } else {
+        case op::fcvt: {
+            // The type field: 0 single, 1 double, 3 half.
+            auto type = [](u8 size) -> std::optional<u32> {
+                return size == 4 ? 0u : size == 8 ? 1u : size == 2 ? 3u : std::optional<u32>();
+            };
+            auto to = type(i.ops[0].size);
+            auto from = type(i.ops[1].size);
+            if (!to || !from || *to == *from) {
                 return fail("fcvt between these sizes is not supported");
             }
+            emit(0x1E224000 | *from << 22 | *to << 15 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::fcvtxn:
+            emit(0x7E616800 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        case op::clz:
+            emit(sf(i.ops[0]) | 0x5AC01000 | r(i.ops[1]) << 5 | r(i.ops[0]));
             return {};
         case op::fcmp:
             emit(0x1E202000 | ftype(i.ops[0]) << 22 | r(i.ops[1]) << 16 | r(i.ops[0]) << 5);

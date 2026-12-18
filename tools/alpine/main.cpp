@@ -483,6 +483,7 @@ int build_command(const std::vector<std::string>& args) {
         if (codegen_options.check_memory) {
             codegen::instrument_memory(*m);
         }
+        codegen::lower_float_operations(*m);
         aarch64::compile_options a64;
         a64.optimize = optimize_backend;
         a64.size = backend.size;
@@ -513,6 +514,7 @@ int build_command(const std::vector<std::string>& args) {
         if (codegen_options.check_memory) {
             codegen::instrument_memory(*m);
         }
+        codegen::lower_float_operations(*m);
         if (auto scalarized = x86::scalarize_vectors(*m); !scalarized) {
             std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
             return 1;

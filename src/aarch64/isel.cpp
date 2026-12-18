@@ -57,15 +57,26 @@ operand mem(reg base, i32 disp, u8 size) {
 /// Bits of a scalar LIL value as held in a 64-bit register.
 u32 value_width(const lil::type* t) {
     if (t->is_float()) {
-        return t->float_kind() == float_format::f32 ? 32 : 64;
+        return t->scalar_bits();
     }
     return t->is_pointer() ? 64 : t->integer_width();
 }
 
-/// f32 and f64 live in floating-point registers; other formats are not supported.
+/// f16, bf16, f32 and f64 live in floating-point registers; f128 is not supported. A 16-bit
+/// float sits in the low half of the register with zeros above it (as h-register writes and
+/// 32-bit fmov leave it), and is computed with in single precision.
 bool is_hw_float(const lil::type* t) {
+    return t->is_float() && t->float_kind() != float_format::f128;
+}
+
+/// f16 or bf16.
+bool is_half(const lil::type* t) {
     return t->is_float() &&
-           (t->float_kind() == float_format::f32 || t->float_kind() == float_format::f64);
+           (t->float_kind() == float_format::f16 || t->float_kind() == float_format::bf16);
+}
+
+bool is_bf16(const lil::type* t) {
+    return t->is_float() && t->float_kind() == float_format::bf16;
 }
 
 /// Integers of 65 to 128 bits live in two 64-bit registers: the low and the high half.
@@ -75,7 +86,7 @@ bool is_wide(const lil::type* t) {
 
 /// The size of a float value in bytes.
 u8 float_size(const lil::type* t) {
-    return t->float_kind() == float_format::f32 ? 4 : 8;
+    return static_cast<u8>(t->scalar_bits() / 8);
 }
 
 /// Leaves the backend can pass: integers up to 128 bits, pointers, f32 and f64.
@@ -678,7 +689,15 @@ private:
             }
             reg r = fresh_fpr();
             u8 size = float_size(i.ty());
-            emit(make(op::fneg, {def(r, size), use(*a, size)}));
+            if (is_half(i.ty())) {
+                // Only the sign bit changes, even for a NaN.
+                reg w = fresh();
+                emit(make(op::mov, {def(w, 4), use(*a, 4)}));
+                emit(make(op::eor, {def(w, 4), use(w, 4), imm(0x8000)}));
+                emit(make(op::mov, {def(r, 4), use(w, 4)}));
+            } else {
+                emit(make(op::fneg, {def(r, size), use(*a, size)}));
+            }
             values_[&i] = r;
             return {};
         }
@@ -699,7 +718,7 @@ private:
                 emit(make_cond(op::csel, cond::ne, {def(r), use(*a), use(*b)}));
                 values_[&i] = r;
             } else if (is_hw_float(i.ty())) {
-                u8 size = float_size(i.ty());
+                u8 size = std::max<u8>(float_size(i.ty()), 4); // halves move as singles
                 reg r = fresh_fpr();
                 emit(make_cond(op::fcsel, cond::ne, {def(r, size), use(*a, size), use(*b, size)}));
                 values_[&i] = r;
@@ -956,6 +975,7 @@ private:
 
     std::expected<void, std::string> select_float_binary(const lil::instruction& i) {
         if (i.op() == lil::opcode::frem) {
+            // codegen::lower_float_operations turns frem into calls first.
             return fail("the AArch64 backend does not support 'frem' yet");
         }
         auto a = value_reg(i.operand(0));
@@ -963,11 +983,23 @@ private:
         if (!a || !b) {
             return fail(!a ? a.error() : b.error());
         }
-        u8 size = float_size(i.ty());
         op o = i.op() == lil::opcode::fadd   ? op::fadd
                : i.op() == lil::opcode::fsub ? op::fsub
                : i.op() == lil::opcode::fmul ? op::fmul
                                              : op::fdiv;
+        const lil::type* t = i.ty();
+        if (is_half(t)) {
+            // In single precision, then rounded once: single has more than twice the
+            // precision of either half format plus two bits, so the result is the correctly
+            // rounded one.
+            reg x = widen_half(*a, t);
+            reg y = widen_half(*b, t);
+            reg wide = fresh_fpr();
+            emit(make(o, {def(wide, 4), use(x, 4), use(y, 4)}));
+            values_[&i] = narrow_single(wide, t);
+            return {};
+        }
+        u8 size = float_size(t);
         reg r = fresh_fpr();
         emit(make(o, {def(r, size), use(*a, size), use(*b, size)}));
         values_[&i] = r;
@@ -986,6 +1018,12 @@ private:
             return fail(!a ? a.error() : b.error());
         }
         u8 size = float_size(t);
+        if (is_half(t)) {
+            // Widening is exact, so the comparison is the same.
+            a = widen_half(*a, t);
+            b = widen_half(*b, t);
+            size = 4;
+        }
         emit(make(op::fcmp, {use(*a, size), use(*b, size)}));
         using fp = lil::float_predicate;
         fp p = i.float_pred();
@@ -1044,6 +1082,135 @@ private:
         return {};
     }
 
+    /// A half (f16 or bf16, of type t) widened to single precision, which is exact.
+    reg widen_half(reg h, const lil::type* t) {
+        reg r = fresh_fpr();
+        if (is_bf16(t)) {
+            // bf16 is the top half of a single.
+            reg w = fresh();
+            emit(make(op::mov, {def(w, 4), use(h, 4)}));
+            emit(make(op::lsl, {def(w, 4), use(w, 4), imm(16)}));
+            emit(make(op::mov, {def(r, 4), use(w, 4)}));
+        } else {
+            emit(make(op::fcvt, {def(r, 4), use(h, 2)}));
+        }
+        return r;
+    }
+
+    /// A single rounded to the half type t, to nearest with ties to even.
+    reg narrow_single(reg s, const lil::type* t) {
+        reg r = fresh_fpr();
+        if (!is_bf16(t)) {
+            emit(make(op::fcvt, {def(r, 2), use(s, 4)}));
+            return r;
+        }
+        // bf16: add 0x7fff plus the lowest kept bit, then keep the top 16 bits. A NaN keeps
+        // its top bits and becomes quiet instead.
+        reg w = fresh();
+        emit(make(op::mov, {def(w, 4), use(s, 4)}));
+        reg lsb = fresh();
+        emit(make(op::ubfx, {def(lsb, 4), use(w, 4), imm(16), imm(1)}));
+        reg bias = constant(0x7fff);
+        reg sum = fresh();
+        emit(make(op::add, {def(sum, 4), use(w, 4), use(lsb, 4)}));
+        emit(make(op::add, {def(sum, 4), use(sum, 4), use(bias, 4)}));
+        reg rounded = fresh();
+        emit(make(op::lsr, {def(rounded, 4), use(sum, 4), imm(16)}));
+        reg top = fresh();
+        emit(make(op::lsr, {def(top, 4), use(w, 4), imm(16)}));
+        reg quiet = fresh();
+        emit(make(op::orr, {def(quiet, 4), use(top, 4), imm(0x40)}));
+        emit(make(op::fcmp, {use(s, 4), use(s, 4)}));
+        reg bits = fresh();
+        emit(make_cond(op::csel, cond::vs, {def(bits, 4), use(quiet, 4), use(rounded, 4)}));
+        emit(make(op::mov, {def(r, 4), use(bits, 4)}));
+        return r;
+    }
+
+    /// A float of type from converted to type to (fpext or fptrunc), rounded once.
+    reg convert_float(reg v, const lil::type* from, const lil::type* to) {
+        u8 from_size = float_size(from);
+        u8 to_size = float_size(to);
+        if (is_bf16(from)) {
+            reg s = widen_half(v, from);
+            if (to_size == 4) {
+                return s;
+            }
+            reg r = fresh_fpr();
+            emit(make(op::fcvt, {def(r, to_size), use(s, 4)}));
+            return r;
+        }
+        if (is_bf16(to)) {
+            reg s = v;
+            if (from_size == 8) {
+                // Rounding to odd keeps the second rounding from going the wrong way.
+                s = fresh_fpr();
+                emit(make(op::fcvtxn, {def(s, 4), use(v, 8)}));
+            } else if (from_size == 2) {
+                s = widen_half(v, from);
+            }
+            return narrow_single(s, to);
+        }
+        // f16, f32 and f64 convert directly.
+        reg r = fresh_fpr();
+        emit(make(op::fcvt, {def(r, to_size), use(v, from_size)}));
+        return r;
+    }
+
+    /// A 64-bit integer (sign says how to read it) as a single from which rounding to a half
+    /// is correct: exact up to 24 significant bits, and otherwise the top 24 bits with the
+    /// lowest one set when any bit below them is (a sticky bit), scaled back by a power of 2.
+    reg int_to_single_sticky(reg x, bool sign) {
+        reg magnitude = x;
+        reg negative = mir::no_reg;
+        if (sign) {
+            negative = fresh();
+            emit(make(op::cmp, {use(x), imm(0)}));
+            emit(make_cond(op::cset, cond::lt, {def(negative)}));
+            reg flipped = fresh();
+            emit(make(op::neg, {def(flipped), use(x)}));
+            magnitude = select_if(cond::lt, flipped, x);
+        }
+        // shift = max(0, 40 - clz): the bits below the top 24.
+        reg zeros = fresh();
+        emit(make(op::clz, {def(zeros), use(magnitude)}));
+        reg forty = constant(40);
+        reg diff = fresh();
+        emit(make(op::subs, {def(diff), use(forty), use(zeros)}));
+        reg shift = select_if(cond::gt, diff, constant(0));
+        reg kept = fresh();
+        emit(make(op::lsr, {def(kept), use(magnitude), use(shift)}));
+        reg one = constant(1);
+        reg mask = fresh();
+        emit(make(op::lsl, {def(mask), use(one), use(shift)}));
+        emit(make(op::sub, {def(mask), use(mask), imm(1)}));
+        reg rest = fresh();
+        emit(make(op::and_, {def(rest), use(magnitude), use(mask)}));
+        emit(make(op::cmp, {use(rest), imm(0)}));
+        reg sticky = fresh();
+        emit(make_cond(op::cset, cond::ne, {def(sticky)}));
+        emit(make(op::orr, {def(kept), use(kept), use(sticky)}));
+        reg value = fresh_fpr();
+        emit(make(op::ucvtf, {def(value, 4), use(kept)}));
+        // Times 2^shift: a single with exponent field 127 + shift.
+        reg exponent = fresh();
+        emit(make(op::add, {def(exponent), use(shift), imm(127)}));
+        emit(make(op::lsl, {def(exponent, 4), use(exponent, 4), imm(23)}));
+        reg scale = fresh_fpr();
+        emit(make(op::mov, {def(scale, 4), use(exponent, 4)}));
+        reg r = fresh_fpr();
+        emit(make(op::fmul, {def(r, 4), use(value, 4), use(scale, 4)}));
+        if (sign) {
+            reg negated = fresh_fpr();
+            emit(make(op::fneg, {def(negated, 4), use(r, 4)}));
+            emit(make(op::cmp, {use(negative), imm(0)}));
+            reg out = fresh_fpr();
+            emit(make_cond(op::fcsel, cond::ne, {def(out, 4), use(negated, 4), use(r, 4)}));
+            return out;
+        }
+        return r;
+    }
+
     std::expected<void, std::string> select_cast(const lil::instruction& i) {
         const lil::type* from = i.operand(0)->ty();
         const lil::type* to = i.ty();
@@ -1062,8 +1229,13 @@ private:
         case lil::opcode::bitcast: {
             // Between floats and integers the bits change register class.
             reg r = fresh_for(to);
-            u8 size = value_width(to) == 32 && (is_hw_float(to) || is_hw_float(from)) ? 4 : 8;
-            move(r, *v, size);
+            u32 width = value_width(to);
+            reg src = *v;
+            if (width == 16 && is_hw_float(to) && !is_hw_float(from)) {
+                src = extend(src, 16, false); // zeros above the half
+            }
+            u8 size = width <= 32 && (is_hw_float(to) || is_hw_float(from)) ? 4 : 8;
+            move(r, src, size);
             values_[&i] = r;
             return {};
         }
@@ -1075,16 +1247,17 @@ private:
             values_[&i] = copy(extend(*v, value_width(from), true));
             return {};
         case lil::opcode::fpext:
-        case lil::opcode::fptrunc: {
-            reg r = fresh_fpr();
-            emit(make(op::fcvt, {def(r, float_size(to)), use(*v, float_size(from))}));
-            values_[&i] = r;
+        case lil::opcode::fptrunc:
+            values_[&i] = convert_float(*v, from, to);
             return {};
-        }
         case lil::opcode::sitofp:
         case lil::opcode::uitofp: {
             bool sign = i.op() == lil::opcode::sitofp;
             reg x = extend(*v, value_width(from), sign);
+            if (is_half(to)) {
+                values_[&i] = narrow_single(int_to_single_sticky(x, sign), to);
+                return {};
+            }
             reg r = fresh_fpr();
             emit(make(sign ? op::scvtf : op::ucvtf, {def(r, float_size(to)), use(x)}));
             values_[&i] = r;
@@ -1093,9 +1266,15 @@ private:
         case lil::opcode::fptosi:
         case lil::opcode::fptoui: {
             // In-range results fit the 64-bit conversion; others are poison.
+            reg f = *v;
+            u8 size = float_size(from);
+            if (is_half(from)) {
+                f = widen_half(f, from);
+                size = 4;
+            }
             reg r = fresh();
             emit(make(i.op() == lil::opcode::fptosi ? op::fcvtzs : op::fcvtzu,
-                      {def(r), use(*v, float_size(from))}));
+                      {def(r), use(f, size)}));
             values_[&i] = r;
             return {};
         }

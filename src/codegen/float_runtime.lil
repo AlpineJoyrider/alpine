@@ -1,0 +1,107 @@
+; The float runtime: the floating-point operations that no instruction does, which code
+; generation turns into calls (see codegen::lower_float_operations). It is compiled from this
+; file when an executable that calls it is linked.
+
+; frem for f64, like C's fmod: x - n * y for the integer n = trunc(x / y), which is exact. The
+; f32 and f16 forms widen to f64 and narrow the result back, which loses nothing, since the
+; result is exact in the operands' format too. Long division on the significands, as musl
+; does it: each step subtracts y's significand from x's where it fits, and shifts x's left.
+export func @alpine_rt_fmod(f64 %x, f64 %y) -> f64 {
+entry:
+    %ux = bitcast f64 %x to i64
+    %uy = bitcast f64 %y to i64
+    %xs = lshr i64 %ux, 52
+    %ex = and i64 %xs, 2047
+    %ys = lshr i64 %uy, 52
+    %ey = and i64 %ys, 2047
+    %sign = and i64 %ux, -9223372036854775808
+    %ax = shl i64 %ux, 1
+    %ay = shl i64 %uy, 1
+    ; y zero or NaN, or x infinite or NaN: NaN.
+    %y_zero = icmp.eq i64 %ay, 0
+    %y_nan = fcmp.uno f64 %y, %y
+    %x_special = icmp.eq i64 %ex, 2047
+    %bad0 = or i1 %y_zero, %y_nan
+    %bad = or i1 %bad0, %x_special
+    br %bad, invalid, finite
+invalid:
+    %p = fmul f64 %x, %y
+    %q = fdiv f64 %p, %p
+    ret %q
+finite:
+    ; |x| <= |y|: x itself, or a zero of x's sign when they are equal.
+    %not_bigger = icmp.ule i64 %ax, %ay
+    br %not_bigger, small, start
+small:
+    %equal = icmp.eq i64 %ax, %ay
+    %zero = fmul f64 0.0, %x
+    %r = select i1 %equal, f64 %zero, %x
+    ret %r
+start:
+    ; Significands as integers from 2^52 up to 2^53, with exponents to match: a value is
+    ; m * 2^(e - 1075). Subnormals have exponent field 0 and count as exponent 1.
+    %mx_bits = and i64 %ux, 4503599627370495
+    %my_bits = and i64 %uy, 4503599627370495
+    %x_sub = icmp.eq i64 %ex, 0
+    %y_sub = icmp.eq i64 %ey, 0
+    %mx_normal = or i64 %mx_bits, 4503599627370496
+    %my_normal = or i64 %my_bits, 4503599627370496
+    %mx0 = select i1 %x_sub, i64 %mx_bits, %mx_normal
+    %my0 = select i1 %y_sub, i64 %my_bits, %my_normal
+    %ex0 = select i1 %x_sub, i64 1, %ex
+    %ey0 = select i1 %y_sub, i64 1, %ey
+    jmp normalize_x(%mx0, %ex0)
+normalize_x(i64 %mx1, i64 %ex1):
+    %x_top = lshr i64 %mx1, 52
+    %x_done = icmp.ne i64 %x_top, 0
+    %mx1_up = shl i64 %mx1, 1
+    %ex1_down = sub i64 %ex1, 1
+    br %x_done, normalize_y(%my0, %ey0), normalize_x(%mx1_up, %ex1_down)
+normalize_y(i64 %my, i64 %ey1):
+    %y_top = lshr i64 %my, 52
+    %y_done = icmp.ne i64 %y_top, 0
+    %my_up = shl i64 %my, 1
+    %ey1_down = sub i64 %ey1, 1
+    br %y_done, divide(%mx1, %ex1), normalize_y(%my_up, %ey1_down)
+divide(i64 %m, i64 %e):
+    ; While x's exponent is above y's: subtract where y fits, then shift.
+    %d = sub i64 %m, %my
+    %fits = icmp.sge i64 %d, 0
+    %reduced = select i1 %fits, i64 %d, %m
+    %exact = icmp.eq i64 %d, 0
+    %more = icmp.sgt i64 %e, %ey1
+    br %more, step, last
+step:
+    br %exact, zero_result, shift
+shift:
+    %m_next = shl i64 %reduced, 1
+    %e_next = sub i64 %e, 1
+    jmp divide(%m_next, %e_next)
+last:
+    br %exact, zero_result, renormalize(%reduced, %e)
+zero_result:
+    %z = fmul f64 0.0, %x
+    ret %z
+renormalize(i64 %rm, i64 %re):
+    %r_top = lshr i64 %rm, 52
+    %r_done = icmp.ne i64 %r_top, 0
+    %rm_up = shl i64 %rm, 1
+    %re_down = sub i64 %re, 1
+    br %r_done, pack, renormalize(%rm_up, %re_down)
+pack:
+    %normal = icmp.sgt i64 %re, 0
+    br %normal, pack_normal, pack_subnormal
+pack_normal:
+    %fraction = and i64 %rm, 4503599627370495
+    %exponent = shl i64 %re, 52
+    %bits = or i64 %fraction, %exponent
+    jmp done(%bits)
+pack_subnormal:
+    %amount = sub i64 1, %re
+    %tiny = lshr i64 %rm, %amount
+    jmp done(%tiny)
+done(i64 %magnitude):
+    %signed = or i64 %magnitude, %sign
+    %result = bitcast i64 %signed to f64
+    ret %result
+}

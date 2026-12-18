@@ -12,6 +12,7 @@ std::expected<obj::object_file, std::string> compile(lil::module& m, const optio
     if (opts.check_memory) {
         instrument_memory(m);
     }
+    lower_float_operations(m);
     if (target.arch == arch::x86_64) {
         x86::compile_options x;
         x.optimize = opts.opt != opt_level::o0;
@@ -39,6 +40,13 @@ link_executable(std::span<const obj::object_file> objects, const link::options& 
         });
     });
     std::vector<obj::object_file> all(objects.begin(), objects.end());
+    if (needs_float_runtime(objects)) {
+        auto runtime = float_runtime(objects);
+        if (!runtime) {
+            return std::unexpected(runtime.error());
+        }
+        all.push_back(std::move(*runtime));
+    }
     bool memory = needs_memory_runtime(objects);
     if (memory) {
         auto runtime = memory_runtime(objects);

@@ -1,0 +1,26 @@
+// f16 and bf16 under AAPCS64, checked against GCC (_Float16 and __bf16): halves travel in
+// vector registers, and structs of up to four f16 as homogeneous aggregates. (Structs of bf16
+// are homogeneous aggregates too, as AAPCS64 and Clang have it, but GCC 14 passes them in
+// general registers, so they are not checked here.)
+
+struct H2 { f16 a; f16 b; }
+struct Mix { f16 h; f32 s; }          // not homogeneous: in general registers
+
+extern f16 c_half(f16 x, f16 y);
+extern bf16 c_brain(bf16 x, i32 n, bf16 y);
+
+export f16 fma16(f16 a, f16 b, f16 c) { return a * b + c; }
+export bf16 avg_bf16(bf16 a, bf16 b) { return (a + b) / 2.0; }
+export H2 swap_h2(H2 s) { return H2{s.b, s.a}; }
+export Mix mix(Mix m) { return Mix{m.h * 2.0, m.s + 1.0}; }
+export f64 widen(f16 h, bf16 b) { return h as f64 + b as f64; }
+export f16 many(f16 a, f16 b, f16 c, f16 d, f16 e, f16 f, f16 g, f16 h, f16 i, f16 j) {
+    return a + b + c + d + e + f + g + h + i + j;
+}
+
+// Returns 0, or the number of the first check that failed.
+export i32 call_c() {
+    if (c_half(1.5, 2.0) != 3.5) { return 1; }
+    if (c_brain(2.0, 3, 0.5) != 6.5) { return 2; }
+    return 0;
+}
