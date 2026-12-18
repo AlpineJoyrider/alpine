@@ -95,6 +95,9 @@ add_library(alpine
   src/opt/sroa.cpp
   src/opt/tailcallelim.cpp
   src/codegen/codegen.cpp
+  src/codegen/memory_checks.cpp
+  src/codegen/memory_runtime.cpp
+  ${CMAKE_CURRENT_BINARY_DIR}/generated/memory_runtime_text.cpp
   src/hil/checker.cpp
   src/hil/lower.cpp
   src/hil/parser.cpp
@@ -102,6 +105,15 @@ add_library(alpine
   src/hil/type.cpp
 )
 add_library(alpine::alpine ALIAS alpine)
+# The memory runtime of safety=full is LIL source, compiled when an executable needs it.
+add_custom_command(
+  OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/memory_runtime_text.cpp
+  COMMAND ${CMAKE_COMMAND} -DINPUT=${PROJECT_SOURCE_DIR}/src/codegen/memory_runtime.lil
+          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/memory_runtime_text.cpp
+          -DNAME=memory_runtime_text -P ${PROJECT_SOURCE_DIR}/cmake/embed_text.cmake
+  DEPENDS ${PROJECT_SOURCE_DIR}/src/codegen/memory_runtime.lil
+          ${PROJECT_SOURCE_DIR}/cmake/embed_text.cmake
+  COMMENT "Embedding the memory runtime")
 target_include_directories(alpine PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)

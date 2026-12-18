@@ -10,11 +10,11 @@
 //   alpine hil check <file>                parse and type-check a HIL file
 //   alpine hil lower <file> [--safety=...] print the LIL a HIL file lowers to
 //   alpine hil run <file> [func] [ints]    interpret a HIL function (default main); also
-//                                          takes --safety=none|checks
+//                                          takes --safety=none|checks|full
 //   alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] [-l<name>]
 //                [-L<dir>] -o <out> [--emit=exe|obj|asm|lib|shared] [--soname=<name>] [--strip]
 //                [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>] [-march=<cpu>]
-//                [--safety=none|checks]
+//                [--safety=none|checks|full]
 //                                          compile, and link an x86-64 Linux executable (static,
 //                                          or dynamic when shared libraries are used), a static
 //                                          library or a shared library
@@ -59,7 +59,7 @@ int usage() {
                  "  alpine lil opt <file> [-O<level>|--passes=<pipeline>] [-march=<cpu>]\n"
                  "  alpine hil fmt <file>\n"
                  "  alpine hil check <file>\n"
-                 "  alpine hil lower <file> [--safety=none|checks]\n"
+                 "  alpine hil lower <file> [--safety=none|checks|full]\n"
                  "  alpine hil run <file> [function] [integer arguments...] [--safety=...]\n"
                  "  alpine build <file.hil|file.lil> [objects.o|libraries.a|libraries.so...] "
                  "[-l<name>] [-L<dir>]\n"
@@ -67,7 +67,7 @@ int usage() {
                  "[--soname=<name>] [--strip]\n"
                  "               [-O0|-O1|-O2|-O3|-Os|-Oz] [--passes=<pipeline>] "
                  "[-march=<cpu>]\n"
-                 "               [--safety=none|checks]\n"
+                 "               [--safety=none|checks|full]\n"
                  "  (cpu: x86-64, x86-64-v2, x86-64-v3, x86-64-v4 or native)\n"
                  "  alpine archive <output.a> <objects.o...>\n");
     return 2;
@@ -193,7 +193,7 @@ bool pipeline_option(const std::string& a, std::string& pipeline) {
     return false;
 }
 
-/// Reads --safety=none|checks into options; prints the error and sets ok to false otherwise.
+/// Reads --safety=none|checks|full into options; prints the error and sets ok to false otherwise.
 bool safety_option(const std::string& a, hil::lower_options& options, bool& ok) {
     if (!a.starts_with("--safety=")) {
         return false;
@@ -203,8 +203,10 @@ bool safety_option(const std::string& a, hil::lower_options& options, bool& ok) 
         options.safety = hil::safety::none;
     } else if (level == "checks") {
         options.safety = hil::safety::checks;
+    } else if (level == "full") {
+        options.safety = hil::safety::full;
     } else {
-        std::fprintf(stderr, "alpine: unknown safety level '%s' (use none or checks)\n",
+        std::fprintf(stderr, "alpine: unknown safety level '%s' (use none, checks or full)\n",
                      level.c_str());
         ok = false;
     }
@@ -435,6 +437,7 @@ int build_command(const std::vector<std::string>& args) {
     // -O1 and up also select the optimizing backend; --passes leaves it at O0.
     bool optimize_backend = pipeline.size() == 2 && pipeline[0] == 'O' && pipeline != "O0";
     codegen::options codegen_options;
+    codegen_options.check_memory = lower_options.safety == hil::safety::full;
     codegen_options.opt = !optimize_backend  ? codegen::opt_level::o0
                           : pipeline == "O1" ? codegen::opt_level::o1
                           : pipeline == "O3" ? codegen::opt_level::o3
@@ -447,6 +450,9 @@ int build_command(const std::vector<std::string>& args) {
     backend.min_size = pipeline == "Oz";
     backend.schedule = pipeline == "O2" || pipeline == "O3";
     if (emit == "asm") {
+        if (codegen_options.check_memory) {
+            codegen::instrument_memory(*m);
+        }
         if (auto scalarized = x86::scalarize_vectors(*m); !scalarized) {
             std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
             return 1;

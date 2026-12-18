@@ -17,6 +17,11 @@ enum class safety : u8 {
     /// Also traps on integer overflow of + - * (and unary -), on array and slice indexes and
     /// slice bounds out of range, and on dereferencing a null ?^T.
     checks,
+    /// Also catches invalid memory accesses at run time: every load and store checks shadow
+    /// memory, and the heap gets guard bytes and keeps freed memory poisoned. The HIL lowering
+    /// is the same as for checks; the code generator adds the memory checks
+    /// (codegen::options::check_memory).
+    full,
 };
 
 struct lower_options {

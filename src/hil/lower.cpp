@@ -807,7 +807,7 @@ private:
 
     // -- Safety checks ------------------------------------------------------------------------
 
-    [[nodiscard]] bool checks() const { return options_.safety == safety::checks; }
+    [[nodiscard]] bool checks() const { return options_.safety != safety::none; }
 
     /// Traps when failed is true; code continues in a new block otherwise. Every check in a
     /// function shares one trap block.

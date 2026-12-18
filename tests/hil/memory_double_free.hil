@@ -1,0 +1,27 @@
+// RUN: memory-error main
+// safety=full: freeing a block twice, or memory malloc did not give, is reported.
+
+extern void print_i64(i64 v);
+extern ?^u8 malloc(u64 n);
+extern ?^u8 realloc(?^u8 p, u64 n);
+extern ?^u8 calloc(u64 count, u64 size);
+extern void free(?^u8 p);
+
+export i32 main() {
+    ?^u8 a = calloc(4, 8);
+    print_i64(a[31] as i64);
+    a[0] = 7;
+    ?^u8 b = realloc(a, 100);
+    print_i64(b[0] as i64);
+    b[99] = 1;
+    free(b);
+    free(null);
+    print_i64(2);
+    free(b);
+    return 0;
+}
+// CHECK: print: 0
+// CHECK-NEXT: print: 7
+// CHECK-NEXT: print: 2
+// CHECK-NEXT: alpine: safety=full: double free of 0x
+// CHECK-NEXT: error: killed by signal 4

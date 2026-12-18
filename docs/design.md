@@ -197,3 +197,10 @@ lands as its own PR.
     make at register width, so the speed of the split code matters little. Internal functions
     pass them, and 256-bit vectors, as arrays of lanes; exported ones cannot, since C has no
     rule for them.
+46. **`safety=full` has its own runtime.** The code generator checks loads and stores against
+    ASan-style shadow memory (one byte per 8, at `(address >> 3) + 0x7fff8000`) and sends the
+    C heap functions to a heap with guard bytes. The runtime is LIL source in the repository,
+    compiled when an executable that needs it is linked, and reaches the kernel through
+    `alpine-rt` system call stubs, so it needs neither libasan nor the C library. HIL lowers
+    `full` like `checks`; the memory checks are a code generator option, so LIL programs get
+    them too. Accesses to stack slots and globals are left unchecked until they get guard bytes.
