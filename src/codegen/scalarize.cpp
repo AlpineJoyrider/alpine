@@ -674,4 +674,125 @@ std::expected<usize, std::string> scalarize_vectors(lil::module& m, const vector
     return scalarizer(m, rules).run();
 }
 
+void scalarize_lanes(lil::module& m, lil::instruction& i) {
+    lil::builder b(m);
+    b.set_insert_point(&i);
+    lil::type_table& types = m.types();
+    const lil::type* result = i.ty();
+    usize count = result->count();
+    lil::value* r = m.get_poison(result);
+    for (usize n = 0; n < count; ++n) {
+        lil::value* index = m.get_int(types.i64(), n);
+        std::vector<lil::value*> lanes;
+        for (usize k = 0; k < i.operand_count(); ++k) {
+            lil::value* v = i.operand(k);
+            lanes.push_back(v->ty()->is_vector() ? b.extract_element(v, index) : v);
+        }
+        lil::value* lane = nullptr;
+        switch (lil::category(i.op())) {
+        case lil::opcode_category::int_binary:
+        case lil::opcode_category::float_binary:
+            lane = b.binary(i.op(), lanes[0], lanes[1], i.flags());
+            break;
+        case lil::opcode_category::float_unary:
+            lane = b.fneg(lanes[0], i.flags());
+            break;
+        case lil::opcode_category::int_compare:
+            lane = b.icmp(i.int_pred(), lanes[0], lanes[1]);
+            break;
+        case lil::opcode_category::float_compare:
+            lane = b.fcmp(i.float_pred(), lanes[0], lanes[1], i.flags());
+            break;
+        case lil::opcode_category::cast:
+            lane = b.cast(i.op(), lanes[0], result->element());
+            break;
+        case lil::opcode_category::select:
+            lane = b.select(lanes[0], lanes[1], lanes[2]);
+            break;
+        default:
+            ALPINE_UNREACHABLE("not a scalarizable opcode");
+        }
+        r = b.insert_element(r, lane, index);
+    }
+    i.replace_all_uses_with(r);
+    i.erase_from_parent();
+}
+
+namespace {
+
+/// A mask's bits in memory as an integer of its store size.
+const lil::type* mask_carrier(lil::module& m, const lil::type* t) {
+    return m.types().integer(static_cast<u32>(8 * m.layout().store_size(t)));
+}
+
+bool is_mask(const lil::type* t) {
+    return t->is_vector() && t->element()->is_bool();
+}
+
+/// load <N x i1>: the packed bits, then one lane at a time.
+void legalize_mask_load(lil::module& m, lil::instruction& i) {
+    lil::builder b(m);
+    b.set_insert_point(&i);
+    b.set_location(i.location());
+    const lil::type* t = i.ty();
+    const lil::type* carrier = mask_carrier(m, t);
+    lil::value* bits = b.load(carrier, i.operand(0), 1, i.flags());
+    lil::value* r = m.get_poison(t);
+    for (u64 n = 0; n < t->count(); ++n) {
+        lil::value* shifted =
+            n == 0 ? bits : b.binary(lil::opcode::lshr, bits, m.get_int(carrier, n));
+        lil::value* lane = b.cast(lil::opcode::trunc, shifted, m.types().i1());
+        r = b.insert_element(r, lane, m.get_int(m.types().i64(), n));
+    }
+    i.replace_all_uses_with(r);
+    i.erase_from_parent();
+}
+
+/// store <N x i1>: the lanes packed into bits, then one integer store.
+void legalize_mask_store(lil::module& m, lil::instruction& i) {
+    lil::builder b(m);
+    b.set_insert_point(&i);
+    b.set_location(i.location());
+    const lil::type* t = i.operand(0)->ty();
+    const lil::type* carrier = mask_carrier(m, t);
+    lil::value* bits = nullptr;
+    for (u64 n = 0; n < t->count(); ++n) {
+        lil::value* lane = b.extract_element(i.operand(0), m.get_int(m.types().i64(), n));
+        lil::value* x = b.cast(lil::opcode::zext, lane, carrier);
+        if (n != 0) {
+            x = b.binary(lil::opcode::shl, x, m.get_int(carrier, n));
+        }
+        bits = bits == nullptr ? x : b.binary(lil::opcode::or_, bits, x);
+    }
+    b.store(bits, i.operand(1), 1, i.flags());
+    i.erase_from_parent();
+}
+
+} // namespace
+
+usize legalize_mask_memory(lil::module& m) {
+    usize rewritten = 0;
+    for (lil::function* f : m.functions()) {
+        std::vector<lil::instruction*> loads;
+        std::vector<lil::instruction*> stores;
+        for (lil::basic_block& block : f->blocks()) {
+            for (lil::instruction& i : block.instructions()) {
+                if (i.op() == lil::opcode::load && is_mask(i.ty())) {
+                    loads.push_back(&i);
+                } else if (i.op() == lil::opcode::store && is_mask(i.operand(0)->ty())) {
+                    stores.push_back(&i);
+                }
+            }
+        }
+        for (lil::instruction* i : loads) {
+            legalize_mask_load(m, *i);
+        }
+        for (lil::instruction* i : stores) {
+            legalize_mask_store(m, *i);
+        }
+        rewritten += loads.size() + stores.size();
+    }
+    return rewritten;
+}
+
 } // namespace alpine::codegen

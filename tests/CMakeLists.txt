@@ -79,7 +79,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
   # C ABI cross-tests against the system C compiler, when there is one.
   find_program(ALPINE_TEST_CC NAMES cc gcc clang)
   if(ALPINE_TEST_CC)
-    foreach(abi_name IN ITEMS structs variadic cpu_has)
+    foreach(abi_name IN ITEMS structs variadic cpu_has vectors)
       foreach(level IN ITEMS O0 O1 O2)
         set(abi_test abi/${abi_name}_${level})
         set(opt_flag -${level})
@@ -156,7 +156,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endforeach()
     if(ALPINE_TEST_AARCH64_CC)
       # Static, so that qemu needs no AArch64 dynamic loader.
-      foreach(abi_name IN ITEMS structs variadic halves)
+      foreach(abi_name IN ITEMS structs variadic halves vectors)
         foreach(level IN ITEMS O0 O1 O2)
           set(opt_flag -${level})
           if(level STREQUAL "O0")

@@ -194,7 +194,8 @@ are split into lanes first (see below). Only SSE2 is assumed, the baseline of ev
 
 - **Registers:** 16-byte virtual registers in the xmm class. Both allocators spill them to
   16-byte slots and copy them with `movups`. Vector arguments and results use the float
-  argument registers (`xmm0` to `xmm7`) and `xmm0`, as the SysV ABI passes `__m128`.
+  argument registers (`xmm0` to `xmm7`) and `xmm0`, as the SysV ABI passes `__m128`; further
+  vector arguments go on the stack, 16 bytes each, 16-byte aligned.
 - **Native instructions:** loads and stores (`movups`, any alignment); integer `add`, `sub`,
   `and`, `or`, `xor` of every lane width; `mul` of 16-bit lanes (`pmullw`) and of 32-bit lanes
   (two `pmuludq` and shuffles); shifts of 16, 32 and 64-bit lanes by one constant amount
@@ -212,7 +213,9 @@ are split into lanes first (see below). Only SSE2 is assumed, the baseline of ev
 - **Legalization** (`x86::legalize_vectors`, before instruction selection): element-wise
   operations on these types that SSE2 lacks (division, multiplication of 8 and 64-bit lanes,
   shifts by varying amounts, other compares and conversions) become one scalar operation per lane
-  between `extractelement` and `insertelement`. `codegen::compile` therefore rewrites its module.
+  between `extractelement` and `insertelement`, and loads and stores of masks (one bit a lane in
+  memory) become an integer load or store and lane moves (`codegen::legalize_mask_memory`).
+  `codegen::compile` therefore rewrites its module.
 - **Other shapes** (`x86::scalarize_vectors`, before `legalize_vectors`): a vector of any other
   type, such as `<3 x i8>`, `<7 x i64>`, `<5 x i1>` or `<4 x f64>` without AVX2, becomes one
   scalar value per lane, and each instruction on it one scalar instruction per lane. Lane reads
@@ -309,15 +312,17 @@ O1 one above without the x86-specific steps: `aarch64::select_instructions`, the
 `aarch64::emit_object`.
 
 - Registers: MIR registers 1 to 31 are x0 to x30, 32 is sp, 33 the zero register, and 34 to 65
-  are v0 to v31 (class `aarch64::fpr_class`). x0 to x14 and v0 to v7 and v16 to v29 are
-  caller-saved; x19 to x28 and v8 to v15 callee-saved. x16 and x17 (v30 and v31) hold values
+  are v0 to v31 (class `aarch64::fpr_class` for floats, `aarch64::vec_class` for vectors). x0
+  to x14 and v0 to v7 and v16 to v29 are caller-saved; x19 to x28 and v8 to v15 callee-saved
+  (only their low 64 bits, so vectors are allocated only to the caller-saved v registers). x16 and x17 (v30 and v31) hold values
   from stack slots, x15 is frame lowering's scratch, and x18 (the platform register), x29 (the
   frame pointer) and x30 (the link register) are never allocated.
 - Calls follow AAPCS64 as Linux uses it: integers in x0 to x7 and floats in v0 to v7, counted
   separately; 128-bit integers in an even-odd register pair; homogeneous float aggregates of up
   to four members in consecutive v registers; other aggregates up to 16 bytes in one or two x
-  registers, and bigger ones by reference to a copy; results in x0 and x1, v0 to v3, or memory
-  that x8 points to. Variadic functions save x0 to x7 and q0 to q7, and `va_list` is the
+  registers, and bigger ones by reference to a copy; 128-bit vectors in one q register (or 16
+  bytes of the stack, 16-byte aligned); results in x0 and x1, v0 to v3, or memory that x8
+  points to. Variadic functions save x0 to x7 and q0 to q7, and `va_list` is the
   AAPCS64 `{ stack, gr_top, vr_top, gr_offs, vr_offs }`, which HIL's `@va_arg` reads.
 - Frames: `stp x29, x30, [sp, #-16]!` and `mov x29, sp`, then `sub sp` for the rest; callee-saved
   registers sit right below x29, and frame objects and outgoing arguments are addressed from
@@ -338,10 +343,27 @@ O1 one above without the x86-specific steps: `aarch64::select_instructions`, the
   bit, so no value is rounded twice the wrong way. Structs of up to four halves of one format
   are homogeneous aggregates (GCC 14 passes structs of `__bf16` in general registers instead,
   unlike Clang and AAPCS64).
+- Vectors use Advanced SIMD (NEON), which every AArch64 CPU has. The legal types are the same
+  128-bit ones as on x86-64 (`aarch64::is_legal_vector`), in q registers, with masks of 128/N
+  bits a lane; other shapes are split into lanes by the shared `codegen::scalarize_vectors`.
+  Selected directly: `add`, `sub`, `mul` (8 to 32-bit lanes), the logic operations, shifts by a
+  constant (`shl`, `ushr`, `sshr`) or by a vector (`ushl`/`sshl`, with the amount negated for
+  right shifts), every integer compare (`cmeq`, `cmgt`, `cmge`, `cmhi`, `cmhs`, swapping the
+  operands or inverting), float arithmetic and every float predicate (`fcmeq`, `fcmgt`,
+  `fcmge`; `one` and `ord` from two compares, the unordered predicates as the inverse of the
+  opposite ordered one), conversions between lanes of one width (`scvtf`, `ucvtf`, `fcvtzs`,
+  `fcvtzu`), masks widened and narrowed, `select` (`bsl`; without register allocation, whose
+  stack slots go through two scratch registers, `eor`/`and`/`eor`), lanes read and written at a
+  constant index (`umov`, `dup`, `ins`) or through a stack slot at a variable one, and
+  shuffles (`dup` of one lane, else one `ins` per lane that moves). Constants are `movi` for
+  zero, else `dup` and `ins` from general registers. `aarch64::legalize_vectors` splits
+  division, remainders, 64-bit multiplication and conversions that change the lane width into
+  lanes, and both backends load and store masks (one bit a lane in memory) through
+  `codegen::legalize_mask_memory`.
 - `aarch64::linux_runtime` provides `_start` and the same `alpine_rt_*` system call wrappers as
   on x86-64, through `svc #0`.
 
-Not yet: vectors stay scalarized (one value per lane), f128 is reported as unsupported, there
+Not yet: f128 is reported as unsupported, there
 is no AArch64-specific peephole pass, scheduler or outliner, and executables are static only (the
 linker refuses shared libraries for AArch64).
 

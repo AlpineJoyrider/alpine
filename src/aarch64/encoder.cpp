@@ -45,6 +45,7 @@ public:
         }
         auto o = static_cast<op>(i.op);
         auto c = static_cast<u32>(i.cond);
+        u32 lanes = c & 3; // the lane size of vector instructions
         switch (o) {
         case op::mov:
             return mov(i);
@@ -224,6 +225,129 @@ public:
             return {};
         case op::brk:
             emit(0xD4200000 | static_cast<u32>(i.ops[0].imm & 0xffff) << 5);
+            return {};
+        case op::vadd:
+        case op::vsub:
+        case op::vmul:
+        case op::vushl:
+        case op::vsshl:
+        case op::vcmeq:
+        case op::vcmgt:
+        case op::vcmge:
+        case op::vcmhi:
+        case op::vcmhs: {
+            u32 base = o == op::vadd    ? 0x4E208400
+                       : o == op::vsub  ? 0x6E208400
+                       : o == op::vmul  ? 0x4E209C00
+                       : o == op::vushl ? 0x6E204400
+                       : o == op::vsshl ? 0x4E204400
+                       : o == op::vcmeq ? 0x6E208C00
+                       : o == op::vcmgt ? 0x4E203400
+                       : o == op::vcmge ? 0x4E203C00
+                       : o == op::vcmhi ? 0x6E203400
+                                        : 0x6E203C00;
+            emit(base | lanes << 22 | r(i.ops[2]) << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vand:
+        case op::vorr:
+        case op::veor:
+        case op::vbsl: {
+            u32 base = o == op::vand   ? 0x4E201C00
+                       : o == op::vorr ? 0x4EA01C00
+                       : o == op::veor ? 0x6E201C00
+                                       : 0x6E601C00;
+            emit(base | r(i.ops[2]) << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vnot:
+            emit(0x6E205800 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        case op::vneg:
+            emit(0x6E20B800 | lanes << 22 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        case op::vshl:
+        case op::vushr:
+        case op::vsshr: {
+            // immh:immb is the lane width plus the amount for shl, twice the width minus it
+            // for right shifts.
+            u32 width = 8u << lanes;
+            auto amount = static_cast<u32>(i.ops[2].imm);
+            if (o == op::vshl ? amount >= width : amount == 0 || amount > width) {
+                return fail("vector shift amount out of range");
+            }
+            u32 field = o == op::vshl ? width + amount : 2 * width - amount;
+            u32 base = o == op::vshl ? 0x4F005400 : o == op::vushr ? 0x6F000400 : 0x4F000400;
+            emit(base | field << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vfadd:
+        case op::vfsub:
+        case op::vfmul:
+        case op::vfdiv:
+        case op::vfcmeq:
+        case op::vfcmge:
+        case op::vfcmgt: {
+            u32 base = o == op::vfadd    ? 0x4E20D400
+                       : o == op::vfsub  ? 0x4EA0D400
+                       : o == op::vfmul  ? 0x6E20DC00
+                       : o == op::vfdiv  ? 0x6E20FC00
+                       : o == op::vfcmeq ? 0x4E20E400
+                       : o == op::vfcmge ? 0x6E20E400
+                                         : 0x6EA0E400;
+            emit(base | (lanes & 1) << 22 | r(i.ops[2]) << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vfneg:
+        case op::vscvtf:
+        case op::vucvtf:
+        case op::vfcvtzs:
+        case op::vfcvtzu: {
+            u32 base = o == op::vfneg     ? 0x6EA0F800
+                       : o == op::vscvtf  ? 0x4E21D800
+                       : o == op::vucvtf  ? 0x6E21D800
+                       : o == op::vfcvtzs ? 0x4EA1B800
+                                          : 0x6EA1B800;
+            emit(base | (lanes & 1) << 22 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vdup:
+            emit(0x4E000C00 | (1u << lanes) << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        case op::vins: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit(0x4E001C00 | imm5 << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vinsel: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            auto from = static_cast<u32>(i.ops[3].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit(0x6E000400 | imm5 << 16 | (from << lanes) << 11 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vumov: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit((lanes == 3 ? 0x4E003C00u : 0x0E003C00u) | imm5 << 16 | r(i.ops[1]) << 5 |
+                 r(i.ops[0]));
+            return {};
+        }
+        case op::vduplane: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit(0x4E000400 | imm5 << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vdupel: {
+            auto lane = static_cast<u32>(i.ops[2].imm);
+            u32 imm5 = lane << (lanes + 1) | 1u << lanes;
+            emit(0x5E000400 | imm5 << 16 | r(i.ops[1]) << 5 | r(i.ops[0]));
+            return {};
+        }
+        case op::vmovi0:
+            emit(0x6F00E400 | r(i.ops[0]));
             return {};
         case op::mrs:
             emit(0xD5300000 | static_cast<u32>(i.ops[1].imm & 0x7fff) << 5 | r(i.ops[0]));

@@ -49,6 +49,7 @@ add_library(alpine
   src/aarch64/aarch64.cpp
   src/aarch64/encoder.cpp
   src/aarch64/isel.cpp
+  src/aarch64/legalize.cpp
   src/aarch64/lowering.cpp
   src/mir/mir.cpp
   src/mir/regalloc.cpp

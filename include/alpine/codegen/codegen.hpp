@@ -39,6 +39,16 @@ struct vector_rules {
 /// to or from functions other modules can call. Returns the number of instructions rewritten.
 std::expected<usize, std::string> scalarize_vectors(lil::module& m, const vector_rules& rules);
 
+/// Rewrites one element-wise instruction on vectors (arithmetic, a compare, a cast or a
+/// select) into one scalar instruction per lane, between extractelement and insertelement,
+/// for a backend with no instruction for it.
+void scalarize_lanes(lil::module& m, lil::instruction& i);
+
+/// Rewrites loads and stores of masks (vectors of i1, which memory holds one bit a lane, as
+/// many bytes as it takes) into an integer load or store and one lane at a time, for a
+/// backend whose registers hold masks with wider lanes. Returns the number rewritten.
+usize legalize_mask_memory(lil::module& m);
+
 /// Rewrites m for safety=full: a shadow-memory check before every load and store whose
 /// address may be invalid, and calls to malloc, calloc, realloc and free sent to the memory
 /// runtime (alpine_rt_malloc and so on). Returns the number of accesses checked.

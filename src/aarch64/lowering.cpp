@@ -37,18 +37,29 @@ constexpr std::array<reg, 30> allocatable_fpr = {
     v(18), v(19), v(20), v(21), v(22), v(23), v(24), v(25), v(26), v(27),
     v(28), v(29), v(8),  v(9),  v(10), v(11), v(12), v(13), v(14), v(15)};
 
+// Vectors only get the caller-saved v registers: v8 to v15 keep only their low halves across
+// calls.
+constexpr std::array<reg, 22> allocatable_vec = {
+    v(0),  v(1),  v(2),  v(3),  v(4),  v(5),  v(6),  v(7),  v(16), v(17), v(18),
+    v(19), v(20), v(21), v(22), v(23), v(24), v(25), v(26), v(27), v(28), v(29)};
+
 constexpr std::array<reg, 2> scratch_gpr = {ip0, ip1};
 constexpr std::array<reg, 2> scratch_fpr = {v(30), v(31)};
+// The other order, so that an instruction that reads one float and one vector from stack
+// slots gets two different registers.
+constexpr std::array<reg, 2> scratch_vec = {v(31), v(30)};
 
 class aarch64_registers final : public mir::register_target {
 public:
     [[nodiscard]] std::span<const reg> allocatable(u8 reg_class) const override {
-        return reg_class == fpr_class ? std::span<const reg>(allocatable_fpr)
-                                      : std::span<const reg>(allocatable_gpr);
+        return reg_class == fpr_class   ? std::span<const reg>(allocatable_fpr)
+               : reg_class == vec_class ? std::span<const reg>(allocatable_vec)
+                                        : std::span<const reg>(allocatable_gpr);
     }
     [[nodiscard]] std::span<const reg> scratch(u8 reg_class) const override {
-        return reg_class == fpr_class ? std::span<const reg>(scratch_fpr)
-                                      : std::span<const reg>(scratch_gpr);
+        return reg_class == fpr_class   ? std::span<const reg>(scratch_fpr)
+               : reg_class == vec_class ? std::span<const reg>(scratch_vec)
+                                        : std::span<const reg>(scratch_gpr);
     }
     [[nodiscard]] bool callee_saved(reg r) const override {
         return (r >= x(19) && r <= x(28)) || (r >= v(8) && r <= v(15));
@@ -65,7 +76,12 @@ public:
             i.ops[0].kind != operand_kind::reg_ref || i.ops[1].kind != operand_kind::reg_ref) {
             return false;
         }
-        return holds_fpr(f, i.ops[0].r) == holds_fpr(f, i.ops[1].r);
+        reg a = i.ops[0].r;
+        reg b = i.ops[1].r;
+        if (mir::is_virtual(a) && mir::is_virtual(b) && f.vreg_class(a) != f.vreg_class(b)) {
+            return false; // a float to or from a vector: the two cannot share a register
+        }
+        return holds_fpr(f, a) == holds_fpr(f, b);
     }
     [[nodiscard]] bool removable_copy(const mir::instr& i) const override {
         return i.ops[0].size == i.ops[1].size;
@@ -171,8 +187,8 @@ const mir::register_target& registers() {
 std::expected<usize, std::string> scalarize_vectors(lil::module& m) {
     codegen::vector_rules rules{
         "AArch64",
-        [](const lil::type*) { return false; },
-        [](const lil::type*) { return false; },
+        [](const lil::type* t) { return is_legal_vector(t); },
+        [](const lil::type* t) { return is_legal_vector(t); },
     };
     return codegen::scalarize_vectors(m, rules);
 }
@@ -379,6 +395,7 @@ std::expected<obj::object_file, std::string> compile(lil::module& m,
     if (auto scalarized = scalarize_vectors(m); !scalarized) {
         return std::unexpected(scalarized.error());
     }
+    legalize_vectors(m);
     auto machine = select_instructions(m, options);
     if (!machine) {
         return std::unexpected(machine.error());

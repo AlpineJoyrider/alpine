@@ -48,6 +48,10 @@ operand d64(mir::reg r) {
 operand d32(mir::reg r) {
     return operand::def_reg(r, 4);
 }
+/// A whole 128-bit vector register (q).
+operand q(u8 n) {
+    return operand::use_reg(v(n), 16);
+}
 operand imm(i64 v) {
     return operand::immediate(v, 8);
 }
@@ -327,6 +331,120 @@ ALPINE_TEST(aarch64_encoder, instructions) {
     CHECK_EQ(words_of(make(op::mrs, {d64(x(17)), imm(id_aa64pfr0_el1)})), words({0xd5380411}));
     // nop
     CHECK_EQ(words_of(make(op::nop, {})), words({0xd503201f}));
+}
+
+// Advanced SIMD forms, against the GNU assembler.
+ALPINE_TEST(aarch64_encoder, vectors) {
+    // add v1.16b, v2.16b, v3.16b
+    CHECK_EQ(words_of(make_lanes(op::vadd, 1, {q(1), q(2), q(3)})), words({0x4e238441}));
+    // add v1.8h, v2.8h, v3.8h
+    CHECK_EQ(words_of(make_lanes(op::vadd, 2, {q(1), q(2), q(3)})), words({0x4e638441}));
+    // add v1.4s, v2.4s, v3.4s
+    CHECK_EQ(words_of(make_lanes(op::vadd, 4, {q(1), q(2), q(3)})), words({0x4ea38441}));
+    // add v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vadd, 8, {q(1), q(2), q(3)})), words({0x4ee38441}));
+    // sub v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vsub, 8, {q(1), q(2), q(3)})), words({0x6ee38441}));
+    // mul v1.8h, v2.8h, v3.8h
+    CHECK_EQ(words_of(make_lanes(op::vmul, 2, {q(1), q(2), q(3)})), words({0x4e639c41}));
+    // and v1.16b, v2.16b, v3.16b
+    CHECK_EQ(words_of(make_lanes(op::vand, 1, {q(1), q(2), q(3)})), words({0x4e231c41}));
+    // orr v1.16b, v2.16b, v3.16b
+    CHECK_EQ(words_of(make_lanes(op::vorr, 1, {q(1), q(2), q(3)})), words({0x4ea31c41}));
+    // eor v1.16b, v2.16b, v3.16b
+    CHECK_EQ(words_of(make_lanes(op::veor, 1, {q(1), q(2), q(3)})), words({0x6e231c41}));
+    // bsl v1.16b, v2.16b, v3.16b
+    CHECK_EQ(words_of(make_lanes(op::vbsl, 1, {q(1), q(2), q(3)})), words({0x6e631c41}));
+    // mvn v1.16b, v2.16b
+    CHECK_EQ(words_of(make_lanes(op::vnot, 1, {q(1), q(2)})), words({0x6e205841}));
+    // neg v1.4s, v2.4s
+    CHECK_EQ(words_of(make_lanes(op::vneg, 4, {q(1), q(2)})), words({0x6ea0b841}));
+    // shl v1.4s, v2.4s, #5
+    CHECK_EQ(words_of(make_lanes(op::vshl, 4, {q(1), q(2), imm(5)})), words({0x4f255441}));
+    // shl v1.2d, v2.2d, #63
+    CHECK_EQ(words_of(make_lanes(op::vshl, 8, {q(1), q(2), imm(63)})), words({0x4f7f5441}));
+    // ushr v1.8h, v2.8h, #3
+    CHECK_EQ(words_of(make_lanes(op::vushr, 2, {q(1), q(2), imm(3)})), words({0x6f1d0441}));
+    // sshr v1.16b, v2.16b, #7
+    CHECK_EQ(words_of(make_lanes(op::vsshr, 1, {q(1), q(2), imm(7)})), words({0x4f090441}));
+    // sshr v1.2d, v2.2d, #1
+    CHECK_EQ(words_of(make_lanes(op::vsshr, 8, {q(1), q(2), imm(1)})), words({0x4f7f0441}));
+    // ushl v1.4s, v2.4s, v3.4s
+    CHECK_EQ(words_of(make_lanes(op::vushl, 4, {q(1), q(2), q(3)})), words({0x6ea34441}));
+    // sshl v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vsshl, 8, {q(1), q(2), q(3)})), words({0x4ee34441}));
+    // cmeq v1.4s, v2.4s, v3.4s
+    CHECK_EQ(words_of(make_lanes(op::vcmeq, 4, {q(1), q(2), q(3)})), words({0x6ea38c41}));
+    // cmgt v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vcmgt, 8, {q(1), q(2), q(3)})), words({0x4ee33441}));
+    // cmge v1.16b, v2.16b, v3.16b
+    CHECK_EQ(words_of(make_lanes(op::vcmge, 1, {q(1), q(2), q(3)})), words({0x4e233c41}));
+    // cmhi v1.8h, v2.8h, v3.8h
+    CHECK_EQ(words_of(make_lanes(op::vcmhi, 2, {q(1), q(2), q(3)})), words({0x6e633441}));
+    // cmhs v1.4s, v2.4s, v3.4s
+    CHECK_EQ(words_of(make_lanes(op::vcmhs, 4, {q(1), q(2), q(3)})), words({0x6ea33c41}));
+    // fadd v1.4s, v2.4s, v3.4s
+    CHECK_EQ(words_of(make_lanes(op::vfadd, 4, {q(1), q(2), q(3)})), words({0x4e23d441}));
+    // fadd v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vfadd, 8, {q(1), q(2), q(3)})), words({0x4e63d441}));
+    // fsub v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vfsub, 8, {q(1), q(2), q(3)})), words({0x4ee3d441}));
+    // fmul v1.4s, v2.4s, v3.4s
+    CHECK_EQ(words_of(make_lanes(op::vfmul, 4, {q(1), q(2), q(3)})), words({0x6e23dc41}));
+    // fdiv v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vfdiv, 8, {q(1), q(2), q(3)})), words({0x6e63fc41}));
+    // fneg v1.4s, v2.4s
+    CHECK_EQ(words_of(make_lanes(op::vfneg, 4, {q(1), q(2)})), words({0x6ea0f841}));
+    // fcmeq v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vfcmeq, 8, {q(1), q(2), q(3)})), words({0x4e63e441}));
+    // fcmge v1.4s, v2.4s, v3.4s
+    CHECK_EQ(words_of(make_lanes(op::vfcmge, 4, {q(1), q(2), q(3)})), words({0x6e23e441}));
+    // fcmgt v1.2d, v2.2d, v3.2d
+    CHECK_EQ(words_of(make_lanes(op::vfcmgt, 8, {q(1), q(2), q(3)})), words({0x6ee3e441}));
+    // scvtf v1.4s, v2.4s
+    CHECK_EQ(words_of(make_lanes(op::vscvtf, 4, {q(1), q(2)})), words({0x4e21d841}));
+    // ucvtf v1.2d, v2.2d
+    CHECK_EQ(words_of(make_lanes(op::vucvtf, 8, {q(1), q(2)})), words({0x6e61d841}));
+    // fcvtzs v1.2d, v2.2d
+    CHECK_EQ(words_of(make_lanes(op::vfcvtzs, 8, {q(1), q(2)})), words({0x4ee1b841}));
+    // fcvtzu v1.4s, v2.4s
+    CHECK_EQ(words_of(make_lanes(op::vfcvtzu, 4, {q(1), q(2)})), words({0x6ea1b841}));
+    // dup v1.16b, w2
+    CHECK_EQ(words_of(make_lanes(op::vdup, 1, {q(1), u32r(x(2))})), words({0x4e010c41}));
+    // dup v1.2d, x2
+    CHECK_EQ(words_of(make_lanes(op::vdup, 8, {q(1), u64r(x(2))})), words({0x4e080c41}));
+    // mov v1.s[3], w2
+    CHECK_EQ(words_of(make_lanes(op::vins, 4, {q(1), u32r(x(2)), imm(3)})), words({0x4e1c1c41}));
+    // mov v1.d[1], x2
+    CHECK_EQ(words_of(make_lanes(op::vins, 8, {q(1), u64r(x(2)), imm(1)})), words({0x4e181c41}));
+    // mov v1.b[9], w2
+    CHECK_EQ(words_of(make_lanes(op::vins, 1, {q(1), u32r(x(2)), imm(9)})), words({0x4e131c41}));
+    // mov v1.h[5], v2.h[2]
+    CHECK_EQ(words_of(make_lanes(op::vinsel, 2, {q(1), q(2), imm(5), imm(2)})),
+             words({0x6e162441}));
+    // mov v1.d[0], v2.d[1]
+    CHECK_EQ(words_of(make_lanes(op::vinsel, 8, {q(1), q(2), imm(0), imm(1)})),
+             words({0x6e084441}));
+    // umov w1, v2.b[15]
+    CHECK_EQ(words_of(make_lanes(op::vumov, 1, {d32(x(1)), q(2), imm(15)})), words({0x0e1f3c41}));
+    // umov w1, v2.h[3]
+    CHECK_EQ(words_of(make_lanes(op::vumov, 2, {d32(x(1)), q(2), imm(3)})), words({0x0e0e3c41}));
+    // mov w1, v2.s[2]
+    CHECK_EQ(words_of(make_lanes(op::vumov, 4, {d32(x(1)), q(2), imm(2)})), words({0x0e143c41}));
+    // mov x1, v2.d[1]
+    CHECK_EQ(words_of(make_lanes(op::vumov, 8, {d64(x(1)), q(2), imm(1)})), words({0x4e183c41}));
+    // mov s1, v2.s[3]
+    CHECK_EQ(words_of(make_lanes(op::vdupel, 4, {d32(v(1)), q(2), imm(3)})), words({0x5e1c0441}));
+    // mov d1, v2.d[1]
+    CHECK_EQ(words_of(make_lanes(op::vdupel, 8, {d64(v(1)), q(2), imm(1)})), words({0x5e180441}));
+    // dup v1.4s, v2.s[3]
+    CHECK_EQ(words_of(make_lanes(op::vduplane, 4, {q(1), q(2), imm(3)})), words({0x4e1c0441}));
+    // dup v1.16b, v2.b[9]
+    CHECK_EQ(words_of(make_lanes(op::vduplane, 1, {q(1), q(2), imm(9)})), words({0x4e130441}));
+    // dup v1.2d, v2.d[1]
+    CHECK_EQ(words_of(make_lanes(op::vduplane, 8, {q(1), q(2), imm(1)})), words({0x4e180441}));
+    // movi v1.2d, #0
+    CHECK_EQ(words_of(make_lanes(op::vmovi0, 8, {q(1)})), words({0x6f00e401}));
 }
 
 ALPINE_TEST(aarch64_encoder, logical_immediates) {

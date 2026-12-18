@@ -1,7 +1,9 @@
 // Instruction selection for AArch64: LIL to MIR with virtual registers.
 //
 // Values live in 64-bit virtual registers: general-purpose ones for integers and pointers,
-// and the floating-point class for f32 and f64. As in the x86-64 backend, the bits of a
+// and the floating-point class for f16, bf16, f32 and f64. Legal vectors (128 bits; see
+// is_legal_vector) live in 16-byte virtual registers of the vector class, and are passed
+// and returned in v registers. As in the x86-64 backend, the bits of a
 // register above a value's width are undefined, and instructions that care (division, right
 // shifts, comparisons, extensions) extend first. Integers of 65 to 128 bits live in two
 // registers, the low and the high 64 bits. Structs and arrays are the address of a read-only
@@ -43,6 +45,9 @@ operand use(reg r, u8 size = 8) {
 }
 operand def(reg r, u8 size = 8) {
     return operand::def_reg(r, size);
+}
+operand use_def(reg r, u8 size = 8) {
+    return operand::use_def_reg(r, size);
 }
 operand imm(i64 v) {
     return operand::immediate(v, 8);
@@ -87,6 +92,12 @@ bool is_wide(const lil::type* t) {
 /// The size of a float value in bytes.
 u8 float_size(const lil::type* t) {
     return static_cast<u8>(t->scalar_bits() / 8);
+}
+
+/// The bytes of the register a scalar or vector value moves in: 16 for a vector, a float's
+/// size, else 8.
+u8 register_size(const lil::type* t) {
+    return t->is_vector() ? 16 : is_hw_float(t) ? float_size(t) : 8;
 }
 
 /// Leaves the backend can pass: integers up to 128 bits, pointers, f32 and f64.
@@ -212,6 +223,15 @@ public:
             }
             return on_stack(p, 8, 8);
         }
+        if (t->is_vector()) { // a 128-bit short vector: one q register
+            if (nsrn_ < 8) {
+                p.regs.push_back(float_argument_registers[nsrn_++]);
+                p.offsets.push_back(0);
+                p.sizes.push_back(16);
+                return p;
+            }
+            return on_stack(p, 16, 16);
+        }
         if (!t->is_aggregate()) {
             if (ngrn_ < 8) {
                 add_gpr(p, 0, 8);
@@ -302,7 +322,8 @@ placement place_result(const lil::type* t, const lil::data_layout& layout) {
 
 class selector {
 public:
-    selector(const lil::module& m, mir::module& out) : module_(m), out_(out) {}
+    selector(const lil::module& m, mir::module& out, const compile_options& options)
+        : module_(m), out_(out), options_(options) {}
 
     std::expected<void, std::string> run() {
         for (const lil::function* f : module_.functions()) {
@@ -325,15 +346,23 @@ private:
     void emit(mir::instr i) { fn_->blocks()[block_].instrs.push_back(std::move(i)); }
     reg fresh() { return fn_->new_vreg(8); }
     reg fresh_fpr() { return fn_->new_vreg(8, fpr_class); }
-    reg fresh_for(const lil::type* t) { return is_hw_float(t) ? fresh_fpr() : fresh(); }
+    reg fresh_vector() { return fn_->new_vreg(16, vec_class); }
+    reg fresh_for(const lil::type* t) {
+        return t->is_vector() ? fresh_vector() : is_hw_float(t) ? fresh_fpr() : fresh();
+    }
     [[nodiscard]] bool fpr_reg(reg r) const { return holds_fpr(*fn_, r); }
+    [[nodiscard]] bool vector_reg(reg r) const { return holds_vector(*fn_, r); }
 
-    /// Copies src to dst; between register classes the bits move with fmov.
+    /// Copies src to dst; between register classes the bits move with fmov. Vectors move
+    /// whole, whatever size says.
     void move(reg dst, reg src, u8 size = 8) {
+        if (vector_reg(dst) || vector_reg(src)) {
+            size = 16;
+        }
         emit(make(op::mov, {def(dst, size), use(src, size)}));
     }
     reg copy(reg src) {
-        reg r = fpr_reg(src) ? fresh_fpr() : fresh();
+        reg r = vector_reg(src) ? fresh_vector() : fpr_reg(src) ? fresh_fpr() : fresh();
         move(r, src);
         return r;
     }
@@ -345,7 +374,7 @@ private:
 
     std::expected<void, std::string> check_type(const lil::type* t) {
         if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_hw_float(t) ||
-            (t->is_aggregate() && supported_leaves(t))) {
+            is_legal_vector(t) || (t->is_aggregate() && supported_leaves(t))) {
             return {};
         }
         return fail("the AArch64 backend does not support " + t->to_string() + " values yet");
@@ -368,6 +397,9 @@ private:
             if (v->ty()->is_aggregate()) {
                 return aggregate_slot(v->ty()); // poison: any bytes will do
             }
+            if (v->ty()->is_vector()) {
+                return vector_constant(std::array<u8, 16>{}); // poison: any bits will do
+            }
             reg r = constant(0);
             if (is_hw_float(v->ty())) {
                 reg f = fresh_fpr();
@@ -376,6 +408,8 @@ private:
             }
             return r;
         }
+        case lil::value_kind::constant_vector:
+            return vector_constant(vector_bytes(static_cast<const lil::constant_vector*>(v)));
         case lil::value_kind::global_variable:
         case lil::value_kind::function: {
             reg r = fresh();
@@ -522,6 +556,585 @@ private:
         store_bytes(base, offset + static_cast<i64>(first), size - first, rest);
     }
 
+    // ---- Vectors (Advanced SIMD) -------------------------------------------------------------
+    //
+    // A legal vector lives in a q register (a 16-byte virtual register of the vector class).
+    // A vector of N i1 lanes is a mask: N lanes of 128/N bits, all ones for true, which is
+    // what the compares produce. Lanes are numbered from the low end, as in memory.
+    // legalize_vectors has already split what has no instruction here into lanes.
+
+    static bool involves_vector(const lil::instruction& i) {
+        if (i.ty()->is_vector()) {
+            return true;
+        }
+        for (usize n = 0; n < i.operand_count(); ++n) {
+            if (i.operand(n)->ty()->is_vector()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The bytes of a constant vector; poison lanes are zero.
+    static std::array<u8, 16> vector_bytes(const lil::constant_vector* c) {
+        u32 w = lane_bits(c->ty());
+        bool mask = c->ty()->element()->is_bool();
+        std::array<u8, 16> bytes{};
+        usize at = 0;
+        for (const lil::value* lane : c->elements()) {
+            u64 bits = 0;
+            if (lane->kind() == lil::value_kind::constant_int) {
+                const apint& v = static_cast<const lil::constant_int*>(lane)->get();
+                bits = mask ? (v.is_zero() ? 0 : ~u64{0}) : v.zext_or_trunc(64).low_u64();
+            } else if (lane->kind() == lil::value_kind::constant_float) {
+                bits = static_cast<const lil::constant_float*>(lane)->bits().low_u64();
+            }
+            for (u32 n = 0; n < w / 8 && at < bytes.size(); ++n) {
+                bytes[at++] = static_cast<u8>(bits >> (8 * n));
+            }
+        }
+        return bytes;
+    }
+
+    /// A vector register holding 16 constant bytes: movi for zero, else the low 64 bits in
+    /// both halves (dup), and the high ones inserted when they differ.
+    reg vector_constant(const std::array<u8, 16>& bytes) {
+        reg r = fresh_vector();
+        u64 low = 0;
+        u64 high = 0;
+        for (usize n = 0; n < 8; ++n) {
+            low |= u64{bytes[n]} << (8 * n);
+            high |= u64{bytes[n + 8]} << (8 * n);
+        }
+        if (low == 0 && high == 0) {
+            emit(make(op::vmovi0, {def(r, 16)}));
+            return r;
+        }
+        emit(make_lanes(op::vdup, 8, {def(r, 16), use(constant(low))}));
+        if (high != low) {
+            emit(make_lanes(op::vins, 8, {use_def(r, 16), use(constant(high)), imm(1)}));
+        }
+        return r;
+    }
+
+    /// A vector with every lane of lane_bytes bytes equal to the low bits of x.
+    reg splat(reg x, u32 lane_bytes) {
+        reg r = fresh_vector();
+        emit(make_lanes(op::vdup, lane_bytes, {def(r, 16), use(x, lane_bytes == 8 ? 8 : 4)}));
+        return r;
+    }
+
+    reg lanes2(op o, u32 lane_bytes, reg a) {
+        reg r = fresh_vector();
+        emit(make_lanes(o, lane_bytes, {def(r, 16), use(a, 16)}));
+        return r;
+    }
+    reg lanes3(op o, u32 lane_bytes, reg a, reg b) {
+        reg r = fresh_vector();
+        emit(make_lanes(o, lane_bytes, {def(r, 16), use(a, 16), use(b, 16)}));
+        return r;
+    }
+    reg lanes_shift(op o, u32 lane_bytes, reg a, u32 amount) {
+        reg r = fresh_vector();
+        emit(make_lanes(o, lane_bytes, {def(r, 16), use(a, 16), imm(amount)}));
+        return r;
+    }
+    reg vector_not(reg a) { return lanes2(op::vnot, 1, a); }
+    reg vector_or(reg a, reg b) { return lanes3(op::vorr, 1, a, b); }
+
+    /// The lanes of a where mask is set, else of b: bsl, which reads three registers, or
+    /// without register allocation (whose stack slots go through two scratch registers)
+    /// b ^ ((a ^ b) & mask).
+    reg blend(reg mask, reg a, reg b) {
+        if (!options_.optimize) {
+            reg differ = lanes3(op::veor, 1, a, b);
+            return lanes3(op::veor, 1, b, lanes3(op::vand, 1, differ, mask));
+        }
+        reg r = copy(mask);
+        emit(make_lanes(op::vbsl, 1, {use_def(r, 16), use(a, 16), use(b, 16)}));
+        return r;
+    }
+
+    /// The amount of a shift by the same constant in every lane, if it is below the lane width.
+    static std::optional<u32> splat_amount(const lil::value* v, u32 width) {
+        if (v->kind() != lil::value_kind::constant_vector) {
+            return std::nullopt;
+        }
+        const auto* c = static_cast<const lil::constant_vector*>(v);
+        const lil::value* first = c->element(0);
+        if (first->kind() != lil::value_kind::constant_int ||
+            !std::ranges::all_of(c->elements(), [&](const lil::value* e) { return e == first; })) {
+            return std::nullopt;
+        }
+        const apint& k = static_cast<const lil::constant_int*>(first)->get();
+        if (!k.ult(apint(k.width(), width))) {
+            return std::nullopt;
+        }
+        return static_cast<u32>(k.low_u64());
+    }
+
+    std::expected<void, std::string> select_vector(const lil::instruction& i) {
+        std::vector<reg> ops;
+        for (usize n = 0; n < i.operand_count(); ++n) {
+            const lil::value* v = i.operand(n);
+            // Lane indexes and shuffle masks are read where they are used, and a poison
+            // operand of a shuffle or an insert needs no register.
+            bool skip = (i.op() == lil::opcode::extractelement && n == 1) ||
+                        (i.op() == lil::opcode::insertelement && (n == 2 || n == 0)) ||
+                        (i.op() == lil::opcode::shufflevector &&
+                         (n == 2 || v->kind() == lil::value_kind::constant_poison));
+            if (skip) {
+                ops.push_back(mir::no_reg);
+                continue;
+            }
+            auto r = value_reg(v);
+            if (!r) {
+                return std::unexpected(r.error());
+            }
+            ops.push_back(*r);
+        }
+        const lil::type* t = i.ty();
+        switch (lil::category(i.op())) {
+        case lil::opcode_category::int_binary: {
+            u32 b = lane_bits(t) / 8;
+            switch (i.op()) {
+            case lil::opcode::add:
+                values_[&i] = lanes3(op::vadd, b, ops[0], ops[1]);
+                return {};
+            case lil::opcode::sub:
+                values_[&i] = lanes3(op::vsub, b, ops[0], ops[1]);
+                return {};
+            case lil::opcode::mul:
+                values_[&i] = lanes3(op::vmul, b, ops[0], ops[1]);
+                return {};
+            case lil::opcode::and_:
+                values_[&i] = lanes3(op::vand, 1, ops[0], ops[1]);
+                return {};
+            case lil::opcode::or_:
+                values_[&i] = lanes3(op::vorr, 1, ops[0], ops[1]);
+                return {};
+            case lil::opcode::xor_:
+                values_[&i] = lanes3(op::veor, 1, ops[0], ops[1]);
+                return {};
+            case lil::opcode::shl:
+            case lil::opcode::lshr:
+            case lil::opcode::ashr: {
+                bool left = i.op() == lil::opcode::shl;
+                bool arithmetic = i.op() == lil::opcode::ashr;
+                if (auto k = splat_amount(i.operand(1), 8 * b)) {
+                    values_[&i] =
+                        *k == 0 ? copy(ops[0])
+                        : left  ? lanes_shift(op::vshl, b, ops[0], *k)
+                                : lanes_shift(arithmetic ? op::vsshr : op::vushr, b, ops[0], *k);
+                    return {};
+                }
+                // ushl and sshl shift each lane by the signed low byte of the other's lane:
+                // right for a negative amount. Amounts past the width give poison anyway.
+                reg amount = left ? ops[1] : lanes2(op::vneg, b, ops[1]);
+                values_[&i] = lanes3(arithmetic ? op::vsshl : op::vushl, b, ops[0], amount);
+                return {};
+            }
+            default:
+                break;
+            }
+            break;
+        }
+        case lil::opcode_category::float_binary: {
+            u32 b = lane_bits(t) / 8;
+            op o = i.op() == lil::opcode::fadd   ? op::vfadd
+                   : i.op() == lil::opcode::fsub ? op::vfsub
+                   : i.op() == lil::opcode::fmul ? op::vfmul
+                                                 : op::vfdiv;
+            values_[&i] = lanes3(o, b, ops[0], ops[1]);
+            return {};
+        }
+        case lil::opcode_category::float_unary:
+            values_[&i] = lanes2(op::vfneg, lane_bits(t) / 8, ops[0]);
+            return {};
+        case lil::opcode_category::int_compare:
+            values_[&i] =
+                vector_icmp(i.int_pred(), lane_bits(i.operand(0)->ty()) / 8, ops[0], ops[1]);
+            return {};
+        case lil::opcode_category::float_compare:
+            values_[&i] =
+                vector_fcmp(i.float_pred(), lane_bits(i.operand(0)->ty()) / 8, ops[0], ops[1]);
+            return {};
+        case lil::opcode_category::cast:
+            return select_vector_cast(i, ops[0]);
+        case lil::opcode_category::select: {
+            reg mask = ops[0];
+            if (!i.operand(0)->ty()->is_vector()) {
+                // Every lane from one side: bit 0 of the condition, spread over all bits.
+                reg all = fresh();
+                emit(make(op::sbfx, {def(all), use(ops[0]), imm(0), imm(1)}));
+                mask = splat(all, 8);
+            }
+            values_[&i] = blend(mask, ops[1], ops[2]);
+            return {};
+        }
+        case lil::opcode_category::freeze:
+            values_[&i] = copy(ops[0]);
+            return {};
+        case lil::opcode_category::vector:
+            if (i.op() == lil::opcode::extractelement) {
+                return select_extract(i, ops[0]);
+            }
+            if (i.op() == lil::opcode::insertelement) {
+                return select_insert(i, ops[1]);
+            }
+            return select_shuffle(i, ops[0], ops[1]);
+        default:
+            break;
+        }
+        return fail("the AArch64 backend does not support '" +
+                    std::string(lil::opcode_name(i.op())) + "' on " + t->to_string() + " here");
+    }
+
+    reg vector_icmp(lil::int_predicate p, u32 b, reg x, reg y) {
+        using ip = lil::int_predicate;
+        switch (p) {
+        case ip::eq:
+            return lanes3(op::vcmeq, b, x, y);
+        case ip::ne:
+            return vector_not(lanes3(op::vcmeq, b, x, y));
+        case ip::sgt:
+            return lanes3(op::vcmgt, b, x, y);
+        case ip::sge:
+            return lanes3(op::vcmge, b, x, y);
+        case ip::slt:
+            return lanes3(op::vcmgt, b, y, x);
+        case ip::sle:
+            return lanes3(op::vcmge, b, y, x);
+        case ip::ugt:
+            return lanes3(op::vcmhi, b, x, y);
+        case ip::uge:
+            return lanes3(op::vcmhs, b, x, y);
+        case ip::ult:
+            return lanes3(op::vcmhi, b, y, x);
+        default: // ule
+            return lanes3(op::vcmhs, b, y, x);
+        }
+    }
+
+    /// fcmeq, fcmgt and fcmge are false for NaNs: the ordered predicates directly, and the
+    /// unordered ones as the inverse of the opposite ordered one.
+    reg vector_fcmp(lil::float_predicate p, u32 b, reg x, reg y) {
+        using fp = lil::float_predicate;
+        switch (p) {
+        case fp::oeq:
+            return lanes3(op::vfcmeq, b, x, y);
+        case fp::ogt:
+            return lanes3(op::vfcmgt, b, x, y);
+        case fp::oge:
+            return lanes3(op::vfcmge, b, x, y);
+        case fp::olt:
+            return lanes3(op::vfcmgt, b, y, x);
+        case fp::ole:
+            return lanes3(op::vfcmge, b, y, x);
+        case fp::one:
+            return vector_or(lanes3(op::vfcmgt, b, x, y), lanes3(op::vfcmgt, b, y, x));
+        case fp::ord:
+            return vector_or(lanes3(op::vfcmge, b, x, y), lanes3(op::vfcmgt, b, y, x));
+        case fp::ueq:
+            return vector_not(vector_fcmp(fp::one, b, x, y));
+        case fp::une:
+            return vector_not(vector_fcmp(fp::oeq, b, x, y));
+        case fp::ugt:
+            return vector_not(vector_fcmp(fp::ole, b, x, y));
+        case fp::uge:
+            return vector_not(vector_fcmp(fp::olt, b, x, y));
+        case fp::ult:
+            return vector_not(vector_fcmp(fp::oge, b, x, y));
+        case fp::ule:
+            return vector_not(vector_fcmp(fp::ogt, b, x, y));
+        default: // uno
+            return vector_not(vector_fcmp(fp::ord, b, x, y));
+        }
+    }
+
+    std::expected<void, std::string> select_vector_cast(const lil::instruction& i, reg v) {
+        const lil::type* from = i.operand(0)->ty();
+        const lil::type* to = i.ty();
+        if (!from->is_vector() || !to->is_vector()) {
+            return select_vector_bitcast(i, v);
+        }
+        u32 b = lane_bits(to) / 8;
+        switch (i.op()) {
+        case lil::opcode::bitcast:
+        case lil::opcode::sext: // a mask lane is already all ones or zeros
+            values_[&i] = copy(v);
+            return {};
+        case lil::opcode::sitofp:
+            values_[&i] = lanes2(op::vscvtf, b, v);
+            return {};
+        case lil::opcode::uitofp:
+            values_[&i] = lanes2(op::vucvtf, b, v);
+            return {};
+        case lil::opcode::fptosi:
+            values_[&i] = lanes2(op::vfcvtzs, b, v);
+            return {};
+        case lil::opcode::fptoui:
+            values_[&i] = lanes2(op::vfcvtzu, b, v);
+            return {};
+        case lil::opcode::zext:
+            values_[&i] = lanes_shift(op::vushr, b, v, 8 * b - 1);
+            return {};
+        case lil::opcode::trunc: {
+            // The low bit of each lane, spread over the lane.
+            reg up = lanes_shift(op::vshl, b, v, 8 * b - 1);
+            values_[&i] = lanes_shift(op::vsshr, b, up, 8 * b - 1);
+            return {};
+        }
+        default:
+            return fail("the AArch64 backend does not support '" +
+                        std::string(lil::opcode_name(i.op())) + "' from " + from->to_string() +
+                        " to " + to->to_string());
+        }
+    }
+
+    /// A bitcast between a 128-bit vector and an i128, through a stack slot.
+    std::expected<void, std::string> select_vector_bitcast(const lil::instruction& i, reg v) {
+        const lil::type* from = i.operand(0)->ty();
+        const lil::type* to = i.ty();
+        bool to_wide = from->is_vector() && !from->element()->is_bool() && is_wide(to) &&
+                       to->integer_width() == 128;
+        bool from_wide = to->is_vector() && !to->element()->is_bool() && is_wide(from) &&
+                         from->integer_width() == 128;
+        if (i.op() != lil::opcode::bitcast || (!to_wide && !from_wide)) {
+            return fail("the AArch64 backend does not support '" +
+                        std::string(lil::opcode_name(i.op())) + "' from " + from->to_string() +
+                        " to " + to->to_string());
+        }
+        reg slot = vector_slot();
+        if (to_wide) {
+            emit(make(op::str, {use(v, 16), mem(slot, 0, 16)}));
+            values_[&i] = load_bytes(slot, 0, 8);
+            high_[&i] = load_bytes(slot, 8, 8);
+            return {};
+        }
+        auto w = wide(i.operand(0));
+        if (!w) {
+            return std::unexpected(w.error());
+        }
+        store_bytes(slot, 0, 8, (*w)[0]);
+        store_bytes(slot, 8, 8, (*w)[1]);
+        reg r = fresh_vector();
+        emit(make(op::ldr, {def(r, 16), mem(slot, 0, 16)}));
+        values_[&i] = r;
+        return {};
+    }
+
+    /// A 16-byte stack slot and a register holding its address.
+    reg vector_slot() {
+        i32 frame = fn_->add_frame_object(16, 16);
+        mir::memory m;
+        m.frame = frame;
+        reg r = fresh();
+        emit(make(op::addr, {def(r), operand::mem_ref(m, 8)}));
+        return r;
+    }
+
+    /// The lane of a constant index, or nothing for a variable one. An index past the end
+    /// gives poison, so any lane will do: the index wraps.
+    static std::optional<u64> constant_lane(const lil::value* index, usize count) {
+        if (index->kind() == lil::value_kind::constant_int) {
+            return static_cast<const lil::constant_int*>(index)->get().low_u64() & (count - 1);
+        }
+        if (index->kind() == lil::value_kind::constant_poison) {
+            return 0;
+        }
+        return std::nullopt;
+    }
+
+    /// The address of lane index (wrapped into range) of a vector stored at base.
+    std::expected<reg, std::string> lane_address(reg base, const lil::value* index, usize count,
+                                                 u32 lane_bytes) {
+        auto k = value_reg(index);
+        if (!k) {
+            return k;
+        }
+        reg wrapped = fresh();
+        emit(make(op::and_, {def(wrapped), use(*k), imm(static_cast<i64>(count - 1))}));
+        reg offset = wrapped;
+        if (lane_bytes > 1) {
+            offset = fresh();
+            emit(make(op::lsl, {def(offset), use(wrapped),
+                                imm(std::countr_zero(static_cast<u32>(lane_bytes)))}));
+        }
+        reg address = fresh();
+        emit(make(op::add, {def(address), use(base), use(offset)}));
+        return address;
+    }
+
+    std::expected<void, std::string> select_extract(const lil::instruction& i, reg v) {
+        const lil::type* t = i.operand(0)->ty();
+        u32 b = lane_bits(t) / 8;
+        bool float_lane = t->element()->is_float();
+        std::optional<u64> lane = constant_lane(i.operand(1), t->count());
+        if (lane) {
+            reg r = float_lane ? fresh_fpr() : fresh();
+            op o = float_lane ? op::vdupel : op::vumov;
+            u8 size = float_lane || b == 8 ? static_cast<u8>(b) : 4;
+            emit(make_lanes(o, b, {def(r, size), use(v, 16), imm(static_cast<i64>(*lane))}));
+            values_[&i] = r;
+            return {};
+        }
+        // Through memory: the vector to a slot, then the lane back.
+        reg slot = vector_slot();
+        emit(make(op::str, {use(v, 16), mem(slot, 0, 16)}));
+        auto address = lane_address(slot, i.operand(1), t->count(), b);
+        if (!address) {
+            return std::unexpected(address.error());
+        }
+        if (float_lane) {
+            reg r = fresh_fpr();
+            emit(make(op::ldr, {def(r, static_cast<u8>(b)), mem(*address, 0, static_cast<u8>(b))}));
+            values_[&i] = r;
+        } else {
+            values_[&i] = load_bytes(*address, 0, b);
+        }
+        return {};
+    }
+
+    std::expected<void, std::string> select_insert(const lil::instruction& i, reg x) {
+        const lil::type* t = i.ty();
+        u32 b = lane_bits(t) / 8;
+        bool float_lane = t->element()->is_float();
+        if (t->element()->is_bool()) {
+            // An i1 becomes a whole mask lane: bit 0, spread over all bits.
+            reg all = fresh();
+            emit(make(op::sbfx, {def(all), use(x), imm(0), imm(1)}));
+            x = all;
+        }
+        std::optional<u64> lane = constant_lane(i.operand(2), t->count());
+        bool into_poison = i.operand(0)->kind() == lil::value_kind::constant_poison;
+        if (into_poison && lane) {
+            // The other lanes may hold anything: the value in every lane (a splat's start), or,
+            // for a float, its whole register.
+            if (float_lane) {
+                reg r = fresh_vector();
+                move(r, x, 16);
+                if (*lane != 0) {
+                    emit(make_lanes(
+                        op::vinsel, b,
+                        {use_def(r, 16), use(r, 16), imm(static_cast<i64>(*lane)), imm(0)}));
+                }
+                values_[&i] = r;
+            } else {
+                values_[&i] = splat(x, b);
+            }
+            return {};
+        }
+        auto base = value_reg(i.operand(0));
+        if (!base) {
+            return std::unexpected(base.error());
+        }
+        if (lane) {
+            reg r = copy(*base);
+            if (float_lane) {
+                emit(
+                    make_lanes(op::vinsel, b,
+                               {use_def(r, 16), use(x, 16), imm(static_cast<i64>(*lane)), imm(0)}));
+            } else {
+                emit(make_lanes(
+                    op::vins, b,
+                    {use_def(r, 16), use(x, b == 8 ? 8 : 4), imm(static_cast<i64>(*lane))}));
+            }
+            values_[&i] = r;
+            return {};
+        }
+        reg slot = vector_slot();
+        emit(make(op::str, {use(*base, 16), mem(slot, 0, 16)}));
+        auto address = lane_address(slot, i.operand(2), t->count(), b);
+        if (!address) {
+            return std::unexpected(address.error());
+        }
+        if (float_lane) {
+            emit(make(op::str, {use(x, static_cast<u8>(b)), mem(*address, 0, static_cast<u8>(b))}));
+        } else {
+            store_bytes(*address, 0, b, x);
+        }
+        reg r = fresh_vector();
+        emit(make(op::ldr, {def(r, 16), mem(slot, 0, 16)}));
+        values_[&i] = r;
+        return {};
+    }
+
+    /// One ins per lane that does not already sit in place, into a copy of the operand that
+    /// has the most lanes in place.
+    std::expected<void, std::string> select_shuffle(const lil::instruction& i, reg a, reg b) {
+        const lil::type* t = i.ty();
+        auto count = static_cast<i64>(t->count());
+        if (static_cast<i64>(i.operand(0)->ty()->count()) != count) {
+            return fail("the AArch64 backend does not support shuffles that change the lane "
+                        "count of " +
+                        t->to_string());
+        }
+        u32 bytes = lane_bits(t) / 8;
+        const lil::value* m = i.operand(2);
+        std::vector<i64> mask;
+        for (i64 n = 0; n < count; ++n) {
+            const lil::value* lane =
+                m->kind() == lil::value_kind::constant_vector
+                    ? static_cast<const lil::constant_vector*>(m)->element(static_cast<usize>(n))
+                    : m;
+            mask.push_back(
+                lane->kind() == lil::value_kind::constant_int
+                    ? static_cast<i64>(static_cast<const lil::constant_int*>(lane)->get().low_u64())
+                    : -1);
+        }
+        i64 in_place_a = 0;
+        i64 in_place_b = 0;
+        for (i64 n = 0; n < count; ++n) {
+            in_place_a += mask[static_cast<usize>(n)] == n ? 1 : 0;
+            in_place_b += mask[static_cast<usize>(n)] == n + count ? 1 : 0;
+        }
+        // The same lane everywhere, as in a splat: one dup.
+        i64 first = -1;
+        bool same = true;
+        for (i64 k : mask) {
+            first = first < 0 ? k : first;
+            same = same && (k < 0 || k == first);
+        }
+        if (same && first >= 0 && (first < count ? a : b) != mir::no_reg) {
+            // An integer inserted into a poison vector is in every lane already.
+            const lil::value* source = i.operand(first < count ? 0 : 1);
+            if (source->kind() == lil::value_kind::instruction) {
+                const auto* insert = static_cast<const lil::instruction*>(source);
+                if (insert->op() == lil::opcode::insertelement &&
+                    insert->operand(0)->kind() == lil::value_kind::constant_poison &&
+                    !t->element()->is_float() &&
+                    constant_lane(insert->operand(2), t->count()) ==
+                        static_cast<u64>(first % count)) {
+                    values_[&i] = copy(first < count ? a : b);
+                    return {};
+                }
+            }
+            reg r = fresh_vector();
+            emit(make_lanes(op::vduplane, bytes,
+                            {def(r, 16), use(first < count ? a : b, 16), imm(first % count)}));
+            values_[&i] = r;
+            return {};
+        }
+        bool from_b = in_place_b > in_place_a && b != mir::no_reg;
+        reg start = from_b ? b : a;
+        reg r = start == mir::no_reg ? vector_constant(std::array<u8, 16>{}) : copy(start);
+        for (i64 n = 0; n < count; ++n) {
+            i64 k = mask[static_cast<usize>(n)];
+            if (k < 0 || k == n + (from_b ? count : 0)) {
+                continue; // poison, or in place already
+            }
+            reg source = k < count ? a : b;
+            if (source == mir::no_reg) {
+                continue; // a lane of a poison operand: anything will do
+            }
+            emit(make_lanes(op::vinsel, bytes,
+                            {use_def(r, 16), use(source, 16), imm(n), imm(k % count)}));
+        }
+        values_[&i] = r;
+        return {};
+    }
+
     // ---- Functions -------------------------------------------------------------------------
 
     std::expected<void, std::string> select_function(const lil::function& f) {
@@ -595,7 +1208,7 @@ private:
                 continue;
             }
             reg v = fresh_for(t);
-            u8 size = is_hw_float(t) ? float_size(t) : 8;
+            u8 size = register_size(t);
             if (p.how == placement::kind::registers) {
                 move(v, p.regs[0], size);
             } else {
@@ -667,9 +1280,14 @@ private:
                 return r;
             }
         }
-        for (usize n = 0; n < i.operand_count(); ++n) {
-            if (i.operand(n)->ty()->is_vector()) {
-                return fail("the AArch64 backend does not support vector operands yet");
+        if (involves_vector(i)) {
+            switch (lil::category(i.op())) {
+            case lil::opcode_category::memory:
+            case lil::opcode_category::call:
+            case lil::opcode_category::terminator:
+                break; // whole vectors move like scalars
+            default:
+                return select_vector(i);
             }
         }
         if (involves_wide(i)) {
@@ -1309,6 +1927,12 @@ private:
                 values_[&i] = r;
                 return {};
             }
+            if (i.ty()->is_vector()) {
+                reg r = fresh_vector();
+                emit(make(op::ldr, {def(r, 16), at(*p, 0, 16)}));
+                values_[&i] = r;
+                return {};
+            }
             auto size = static_cast<u8>(layout.store_size(i.ty()));
             if (is_hw_float(i.ty())) {
                 reg r = fresh_fpr();
@@ -1331,6 +1955,10 @@ private:
             }
             if (t->is_aggregate()) {
                 copy_bytes(*p, 0, *v, 0, layout.alloc_size(t));
+                return {};
+            }
+            if (t->is_vector()) {
+                emit(make(op::str, {use(*v, 16), at(*p, 0, 16)}));
                 return {};
             }
             auto size = static_cast<u8>(layout.store_size(t));
@@ -1558,7 +2186,7 @@ private:
                 }
                 continue;
             }
-            u8 size = is_hw_float(a.type) ? float_size(a.type) : 8;
+            u8 size = register_size(a.type);
             if (p.how == placement::kind::registers) {
                 to_register(p.regs[0], a.value, size);
             } else {
@@ -1598,6 +2226,10 @@ private:
                 }
             }
             values_[&i] = result_address;
+        } else if (i.ty()->is_vector()) {
+            reg r = fresh_vector();
+            move(r, v(0), 16);
+            values_[&i] = r;
         } else if (is_hw_float(i.ty())) {
             reg r = fresh_fpr();
             move(r, v(0), float_size(i.ty()));
@@ -1695,8 +2327,8 @@ private:
                     ret.implicit_uses.push_back(p.regs[n]);
                 }
             }
-        } else if (is_hw_float(t)) {
-            move(v(0), *val, float_size(t));
+        } else if (is_hw_float(t) || t->is_vector()) {
+            move(v(0), *val, register_size(t));
             ret.implicit_uses.push_back(v(0));
         } else {
             move(x(0), *val);
@@ -2234,6 +2866,7 @@ private:
 
     const lil::module& module_;
     mir::module& out_;
+    const compile_options& options_;
     mir::function* fn_ = nullptr;
     u32 block_ = 0;
     i32 trap_ = -1; ///< The function's trapping block, or -1 before it is needed.
@@ -2256,12 +2889,11 @@ private:
 
 std::expected<mir::module, std::string> select_instructions(const lil::module& m,
                                                             const compile_options& options) {
-    (void)options;
     if (m.target().arch != arch::aarch64) {
         return fail("the AArch64 backend cannot compile for " + m.target().to_string());
     }
     mir::module out;
-    selector s(m, out);
+    selector s(m, out, options);
     if (auto r = s.run(); !r) {
         return std::unexpected(r.error());
     }

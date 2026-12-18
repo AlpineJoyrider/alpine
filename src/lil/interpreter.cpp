@@ -436,7 +436,20 @@ std::expected<rt_value, std::string> interpreter::load(const type* t, u64 addres
                         std::to_string(required));
         }
         if (t->element()->is_bool()) {
-            return fail("the interpreter does not support loading " + t->to_string() + " yet");
+            // One bit a lane, from the low bit of the first byte; a poison byte makes its
+            // lanes poison.
+            const type* byte = module_.types().i8();
+            rt_value v = rt_value::of(apint::zero(1));
+            for (u64 n = 0; n < t->count(); ++n) {
+                auto b = load(byte, address + n / 8, 1);
+                if (!b) {
+                    return b;
+                }
+                bool bit = ((b->bits.low_u64() >> (n % 8)) & 1) != 0;
+                v.lanes.push_back(b->poison ? rt_value::poisoned(1)
+                                            : rt_value::of(apint(1, bit ? 1 : 0)));
+            }
+            return v;
         }
         u64 stride = layout.store_size(t->element());
         rt_value v = rt_value::of(apint::zero(1));
@@ -504,7 +517,25 @@ std::expected<void, std::string> interpreter::store(const type* t, const rt_valu
                         std::to_string(required));
         }
         if (t->element()->is_bool()) {
-            return fail("the interpreter does not support storing " + t->to_string() + " yet");
+            // One bit a lane; a poison lane makes its byte poison, and the bits past the last
+            // lane are zero.
+            if (auto a = find(address, layout.store_size(t), true); !a) {
+                return std::unexpected(a.error());
+            }
+            const type* byte = module_.types().i8();
+            for (u64 first = 0; first < t->count(); first += 8) {
+                u64 bits = 0;
+                bool poison = false;
+                for (u64 n = first; n < std::min<u64>(first + 8, t->count()); ++n) {
+                    poison = poison || v.lanes[n].poison;
+                    bits |= (v.lanes[n].bits.is_zero() ? u64{0} : u64{1}) << (n - first);
+                }
+                rt_value b = poison ? rt_value::poisoned(8) : rt_value::of(apint(8, bits));
+                if (auto r = store(byte, b, address + first / 8, 1); !r) {
+                    return r;
+                }
+            }
+            return {};
         }
         // Check the whole range first, so a failing store writes nothing.
         if (auto a = find(address, layout.store_size(t), true); !a) {

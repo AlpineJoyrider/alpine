@@ -491,6 +491,7 @@ int build_command(const std::vector<std::string>& args) {
             std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
             return 1;
         }
+        aarch64::legalize_vectors(*m);
         auto machine = aarch64::select_instructions(*m, a64);
         if (!machine) {
             std::fprintf(stderr, "alpine: %s\n", machine.error().c_str());

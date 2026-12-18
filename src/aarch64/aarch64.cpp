@@ -1,6 +1,7 @@
 #include "alpine/aarch64/aarch64.hpp"
 
 #include <array>
+#include <bit>
 #include <vector>
 
 namespace alpine::aarch64 {
@@ -55,6 +56,12 @@ mir::instr make_cond(op o, cond c, std::initializer_list<mir::operand> operands)
     return mir::instr{static_cast<u16>(o), static_cast<u8>(c), operands, {}, {}};
 }
 
+mir::instr make_lanes(op o, u32 lane_bytes, std::initializer_list<mir::operand> operands) {
+    mir::instr i = make(o, operands);
+    i.cond = static_cast<u8>(std::countr_zero(lane_bytes));
+    return i;
+}
+
 std::string print(const mir::module& m, const mir::function& f) {
     std::string out = "func " + f.name() + (f.is_global() ? " global" : "") + "\n";
     for (usize b = 0; b < f.blocks().size(); ++b) {
@@ -68,6 +75,12 @@ std::string print(const mir::module& m, const mir::function& f) {
                 text = "stp";
             } else if (o == op::ldp_post) {
                 text = "ldp";
+            }
+            if (text.starts_with("v")) {
+                // A vector instruction: its lanes, as in vadd.4s.
+                static constexpr std::array<std::string_view, 4> lanes = {".16b", ".8h", ".4s",
+                                                                          ".2d"};
+                text += lanes[i.cond & 3];
             }
             out += "    " + text;
             for (usize n = 0; n < i.ops.size(); ++n) {
