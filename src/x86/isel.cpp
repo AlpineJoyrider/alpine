@@ -50,10 +50,26 @@ u32 value_width(const lil::type* t) {
     return t->is_pointer() ? 64 : t->integer_width();
 }
 
-/// f32 and f64 live in SSE registers; other float formats need a soft-float runtime.
+/// f16, bf16, f32 and f64 live in SSE registers, a half in the low 16 bits (as the SysV ABI
+/// passes _Float16 and __bf16). Only f32 and f64 are computed with here: lower_float_operations
+/// has turned half arithmetic into f32 arithmetic and calls.
 bool is_sse_float(const lil::type* t) {
+    return t->is_float() && t->float_kind() != float_format::f128;
+}
+
+bool is_f128(const lil::type* t) {
+    return t->is_float() && t->float_kind() == float_format::f128;
+}
+
+/// Values held whole in an xmm (or ymm) register: legal vectors and f128 (which only moves
+/// here: its arithmetic is already calls to the float runtime).
+bool is_whole_xmm(const lil::type* t) {
+    return t->is_vector() || is_f128(t);
+}
+
+bool is_half(const lil::type* t) {
     return t->is_float() &&
-           (t->float_kind() == float_format::f32 || t->float_kind() == float_format::f64);
+           (t->float_kind() == float_format::f16 || t->float_kind() == float_format::bf16);
 }
 
 /// Integers of 65 to 128 bits live in two 64-bit registers: the low and the high half.
@@ -61,13 +77,15 @@ bool is_wide(const lil::type* t) {
     return t->is_integer() && t->integer_width() > 64 && t->integer_width() <= 128;
 }
 
-/// The size of an SSE value in bytes.
+/// The size of an SSE value's register move in bytes: 8 for f64, else 4 (a half moves with
+/// the 16 bits above it, which nothing reads).
 u8 float_size(const lil::type* t) {
-    return t->float_kind() == float_format::f32 ? 4 : 8;
+    return t->float_kind() == float_format::f64 ? 8 : 4;
 }
 
-/// SysV x86-64 classes of one eightbyte of an aggregate.
-enum class eightbyte : u8 { none, integer, sse };
+/// SysV x86-64 classes of one eightbyte of an aggregate. sseup is the upper half of the xmm
+/// register the eightbyte before it (sse) starts, as for an f128.
+enum class eightbyte : u8 { none, integer, sse, sseup };
 
 /// How the SysV x86-64 C ABI passes an aggregate: in memory, or one register per eightbyte.
 struct aggregate_class {
@@ -96,6 +114,16 @@ void classify(const lil::type* t, u64 offset, const lil::data_layout& layout, ag
         }
         return;
     }
+    if (is_f128(t)) {
+        for (u64 part : {offset / 8, offset / 8 + 1}) {
+            if (part < 2) {
+                eightbyte& e = c.parts[part];
+                eightbyte kind = part == offset / 8 ? eightbyte::sse : eightbyte::sseup;
+                e = e == eightbyte::integer ? e : e == eightbyte::none ? kind : eightbyte::sse;
+            }
+        }
+        return;
+    }
     eightbyte kind = is_sse_float(t) ? eightbyte::sse : eightbyte::integer;
     u64 end = offset + layout.store_size(t);
     for (u64 part = offset / 8; part * 8 < end && part < 2; ++part) {
@@ -117,11 +145,15 @@ aggregate_class classify(const lil::type* t, const lil::data_layout& layout) {
         if (c.parts[n] == eightbyte::none) {
             c.parts[n] = eightbyte::sse; // padding only: either works, GCC uses SSE
         }
+        // An sseup not right after an sse becomes sse (as the psABI says).
+        if (c.parts[n] == eightbyte::sseup && (n == 0 || c.parts[n - 1] != eightbyte::sse)) {
+            c.parts[n] = eightbyte::sse;
+        }
     }
     return c;
 }
 
-/// Leaves the backend can pass in registers: integers up to 128 bits, pointers, f32 and f64.
+/// Leaves the backend can pass in registers: integers up to 128 bits, pointers and floats.
 bool supported_leaves(const lil::type* t) {
     if (t->is_struct() || t->is_union()) {
         return std::ranges::all_of(t->fields(), supported_leaves);
@@ -129,7 +161,12 @@ bool supported_leaves(const lil::type* t) {
     if (t->is_array()) {
         return supported_leaves(t->element());
     }
-    return t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_sse_float(t);
+    return t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || t->is_float();
+}
+
+/// Whether eightbyte n of c starts a whole xmm register: an sse followed by its sseup.
+bool whole_register(const aggregate_class& c, u32 n) {
+    return n + 1 < c.count && c.parts[n] == eightbyte::sse && c.parts[n + 1] == eightbyte::sseup;
 }
 
 u64 round_up(u64 value, u64 align) {
@@ -172,6 +209,9 @@ private:
         if (t->is_vector()) {
             return fresh_vector(vector_size(t));
         }
+        if (is_f128(t)) {
+            return fresh_vector();
+        }
         return is_sse_float(t) ? fresh_xmm() : fresh();
     }
     [[nodiscard]] bool xmm_reg(reg r) const { return holds_xmm(*fn_, r); }
@@ -208,7 +248,7 @@ private:
     }
 
     std::expected<void, std::string> check_type(const lil::type* t) {
-        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || is_sse_float(t) ||
+        if (t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || t->is_float() ||
             (t->is_aggregate() && supported_leaves(t)) || is_legal_vector(t, avx2_)) {
             return {};
         }
@@ -238,9 +278,10 @@ private:
             if (auto r = check_type(v->ty()); !r) {
                 return std::unexpected(r.error());
             }
-            if (v->ty()->is_vector()) {
+            if (is_whole_xmm(v->ty())) {
                 // poison: any bits will do
-                return vector_constant(std::vector<u8>(vector_size(v->ty()), 0));
+                u8 bytes = is_f128(v->ty()) ? 16 : vector_size(v->ty());
+                return vector_constant(std::vector<u8>(bytes, 0));
             }
             if (v->ty()->is_aggregate()) {
                 return aggregate_slot(v->ty()); // poison: any bytes will do
@@ -269,6 +310,14 @@ private:
         case lil::value_kind::constant_float: {
             if (auto r = check_type(v->ty()); !r) {
                 return std::unexpected(r.error());
+            }
+            if (is_f128(v->ty())) {
+                const apint& value = static_cast<const lil::constant_float*>(v)->bits();
+                std::vector<u8> bytes(16);
+                for (u32 n = 0; n < 16; ++n) {
+                    bytes[n] = static_cast<u8>(value.lshr(8 * n).low_u64());
+                }
+                return vector_constant(bytes);
             }
             // Float constants come from a read-only pool, one entry per bit pattern.
             u8 size = float_size(v->ty());
@@ -390,7 +439,9 @@ private:
         usize ints = 0;
         usize floats = 0;
         for (u32 n = 0; n < c.count; ++n) {
-            (c.parts[n] == eightbyte::integer ? ints : floats) += 1;
+            if (c.parts[n] != eightbyte::sseup) {
+                (c.parts[n] == eightbyte::integer ? ints : floats) += 1;
+            }
         }
         return next_int + ints <= std::size(argument_registers) &&
                next_float + floats <= std::size(float_argument_registers);
@@ -419,6 +470,15 @@ private:
         }
         reg r = aggregate_slot(t);
         for (u32 n = 0; n < c.count; ++n) {
+            if (whole_register(c, n)) {
+                reg whole = fresh_vector();
+                emit(make(op::movups,
+                          {def(whole, 16),
+                           operand::use_reg(float_argument_registers[next_float++], 16)}));
+                emit(make(op::movups, {mem(r, static_cast<i32>(8 * n), 16), use(whole, 16)}));
+                ++n;
+                continue;
+            }
             reg part = fresh();
             if (c.parts[n] == eightbyte::integer) {
                 emit(make(op::mov, {def(part), use(argument_registers[next_int++])}));
@@ -437,6 +497,14 @@ private:
         usize next_int = 0;
         usize next_float = 0;
         for (u32 n = 0; n < c.count; ++n) {
+            if (whole_register(c, n)) {
+                reg target = floats[next_float++];
+                emit(make(op::movups, {operand::def_reg(target, 16),
+                                       mem(address, static_cast<i32>(8 * n), 16)}));
+                used.push_back(target);
+                ++n;
+                continue;
+            }
             reg part = fresh();
             emit(make(op::mov, {def(part), mem(address, static_cast<i32>(8 * n), 8)}));
             if (c.parts[n] == eightbyte::integer) {
@@ -527,7 +595,7 @@ private:
                               {def(hi), mem(rbp, static_cast<i32>(16 + 8 * next_stack++), 8)}));
                 }
                 high_[a] = hi;
-            } else if (a->ty()->is_vector()) {
+            } else if (is_whole_xmm(a->ty())) {
                 if (next_float >= std::size(float_argument_registers)) {
                     // 16 bytes, 16-byte aligned on the stack.
                     next_stack += next_stack % 2;
@@ -968,11 +1036,11 @@ private:
     // low end, as in memory.
 
     static bool involves_vector(const lil::instruction& i) {
-        if (i.ty()->is_vector()) {
+        if (is_whole_xmm(i.ty())) {
             return true;
         }
         for (usize n = 0; n < i.operand_count(); ++n) {
-            if (i.operand(n)->ty()->is_vector()) {
+            if (is_whole_xmm(i.operand(n)->ty())) {
                 return true;
             }
         }
@@ -2035,8 +2103,8 @@ private:
                 values_[&i] = r;
                 return {};
             }
-            if (i.ty()->is_vector()) {
-                u8 bytes = vector_size(i.ty());
+            if (is_whole_xmm(i.ty())) {
+                u8 bytes = is_f128(i.ty()) ? 16 : vector_size(i.ty());
                 reg r = fresh_vector(bytes);
                 emit(make(op::movups, {def(r, bytes), mem(*p, 0, bytes)}));
                 values_[&i] = r;
@@ -2045,6 +2113,10 @@ private:
             auto size = access_size(i.ty());
             if (!size) {
                 return std::unexpected(size.error());
+            }
+            if (is_half(i.ty())) {
+                values_[&i] = from_gpr(load_bytes(*p, 0, 2));
+                return {};
             }
             if (is_sse_float(i.ty())) {
                 reg r = fresh_xmm();
@@ -2066,13 +2138,13 @@ private:
                 copy_bytes(*p, 0, *v, 0, module_.layout().alloc_size(t));
                 return {};
             }
-            if (t->is_vector()) {
+            if (is_whole_xmm(t)) {
                 auto v = value_reg(i.operand(0));
                 auto p = value_reg(i.operand(1));
                 if (!v || !p) {
                     return fail(!v ? v.error() : p.error());
                 }
-                u8 bytes = vector_size(t);
+                u8 bytes = is_f128(t) ? 16 : vector_size(t);
                 emit(make(op::movups, {mem(*p, 0, bytes), use(*v, bytes)}));
                 return {};
             }
@@ -2081,6 +2153,10 @@ private:
             auto p = value_reg(i.operand(1));
             if (!size || !v || !p) {
                 return fail(!size ? size.error() : !v ? v.error() : p.error());
+            }
+            if (is_half(t)) {
+                store_bytes(*p, 0, 2, to_gpr(*v));
+                return {};
             }
             if (is_sse_float(t)) {
                 emit(make(op::movq, {mem(*p, 0, *size), use(*v, *size)}));
@@ -2324,7 +2400,7 @@ private:
                                   {mem(rsp, static_cast<i32>(8 * next_stack++), 8), use(part)}));
                     }
                 }
-            } else if (t->is_vector()) {
+            } else if (is_whole_xmm(t)) {
                 if (next_float >= std::size(float_argument_registers)) {
                     next_stack += next_stack % 2;
                     emit(make(op::movups,
@@ -2372,6 +2448,15 @@ private:
                 usize next_int_result = 0;
                 usize next_float_result = 0;
                 for (u32 n = 0; n < result_class.count && !result_class.memory; ++n) {
+                    if (whole_register(result_class, n)) {
+                        reg whole = fresh_vector();
+                        emit(make(op::movups, {def(whole, 16),
+                                               operand::use_reg(floats[next_float_result++], 16)}));
+                        emit(make(op::movups, {mem(result_address, static_cast<i32>(8 * n), 16),
+                                               use(whole, 16)}));
+                        ++n;
+                        continue;
+                    }
                     reg part = fresh();
                     if (result_class.parts[n] == eightbyte::integer) {
                         emit(make(op::mov, {def(part), use(ints[next_int_result++])}));
@@ -2383,7 +2468,7 @@ private:
                               {mem(result_address, static_cast<i32>(8 * n), 8), use(part)}));
                 }
                 values_[&i] = result_address;
-            } else if (i.ty()->is_vector()) {
+            } else if (is_whole_xmm(i.ty())) {
                 reg r = fresh_vector();
                 emit(make(op::movups, {def(r, 16), operand::use_reg(xmm(0), 16)}));
                 values_[&i] = r;
@@ -2484,7 +2569,7 @@ private:
                     return std::unexpected(v.error());
                 }
                 const lil::type* t = i.operand(0)->ty();
-                if (t->is_vector()) {
+                if (is_whole_xmm(t)) {
                     emit(make(op::movups, {operand::def_reg(xmm(0), 16), use(*v, 16)}));
                     ret.implicit_uses.push_back(xmm(0));
                 } else if (is_sse_float(t)) {
@@ -2896,13 +2981,14 @@ private:
     std::expected<void, std::string> select_wide_cast(const lil::instruction& i) {
         const lil::type* from = i.operand(0)->ty();
         const lil::type* to = i.ty();
-        if (i.op() == lil::opcode::bitcast && (from->is_vector() || to->is_vector())) {
-            // A 128-bit vector and an i128: through a stack slot.
-            if ((from->is_vector() ? from : to)->element()->is_bool()) {
+        if (i.op() == lil::opcode::bitcast && (is_whole_xmm(from) || is_whole_xmm(to))) {
+            // A 128-bit vector or an f128 and an i128: through a stack slot.
+            const lil::type* whole = is_whole_xmm(from) ? from : to;
+            if (whole->is_vector() && whole->element()->is_bool()) {
                 return fail("unsupported vector conversion");
             }
             reg slot = vector_slot();
-            if (from->is_vector()) {
+            if (is_whole_xmm(from)) {
                 auto v = value_reg(i.operand(0));
                 if (!v) {
                     return std::unexpected(v.error());

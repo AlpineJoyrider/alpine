@@ -220,6 +220,212 @@ private:
     lil::builder b_;
 };
 
+bool is_half(const lil::type* t) {
+    const lil::type* lane = t->is_vector() ? t->element() : t;
+    return lane->is_float() &&
+           (lane->float_kind() == float_format::f16 || lane->float_kind() == float_format::bf16);
+}
+
+/// Whether i computes with f16 or bf16 (as opposed to moving them around).
+bool computes_half(const lil::instruction& i) {
+    switch (lil::category(i.op())) {
+    case lil::opcode_category::float_binary:
+    case lil::opcode_category::float_unary:
+        return is_half(i.ty());
+    case lil::opcode_category::float_compare:
+        return is_half(i.operand(0)->ty());
+    case lil::opcode_category::cast:
+        return i.op() != lil::opcode::bitcast && (is_half(i.ty()) || is_half(i.operand(0)->ty()));
+    default:
+        return false;
+    }
+}
+
+bool is_int_float_conversion(lil::opcode op) {
+    return op == lil::opcode::sitofp || op == lil::opcode::uitofp || op == lil::opcode::fptosi ||
+           op == lil::opcode::fptoui;
+}
+
+/// A conversion between an integer of 65 to 128 bits and a float other than f128, which
+/// neither backend has an instruction for.
+bool converts_wide_integer(const lil::instruction& i) {
+    if (!is_int_float_conversion(i.op())) {
+        return false;
+    }
+    const lil::type* integer = i.op() == lil::opcode::sitofp || i.op() == lil::opcode::uitofp
+                                   ? i.operand(0)->ty()
+                                   : i.ty();
+    const lil::type* floating = i.op() == lil::opcode::sitofp || i.op() == lil::opcode::uitofp
+                                    ? i.ty()
+                                    : i.operand(0)->ty();
+    if (integer->is_vector() || floating->is_vector()) {
+        return false;
+    }
+    return integer->integer_width() > 64 && integer->integer_width() <= 128 && !is_f128(floating);
+}
+
+/// Conversions through the f128 runtime: every binary format widens to f128 exactly, and f128
+/// has more than twice the precision of f64 plus two bits, so rounding an f128 that was itself
+/// rounded (from a 128-bit integer) to a narrower format still gives the correctly rounded
+/// result.
+class soft_conversions {
+public:
+    explicit soft_conversions(lil::module& m) : m_(m), t_(m.types()), b_(m) {}
+
+    lil::builder& builder() { return b_; }
+    lil::type_table& types() { return t_; }
+    lil::value* integer(u32 width, u64 value) { return m_.get_int(t_.integer(width), value); }
+
+    /// The bits of a float of format ty as i128.
+    lil::value* bits128(lil::value* v) {
+        const lil::type* ty = v->ty();
+        lil::value* raw = b_.cast(lil::opcode::bitcast, v, t_.integer(ty->scalar_bits()));
+        return ty->scalar_bits() == 128 ? raw : b_.cast(lil::opcode::zext, raw, t_.integer(128));
+    }
+
+    /// A float of format to from its bits as i128.
+    lil::value* from_bits128(lil::value* bits, const lil::type* to) {
+        lil::value* raw = to->scalar_bits() == 128
+                              ? bits
+                              : b_.cast(lil::opcode::trunc, bits, t_.integer(to->scalar_bits()));
+        return b_.cast(lil::opcode::bitcast, raw, to);
+    }
+
+    /// v (any format but f128) as the bits of an f128, exactly.
+    lil::value* extend(lil::value* v) {
+        auto [fraction, exponent] = format_fields(v->ty());
+        return call("extend", {bits128(v), i64_const(fraction), i64_const(exponent)});
+    }
+
+    /// The bits of an f128 rounded to format to.
+    lil::value* truncate(lil::value* f128_bits, const lil::type* to) {
+        auto [fraction, exponent] = format_fields(to);
+        return from_bits128(call("truncate", {f128_bits, i64_const(fraction), i64_const(exponent)}),
+                            to);
+    }
+
+    /// v rounded to format to (any formats but f128, which goes through the runtime anyway).
+    lil::value* convert(lil::value* v, const lil::type* to) { return truncate(extend(v), to); }
+
+    /// An integer of up to 128 bits converted to format to.
+    lil::value* from_int(lil::value* x, bool is_signed, const lil::type* to) {
+        const lil::type* i128 = t_.integer(128);
+        if (x->ty()->integer_width() < 128) {
+            x = b_.cast(is_signed ? lil::opcode::sext : lil::opcode::zext, x, i128);
+        }
+        return truncate(call("from_int", {x, m_.get_bool(is_signed)}), to);
+    }
+
+    /// v (any format) converted to an integer of type to (up to 128 bits).
+    lil::value* to_int(lil::value* v, bool is_signed, const lil::type* to) {
+        lil::value* wide = is_f128(v->ty()) ? bits128(v) : extend(v);
+        lil::value* r = call("to_int", {wide, m_.get_bool(is_signed)});
+        return to->integer_width() < 128 ? b_.cast(lil::opcode::trunc, r, to) : r;
+    }
+
+private:
+    lil::value* i64_const(i64 v) { return m_.get_int(t_.i64(), static_cast<u64>(v)); }
+
+    lil::value* call(std::string_view name, std::initializer_list<lil::value*> args) {
+        std::string full = "alpine_rt_f128_" + std::string(name);
+        lil::function* f = m_.find_function(full);
+        if (f == nullptr) {
+            std::vector<const lil::type*> params;
+            for (lil::value* a : args) {
+                params.push_back(a->ty());
+            }
+            const lil::type* result = t_.integer(128);
+            f = m_.create_function(full, t_.function(result, params), lil::linkage::external);
+        }
+        std::vector<lil::value*> list(args);
+        return b_.call(f, list);
+    }
+
+    lil::module& m_;
+    lil::type_table& t_;
+    lil::builder b_;
+};
+
+/// Rewrites i in place of itself: r replaces every use of i, which goes.
+void replace(lil::instruction& i, lil::value* r) {
+    i.replace_all_uses_with(r);
+    i.erase_from_parent();
+}
+
+/// f16 and bf16 for a machine with no instructions for them (x86-64): arithmetic and compares
+/// in f32, which holds every half exactly and has more than twice their precision plus two
+/// bits, so rounding the f32 result once more is still correct; conversions through the f128
+/// runtime, except that bf16 widens to f32 by a shift.
+bool lower_half(soft_conversions& soft, lil::instruction& i) {
+    lil::builder& b = soft.builder();
+    lil::type_table& t = soft.types();
+    b.set_insert_point(&i);
+    b.set_location(i.location());
+    const lil::type* f32 = t.floating(float_format::f32);
+    auto widen = [&](lil::value* v) -> lil::value* {
+        if (v->ty()->float_kind() == float_format::bf16) {
+            lil::value* raw = b.cast(lil::opcode::bitcast, v, t.integer(16));
+            lil::value* wide = b.cast(lil::opcode::zext, raw, t.i32());
+            lil::value* up = b.binary(lil::opcode::shl, wide, soft.integer(32, 16));
+            return b.cast(lil::opcode::bitcast, up, f32);
+        }
+        return soft.convert(v, f32);
+    };
+    const lil::type* to = i.ty();
+    const lil::type* from = i.operand(0)->ty();
+    switch (i.op()) {
+    case lil::opcode::fadd:
+    case lil::opcode::fsub:
+    case lil::opcode::fmul:
+    case lil::opcode::fdiv: {
+        lil::value* r = b.binary(i.op(), widen(i.operand(0)), widen(i.operand(1)));
+        replace(i, soft.convert(r, to));
+        return true;
+    }
+    case lil::opcode::fneg: {
+        // Only the sign bit changes, even for a NaN.
+        lil::value* raw = b.cast(lil::opcode::bitcast, i.operand(0), t.integer(16));
+        lil::value* flipped = b.binary(lil::opcode::xor_, raw, soft.integer(16, 0x8000));
+        replace(i, b.cast(lil::opcode::bitcast, flipped, to));
+        return true;
+    }
+    case lil::opcode::fcmp:
+        replace(i, b.fcmp(i.float_pred(), widen(i.operand(0)), widen(i.operand(1))));
+        return true;
+    case lil::opcode::fpext:
+    case lil::opcode::fptrunc: {
+        lil::value* x = i.operand(0);
+        if (is_half(from)) {
+            x = widen(x); // exact
+            if (to->float_kind() == float_format::f32) {
+                replace(i, x);
+                return true;
+            }
+            if (!is_half(to)) {
+                replace(i, b.cast(lil::opcode::fpext, x, to));
+                return true;
+            }
+        }
+        replace(i, soft.convert(x, to));
+        return true;
+    }
+    case lil::opcode::sitofp:
+    case lil::opcode::uitofp:
+        if (from->integer_width() > 128) {
+            return false;
+        }
+        replace(i, soft.from_int(i.operand(0), i.op() == lil::opcode::sitofp, to));
+        return true;
+    case lil::opcode::fptosi:
+    case lil::opcode::fptoui:
+        // A half is exact in f32, whose conversion the machine has (or the next step does).
+        replace(i, b.cast(i.op(), widen(i.operand(0)), to));
+        return true;
+    default:
+        return false;
+    }
+}
+
 /// frem of f16, bf16, f32 and f64 lane by lane through alpine_rt_fmod in f64: the remainder
 /// is exact, so computing it in f64 and narrowing loses nothing.
 usize lower_remainders(lil::module& m, const std::vector<lil::instruction*>& rems) {
@@ -294,6 +500,29 @@ usize lower_float_operations(lil::module& m) {
     f128_lowering f128(m);
     for (lil::instruction* i : collect(computes_f128)) {
         count += f128.lower(*i) ? 1 : 0;
+    }
+    soft_conversions soft(m);
+    if (m.target().arch == arch::x86_64) {
+        for (lil::instruction* i : collect([](const lil::instruction& i) {
+                 return computes_half(i) &&
+                        (i.ty()->is_vector() || i.operand(0)->ty()->is_vector());
+             })) {
+            scalarize_lanes(m, *i);
+            ++count;
+        }
+        for (lil::instruction* i : collect(computes_half)) {
+            count += lower_half(soft, *i) ? 1 : 0;
+        }
+    }
+    for (lil::instruction* i : collect(converts_wide_integer)) {
+        lil::builder& b = soft.builder();
+        b.set_insert_point(i);
+        b.set_location(i->location());
+        bool from_integer = i->op() == lil::opcode::sitofp || i->op() == lil::opcode::uitofp;
+        bool is_signed = i->op() == lil::opcode::sitofp || i->op() == lil::opcode::fptosi;
+        replace(*i, from_integer ? soft.from_int(i->operand(0), is_signed, i->ty())
+                                 : soft.to_int(i->operand(0), is_signed, i->ty()));
+        ++count;
     }
     return count;
 }

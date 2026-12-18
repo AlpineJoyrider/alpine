@@ -64,7 +64,10 @@ memory_runtime(std::span<const obj::object_file> objects);
 /// frem becomes alpine_rt_fmod (in f64, which is exact for every format), and f128 arithmetic,
 /// compares and conversions become calls to the alpine_rt_f128_* functions on the bits as
 /// i128, between bitcasts (vectors of f128 first go lane by lane). f128 values themselves stay,
-/// for memory and calls. Returns the number of instructions rewritten. compile runs it.
+/// for memory and calls. Conversions between floats and integers of 65 to 128 bits go through
+/// the f128 runtime too. For x86-64, which has no half-precision instructions, f16 and bf16
+/// arithmetic and compares become f32 ones, and their conversions calls (bf16 widens by a
+/// shift). Returns the number of instructions rewritten. compile runs it.
 usize lower_float_operations(lil::module& m);
 
 /// The float runtime (src/codegen/float_runtime.lil), compiled for the objects' machine.

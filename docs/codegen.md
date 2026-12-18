@@ -89,11 +89,15 @@ O0 aims for compile speed and simple, obviously correct code.
   `rax`. In the function, an aggregate value is the address of a read-only stack copy.
   A union merges the classes of all its members, which start at the same offset.
   `tests/abi` checks all of this against the system C compiler.
-- Supported today: integers up to 128 bits, structs and arrays by value, `i1`, pointers, `f32` and `f64`, globals, `alloca`,
-  loads and stores, calls (direct and indirect), `select`, `switch`, all integer arithmetic and
-  all float operations (`frem` through the float runtime). `f16`, `bf16`, `f128`, vectors, integers wider
-  than 128 bits, and conversions between floats and integers wider than 64 bits are rejected with
-  a clear "does not support" error.
+- Supported today: integers up to 128 bits, structs and arrays by value, `i1`, pointers, every
+  float format, globals, `alloca`, loads and stores, calls (direct and indirect), `select`,
+  `switch`, all integer arithmetic and all float operations. `f32` and `f64` compute with SSE2;
+  `f16` and `bf16` live in the low 16 bits of an xmm register (as the SysV ABI passes `_Float16`
+  and `__bf16`) and `lower_float_operations` turns their arithmetic into `f32` arithmetic and
+  calls to the float runtime; `f128` lives whole in an xmm register, like a 128-bit vector, and
+  is passed as GCC passes `__float128` (a struct of one `f128` is SSE then SSEUP: one xmm
+  register). `frem`, `f128` arithmetic and conversions between floats and 65 to 128-bit
+  integers are calls to the float runtime (see [The float runtime](#the-float-runtime)).
 
 ## The O1 x86-64 strategy
 
@@ -538,6 +542,12 @@ runs) turns them into calls, and `codegen::link_executable` links the float runt
   back quieted. Vector `f128` operations go lane by lane. The interpreter runs this same
   runtime in a nested interpreter, so it agrees with compiled code bit for bit, and it agrees
   with GCC's `__float128` (checked on hundreds of thousands of random operands).
+- Conversions between floats and integers of 65 to 128 bits: `_from_int` or `_to_int` and
+  `_extend` or `_truncate`. f128 holds more than twice the precision of f64 plus two bits, so
+  rounding to f128 first and then to the narrower format gives the correctly rounded result.
+- On x86-64, `f16` and `bf16`: `f32` arithmetic and compares (exact for the operands, and
+  rounded once more without error, as on AArch64), and conversions by `_extend` and
+  `_truncate`, except that `bf16` widens to `f32` by a shift.
 - `alpine build --emit=lib` adds the compiled float runtime to the archive when the code calls
   it, so that a C linker can resolve the calls; `--emit=obj` leaves them to the final link.
 

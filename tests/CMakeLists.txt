@@ -80,7 +80,12 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
   # C ABI cross-tests against the system C compiler, when there is one.
   find_program(ALPINE_TEST_CC NAMES cc gcc clang)
   if(ALPINE_TEST_CC)
-    foreach(abi_name IN ITEMS structs variadic cpu_has vectors)
+    foreach(abi_name IN ITEMS structs variadic cpu_has vectors halves quads)
+      # Half and f128 arithmetic call the float runtime, which an archive carries along.
+      set(abi_emit obj)
+      if(abi_name STREQUAL "halves" OR abi_name STREQUAL "quads")
+        set(abi_emit lib)
+      endif()
       foreach(level IN ITEMS O0 O1 O2)
         set(abi_test abi/${abi_name}_${level})
         set(opt_flag -${level})
@@ -96,6 +101,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                          -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/${abi_name}_main.c
                          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_${abi_name}_${level}
                          -DOPT=${opt_flag}
+                         -DEMIT=${abi_emit}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
       endforeach()
     endforeach()
