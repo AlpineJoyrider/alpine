@@ -31,6 +31,27 @@ add_test(NAME unit COMMAND alpine_unit_tests)
 add_executable(lil_test runner/lil_test.cpp framework/filecheck.cpp)
 target_link_libraries(lil_test PRIVATE alpine alpine_options)
 target_compile_definitions(lil_test PRIVATE ALPINE_TEST_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/native")
+# The first of the C compilers named that compiles _BitInt(N) (GCC 14 or later, or Clang), or
+# nothing.
+function(alpine_find_bitint_cc out)
+  set(probe ${CMAKE_CURRENT_BINARY_DIR}/bitint_probe.c)
+  file(WRITE ${probe} "_BitInt(200) f(_BitInt(200) x) { return x + 1; }\n")
+  set(found "")
+  foreach(candidate IN LISTS ARGN)
+    find_program(candidate_path NAMES ${candidate} NO_CACHE)
+    if(candidate_path AND NOT found)
+      execute_process(COMMAND ${candidate_path} -c ${probe}
+                              -o ${CMAKE_CURRENT_BINARY_DIR}/bitint_probe.o
+                      RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+      if(result EQUAL 0)
+        set(found ${candidate_path})
+      endif()
+    endif()
+    unset(candidate_path)
+  endforeach()
+  set(${out} "${found}" PARENT_SCOPE)
+endfunction()
+
 # With qemu-aarch64, the runner also runs every native test compiled for AArch64 Linux.
 find_program(ALPINE_TEST_QEMU_AARCH64 NAMES qemu-aarch64 qemu-aarch64-static)
 if(ALPINE_TEST_QEMU_AARCH64)
@@ -107,21 +128,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
     endforeach()
     # Integers wider than 128 bits against _BitInt(N), with a C compiler that has it (GCC 14
     # or later, or Clang).
-    set(bitint_source ${CMAKE_CURRENT_BINARY_DIR}/bitint_probe.c)
-    file(WRITE ${bitint_source} "_BitInt(200) f(_BitInt(200) x) { return x + 1; }\n")
-    set(bitint_cc "")
-    foreach(candidate IN ITEMS ${ALPINE_TEST_CC} gcc-14 gcc-15 clang)
-      find_program(bitint_candidate_path NAMES ${candidate} NO_CACHE)
-      if(bitint_candidate_path AND NOT bitint_cc)
-        execute_process(COMMAND ${bitint_candidate_path} -c ${bitint_source}
-                                -o ${CMAKE_CURRENT_BINARY_DIR}/bitint_probe.o
-                        RESULT_VARIABLE bitint_result OUTPUT_QUIET ERROR_QUIET)
-        if(bitint_result EQUAL 0)
-          set(bitint_cc ${bitint_candidate_path})
-        endif()
-      endif()
-      unset(bitint_candidate_path)
-    endforeach()
+    alpine_find_bitint_cc(bitint_cc ${ALPINE_TEST_CC} gcc-14 gcc-15 clang)
     if(bitint_cc)
       foreach(level IN ITEMS O0 O1 O2)
         add_test(NAME abi/bitints_${level}
@@ -233,7 +240,17 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
     if(ALPINE_TEST_AARCH64_CC)
       # Static, so that qemu needs no AArch64 dynamic loader.
-      foreach(abi_name IN ITEMS structs variadic halves vectors quads wide_vectors bitints)
+      alpine_find_bitint_cc(aarch64_bitint_cc ${ALPINE_TEST_AARCH64_CC} aarch64-linux-gnu-gcc-14
+                            aarch64-linux-gnu-gcc-15)
+      set(aarch64_abi_names structs variadic halves vectors quads wide_vectors)
+      if(aarch64_bitint_cc)
+        list(APPEND aarch64_abi_names bitints)
+      endif()
+      foreach(abi_name IN LISTS aarch64_abi_names)
+        set(abi_cc ${ALPINE_TEST_AARCH64_CC})
+        if(abi_name STREQUAL "bitints")
+          set(abi_cc ${aarch64_bitint_cc})
+        endif()
         # f128 arithmetic calls the float runtime, which an archive carries along.
         set(abi_emit obj)
         if(abi_name MATCHES "^(quads|wide_vectors|bitints)$")
@@ -247,7 +264,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
           add_test(NAME abi/aarch64_${abi_name}_${level}
                    COMMAND ${CMAKE_COMMAND}
                            -DALPINE=$<TARGET_FILE:alpine_cli>
-                           -DCC=${ALPINE_TEST_AARCH64_CC}
+                           -DCC=${abi_cc}
                            -DCC_ARGS=-static
                            -DTARGET=aarch64-linux
                            -DRUNNER=${aarch64_runner}
