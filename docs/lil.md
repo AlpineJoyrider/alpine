@@ -2,7 +2,16 @@
 
 LIL (the low-level intermediate language) is Alpine's target-independent SSA form. Frontends
 usually produce HIL, which lowers to LIL, but LIL can also be built directly with
-`alpine::lil::builder` or written as text. Every optimization runs on LIL.
+`alpine::lil::builder` (see the [API guide](api.md#route-3-build-lil-directly)) or written as
+text. Every optimization runs on LIL, and both backends, x86-64 and AArch64, compile every
+type and instruction on this page.
+
+```sh
+alpine lil fmt file.lil          # parse, verify and print in canonical form
+alpine lil run file.lil @main 5  # interpret, reporting undefined behavior
+alpine lil opt file.lil -O2      # optimize and print
+alpine build file.lil -o prog    # compile and link
+```
 
 ## Lexical rules
 
@@ -59,9 +68,12 @@ func @helper(i32 %x) { ... }                 ; internal, returns void
 noinline func @slow(i64 %n) -> i64 { ... }   ; never inlined
 ```
 
-`cpu` names an x86-64 microarchitecture level: `"x86-64"` (the default, SSE2), `"x86-64-v2"`,
-`"x86-64-v3"` (AVX2) or `"x86-64-v4"`. From `"x86-64-v3"` up, the vectorizers make 256-bit
-vectors and the backend keeps them in ymm registers; the program then needs a CPU with AVX2.
+`target` is a triple, `arch-os[-environment]`; the backends handle `x86_64-linux` and
+`aarch64-linux` (with or without `-gnu`). A module without one is for the host. `cpu` names an
+x86-64 microarchitecture level: `"x86-64"` (the default, SSE2), `"x86-64-v2"`, `"x86-64-v3"`
+(AVX2) or `"x86-64-v4"`. From `"x86-64-v3"` up, the vectorizers make 256-bit vectors and the
+backend keeps them in ymm registers; the program then needs a CPU with AVX2. It has no effect
+on AArch64 modules.
 
 A byte string `c"..."` can initialize a global of any type whose size (padding included) is the
 string's length, such as a struct laid out in memory: `const @p : {i8, i32} = c"\01\00\00\00\02\00\00\00"`.
@@ -135,7 +147,7 @@ Flags and predicates are written as dotted suffixes on the opcode, for example `
 | `load` | `%v = load T, %p, align N` | `volatile` flag. |
 | `store` | `store T %v, %p, align N` | `volatile` flag. |
 | `ptradd` | `%q = ptradd %p, i64 %offset` | Byte offset. `inbounds`: leaving the allocation is poison. |
-| `call` | `%r = call T @f(A %a, B %b)` | Direct or through a pointer. `tail` guarantees a tail call. |
+| `call` | `%r = call T @f(A %a, B %b)` | Direct or through a pointer. `tail` marks a call that must be a tail call: the verifier requires a `ret` of its result right after it and the same return type. The backends do not make it a jump yet. |
 | `ret` | `ret %v` / `ret` | |
 | `jmp` | `jmp block(%args)` | |
 | `br` | `br %cond, then(%a), else` | |
@@ -148,4 +160,18 @@ Flags and predicates are written as dotted suffixes on the opcode, for example `
 LIL has no `undef`. Operations whose flags are violated produce **poison**, which spreads through
 arithmetic. Branching on poison, using it as an address or dividing by it is undefined behavior.
 Without flags, every operation is fully defined, so code that does not opt in never has hidden
-undefined behavior. The interpreter (`alpine lil run`) reports each of these as an error.
+undefined behavior. The interpreter (`alpine lil run`) reports each of these as an error, along
+with out-of-bounds, misaligned and use-after-free memory accesses, and reaching `unreachable`.
+
+## Built-in and runtime functions
+
+Names that start with `alpine.` are built-ins the backends expand in place (see
+[Functions and blocks](#functions-and-blocks)): `@alpine.va_start`, `@alpine.cpuid`,
+`@alpine.xgetbv`, `@alpine.cpu_at_least` and `@alpine.aarch64_id_reg`. Declare them like any
+external function.
+
+Names that start with `alpine_rt_` belong to Alpine's runtime, which the linker adds to
+executables. Programs may call the system call wrappers `alpine_rt_write`, `alpine_rt_exit`,
+`alpine_rt_mmap` and `alpine_rt_madvise` (see [the runtime](codegen.md#the-runtime)); the
+other `alpine_rt_` functions are calls the code generator itself makes (the float and memory
+runtimes) and should not be defined or called by programs.

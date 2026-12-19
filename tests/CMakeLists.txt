@@ -279,3 +279,39 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
   endif()
 endif()
+
+# The C++ API examples of docs/api.md: built on every platform, so the guide's code keeps
+# compiling, and run. The executables two of them write run on Linux x86-64 hosts.
+foreach(example IN ITEMS compile_hil build_hil build_lil custom_pass)
+  add_executable(api_${example} ${PROJECT_SOURCE_DIR}/examples/api/${example}.cpp)
+  target_link_libraries(api_${example} PRIVATE alpine alpine_options)
+endforeach()
+add_test(NAME api/build_hil COMMAND api_build_hil)
+add_test(NAME api/custom_pass COMMAND api_custom_pass)
+set(api_run OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+  set(api_run ON)
+endif()
+add_test(NAME api/compile_hil
+         COMMAND ${CMAKE_COMMAND}
+                 -DEXAMPLE=$<TARGET_FILE:api_compile_hil>
+                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/api_compile_hil_out
+                 -DRUN=${api_run}
+                 "-DEXPECTED_OUTPUT=Hello from the Alpine API!\n"
+                 -DEXPECTED_EXIT=129
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/api_example.cmake)
+add_test(NAME api/compile_hil_aarch64
+         COMMAND ${CMAKE_COMMAND}
+                 -DEXAMPLE=$<TARGET_FILE:api_compile_hil>
+                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/api_compile_hil_aarch64_out
+                 -DEXTRA_ARGS=aarch64-linux
+                 -DRUN=OFF
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/api_example.cmake)
+add_test(NAME api/build_lil
+         COMMAND ${CMAKE_COMMAND}
+                 -DEXAMPLE=$<TARGET_FILE:api_build_lil>
+                 -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/api_build_lil_out
+                 -DRUN=${api_run}
+                 "-DEXPECTED_OUTPUT=hello!\n"
+                 -DEXPECTED_EXIT=120
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cli/api_example.cmake)

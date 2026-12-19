@@ -1,15 +1,35 @@
 # Code generation
 
 This page describes the native code path: LIL to x86-64 or AArch64 machine code, ELF objects,
-and executables and libraries. There are two backend strategies: O0, built for compile speed,
-and O1, which every level from `-O1` up uses (see [optimization](optimization.md) for the LIL
-passes that run before it). The x86-64 backend is the main one; the AArch64 backend (see
-[AArch64](#aarch64)) shares the MIR, the register allocators and the linker with it.
+and executables and libraries. Both backends are complete: they compile every LIL type and
+instruction, follow their target's C ABI (SysV x86-64 and AAPCS64), and are tested against
+the interpreter at every optimization level and against GCC for the ABI.
+
+There are two backend strategies: O0, built for compile speed, and the optimizing one, which
+every level from `-O1` up uses, with extra steps at some levels (the scheduler at O2 and O3,
+the outliner and size choices at Os and Oz). The LIL passes that run before the backend are in
+[optimization](optimization.md), and how to drive all of this from C++ is in the
+[API guide](api.md#generating-machine-code). The x86-64 backend came first and most of this
+page describes it; the AArch64 backend (see [AArch64](#aarch64)) shares the MIR, the register
+allocators, the LIL rewrites and the linker with it.
+
+| Level | Backend steps (`codegen::opt_level`) |
+| --- | --- |
+| O0 | Fast instruction selection; every value in a stack slot (`allocate_registers_fast`). |
+| O1 | Linear-scan allocation, the selection improvements, peephole rewrites, block placement. |
+| O2, O3 | O1 plus the machine scheduler on x86-64. |
+| Os | O1 plus no function alignment and the machine outliner (and AArch64's shared epilogue). |
+| Oz | Os plus, on x86-64, size choices that cost speed. |
 
 ## Pipeline
 
 ```
 lil::module
+  └─ codegen::instrument_memory        safety=full only: shadow-memory checks (rewrites LIL)
+  └─ codegen::lower_float_operations   frem, f128 (and x86-64 f16/bf16) arithmetic → runtime calls
+  └─ x86::scalarize_vectors           vectors the target cannot hold → one value per lane
+  └─ codegen::lower_wide_integers     integers over 128 bits → 64-bit limbs
+  └─ x86::legalize_vectors            vector operations with no instruction → lanes
   └─ x86::select_instructions       LIL → MIR with virtual registers
        └─ allocate_registers_fast    O0: every virtual register gets a stack slot
           allocate_registers_linear  O1 and up: linear scan over live intervals
@@ -20,12 +40,17 @@ lil::module
               └─ outline_machine_code  Os and Oz: repeated sequences become shared functions
                  └─ encode         MIR → bytes and relocations
                       └─ emit_object     obj::object_file (ELF writer: obj::write_elf_relocatable)
-                           └─ link::link_executable   static ELF executable
+                           └─ codegen::link_executable   adds the runtimes, then
+                                                         link::link_executable
 ```
 
 `codegen::compile(module, options)` runs the whole chain up to an object file for the module's
-target (`lil::module::target()`), and `codegen::link_executable(objects, link_options,
-main_symbol)` adds the Alpine runtime for the objects' machine and links.
+target (`lil::module::target()`); the steps above `select_instructions` rewrite the module in
+place. AArch64 runs the same chain with its own `aarch64::` stages. `codegen::link_executable(objects,
+link_options, main_symbol)` adds the startup runtime for the objects' machine, and the float
+and memory runtimes when the objects call them, and links. `codegen::link_shared_library`
+adds nothing, so a library that calls the float runtime must link `codegen::float_runtime`
+in itself (`alpine build --emit=lib` puts it in the archive).
 
 The register allocators (`include/alpine/mir/regalloc.hpp`) and vector scalarization
 (`codegen::scalarize_vectors`) are shared: a backend describes its registers with a
@@ -132,8 +157,9 @@ million), `-O1` runs about 4.5 times faster than `-O0` and close to GCC's `-O1`.
 
 ## The O2 x86-64 strategy
 
-Milestone 6 sharpens the optimizing backend. Everything below runs at every level from `-O1` up,
-except that the O0 allocator also learns about the xmm register class.
+These sharpen the optimizing backend. Everything below runs at every level from `-O1` up
+(the scheduler only at `-O2` and `-O3`), and the O0 allocator also knows the xmm register
+class.
 
 - **Floats in xmm registers:** `f32` and `f64` values live in virtual registers of the xmm class
   instead of passing through general-purpose registers. Arithmetic, compares (`ucomisd` on
@@ -311,7 +337,7 @@ At Oz only, where size costs some speed:
 - `mov r, k` for a constant that fits in a signed byte is `push k; pop r` (3 bytes instead of 5
   to 7; nothing lives below rsp).
 
-On the benchmarks (`.text` bytes of all six files), part 6's O2 produced 1856 bytes; O2 now
+On the benchmarks (`.text` bytes of all six files), O2 produced 1856 bytes before this work; O2 now
 produces 1751, Os 1500 and Oz 1393. Branch relaxation also made O2 code faster: `fib` 0.52 s to
 0.48 s, `collatz` 0.89 s to 0.80 s. Oz costs speed only where it trades: `sieve` takes 0.34 s
 against 0.24 s at O2, from `div`.
@@ -404,8 +430,9 @@ Not yet: there is no AArch64 instruction scheduler.
 
 ## Alpine assembly (provisional)
 
-`alpine build --emit=asm` prints MIR after frame lowering. The syntax is provisional and will be
-formalized, with a parser, in a later milestone. It reads like Intel syntax with explicit sizes:
+`alpine build --emit=asm` prints MIR after frame lowering (`x86::print` and `aarch64::print`).
+The syntax is provisional: it has no parser yet, and will be formalized with one. On x86-64 it
+reads like Intel syntax with explicit sizes:
 
 ```
 func main global
@@ -464,7 +491,8 @@ pages (Linux may run with 4, 16 or 64 KiB ones there).
   archive order does not matter, as with GNU ld's `--start-group`. `link::select_archive_members`
   exposes this step on its own.
 
-Other formats (Mach-O, COFF), PIE and LTO come in later milestones.
+Not yet: other formats (Mach-O, COFF), PIE, LTO, parallel linking, gc-sections and ICF (see
+the [design status](design.md#implementation-status)).
 
 ## Dynamic linking
 
@@ -644,7 +672,13 @@ clears the memory itself, since reused blocks are not zero.
   allocator spills and uses callee-saved registers.
 - `abi/structs_O1` repeats the C ABI checks with Alpine at `-O1` and the C driver at GCC `-O2`,
   which keeps values in callee-saved registers across calls into Alpine code.
-- CLI tests build and run `examples/hello.lil`, stripped and unstripped.
+- CLI tests build and run `examples/hello.lil`, stripped and unstripped, and the HIL version
+  at `-O1` and `-O3 -march=native`.
+- HIL file tests (`tests/hil/run_*.hil`) run the same way as the LIL ones, natively and in the
+  interpreter at every level, and the `memory_*` tests check that `safety=full` reports each
+  kind of bad access.
+- The API examples (`examples/api/`) are built and run as tests (`api/*`), and the
+  executables two of them write are run on Linux x86-64.
 - Where AArch64 code can run (an AArch64 Linux host, or qemu-aarch64, which CMake looks for),
   every test that runs code is also compiled with `--target=aarch64-linux` at each level and
   with the memory checks, and must print what the interpreter prints. The encoder's unit tests
