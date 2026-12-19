@@ -521,6 +521,10 @@ int build_command(const std::vector<std::string>& args) {
             std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
             return 1;
         }
+        if (auto widened = codegen::lower_wide_integers(*m); !widened) {
+            std::fprintf(stderr, "alpine: %s\n", widened.error().c_str());
+            return 1;
+        }
         aarch64::legalize_vectors(*m);
         auto machine = aarch64::select_instructions(*m, a64);
         if (!machine) {
@@ -556,6 +560,10 @@ int build_command(const std::vector<std::string>& args) {
         codegen::lower_float_operations(*m);
         if (auto scalarized = x86::scalarize_vectors(*m); !scalarized) {
             std::fprintf(stderr, "alpine: %s\n", scalarized.error().c_str());
+            return 1;
+        }
+        if (auto widened = codegen::lower_wide_integers(*m); !widened) {
+            std::fprintf(stderr, "alpine: %s\n", widened.error().c_str());
             return 1;
         }
         x86::legalize_vectors(*m);

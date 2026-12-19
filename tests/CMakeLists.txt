@@ -105,6 +105,37 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
       endforeach()
     endforeach()
+    # Integers wider than 128 bits against _BitInt(N), with a C compiler that has it (GCC 14
+    # or later, or Clang).
+    set(bitint_source ${CMAKE_CURRENT_BINARY_DIR}/bitint_probe.c)
+    file(WRITE ${bitint_source} "_BitInt(200) f(_BitInt(200) x) { return x + 1; }\n")
+    set(bitint_cc "")
+    foreach(candidate IN ITEMS ${ALPINE_TEST_CC} gcc-14 gcc-15 clang)
+      find_program(bitint_candidate_path NAMES ${candidate} NO_CACHE)
+      if(bitint_candidate_path AND NOT bitint_cc)
+        execute_process(COMMAND ${bitint_candidate_path} -c ${bitint_source}
+                                -o ${CMAKE_CURRENT_BINARY_DIR}/bitint_probe.o
+                        RESULT_VARIABLE bitint_result OUTPUT_QUIET ERROR_QUIET)
+        if(bitint_result EQUAL 0)
+          set(bitint_cc ${bitint_candidate_path})
+        endif()
+      endif()
+      unset(bitint_candidate_path)
+    endforeach()
+    if(bitint_cc)
+      foreach(level IN ITEMS O0 O1 O2)
+        add_test(NAME abi/bitints_${level}
+                 COMMAND ${CMAKE_COMMAND}
+                         -DALPINE=$<TARGET_FILE:alpine_cli>
+                         -DCC=${bitint_cc}
+                         -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/abi/bitints.hil
+                         -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/bitints_main.c
+                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_bitints_${level}
+                         -DOPT=-${level}
+                         -DEMIT=lib
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
+      endforeach()
+    endif()
     # 256-bit vectors in ymm registers, when this machine can run AVX2 code.
     if(EXISTS /proc/cpuinfo)
       file(READ /proc/cpuinfo cpu_info)
@@ -202,10 +233,10 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
     if(ALPINE_TEST_AARCH64_CC)
       # Static, so that qemu needs no AArch64 dynamic loader.
-      foreach(abi_name IN ITEMS structs variadic halves vectors quads wide_vectors)
+      foreach(abi_name IN ITEMS structs variadic halves vectors quads wide_vectors bitints)
         # f128 arithmetic calls the float runtime, which an archive carries along.
         set(abi_emit obj)
-        if(abi_name MATCHES "^(quads|wide_vectors)$")
+        if(abi_name MATCHES "^(quads|wide_vectors|bitints)$")
           set(abi_emit lib)
         endif()
         foreach(level IN ITEMS O0 O1 O2)

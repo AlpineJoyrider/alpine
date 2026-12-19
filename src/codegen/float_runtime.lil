@@ -1,5 +1,6 @@
 ; The float runtime: the floating-point operations that no instruction does, which code
-; generation turns into calls (see codegen::lower_float_operations). It is compiled from this
+; generation turns into calls (see codegen::lower_float_operations), and the operations on
+; integers wider than 128 bits that take a loop (see codegen::lower_wide_integers). It is compiled from this
 ; file when an executable that calls it is linked, and the interpreter runs its f128 functions
 ; for f128 operations, so that both agree bit for bit.
 
@@ -733,4 +734,471 @@ saturate:
     %umin_or_max = select i1 %negative, i128 0, 340282366920938463463374607431768211455
     %sat = select i1 %signed, i128 %smin_or_max, %umin_or_max
     ret %sat
+}
+
+; ---- Integers wider than 128 bits ------------------------------------------------------------
+;
+; Code generation keeps an integer wider than 128 bits as 64-bit limbs, lowest first (see
+; codegen::lower_wide_integers), and calls these for the operations that take a loop. Each
+; works on k limbs in memory, extended (by sign or zeros, as the operation needs) to all 64k
+; bits; the caller passes copies, which may be overwritten.
+
+; Sets the k limbs at r to zero.
+func @alpine_rt_wide_zero(ptr %r, i64 %k) {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %more = icmp.ult i64 %i, %k
+    br %more, body, done
+body:
+    %off = shl i64 %i, 3
+    %p = ptradd %r, i64 %off
+    store i64 0, %p
+    %next = add i64 %i, 1
+    jmp loop(%next)
+done:
+    ret
+}
+
+; Whether the k limbs at a are all zero.
+func @alpine_rt_wide_is_zero(ptr %a, i64 %k) -> i1 {
+entry:
+    jmp loop(0)
+loop(i64 %i):
+    %more = icmp.ult i64 %i, %k
+    br %more, body, yes
+body:
+    %off = shl i64 %i, 3
+    %p = ptradd %a, i64 %off
+    %x = load i64, %p
+    %zero = icmp.eq i64 %x, 0
+    %next = add i64 %i, 1
+    br %zero, loop(%next), no
+yes:
+    ret true
+no:
+    ret false
+}
+
+; The number of limbs up to and including the highest nonzero one (0 when all are zero).
+func @alpine_rt_wide_used(ptr %a, i64 %k) -> i64 {
+entry:
+    jmp loop(%k)
+loop(i64 %n):
+    %empty = icmp.eq i64 %n, 0
+    br %empty, done, body
+body:
+    %i = sub i64 %n, 1
+    %off = shl i64 %i, 3
+    %p = ptradd %a, i64 %off
+    %x = load i64, %p
+    %zero = icmp.eq i64 %x, 0
+    br %zero, loop(%i), done
+done:
+    ret %n
+}
+
+; a = -a, modulo 2^(64k).
+func @alpine_rt_wide_neg(ptr %a, i64 %k) {
+entry:
+    jmp loop(0, 1)
+loop(i64 %i, i128 %carry):
+    %more = icmp.ult i64 %i, %k
+    br %more, body, done
+body:
+    %off = shl i64 %i, 3
+    %p = ptradd %a, i64 %off
+    %x = load i64, %p
+    %flipped = xor i64 %x, -1
+    %wide = zext i64 %flipped to i128
+    %t = add i128 %wide, %carry
+    %low = trunc i128 %t to i64
+    store i64 %low, %p
+    %c = lshr i128 %t, 64
+    %next = add i64 %i, 1
+    jmp loop(%next, %c)
+done:
+    ret
+}
+
+; r = a * b, modulo 2^(64k). r is neither a nor b.
+export func @alpine_rt_wide_mul(ptr %r, ptr %a, ptr %b, i64 %k) {
+entry:
+    call void @alpine_rt_wide_zero(ptr %r, i64 %k)
+    jmp rows(0)
+rows(i64 %i):
+    %more_rows = icmp.ult i64 %i, %k
+    br %more_rows, row, done
+row:
+    %ai_off = shl i64 %i, 3
+    %ai_p = ptradd %a, i64 %ai_off
+    %ai = load i64, %ai_p
+    %ai128 = zext i64 %ai to i128
+    jmp cols(0, 0)
+cols(i64 %j, i128 %carry):
+    ; r[i + j] += a[i] * b[j] + carry, for i + j < k; the sum fits in 128 bits.
+    %ij = add i64 %i, %j
+    %more_cols = icmp.ult i64 %ij, %k
+    br %more_cols, col, next_row
+col:
+    %bj_off = shl i64 %j, 3
+    %bj_p = ptradd %b, i64 %bj_off
+    %bj = load i64, %bj_p
+    %bj128 = zext i64 %bj to i128
+    %rij_off = shl i64 %ij, 3
+    %rij_p = ptradd %r, i64 %rij_off
+    %rij = load i64, %rij_p
+    %rij128 = zext i64 %rij to i128
+    %product = mul i128 %ai128, %bj128
+    %t0 = add i128 %product, %rij128
+    %t = add i128 %t0, %carry
+    %low = trunc i128 %t to i64
+    store i64 %low, %rij_p
+    %c = lshr i128 %t, 64
+    %j_next = add i64 %j, 1
+    jmp cols(%j_next, %c)
+next_row:
+    %i_next = add i64 %i, 1
+    jmp rows(%i_next)
+done:
+    ret
+}
+
+; r = r * 2 + in.
+func @alpine_rt_wide_shl1(ptr %r, i64 %k, i64 %in) {
+entry:
+    jmp loop(0, %in)
+loop(i64 %i, i64 %carry):
+    %more = icmp.ult i64 %i, %k
+    br %more, body, done
+body:
+    %off = shl i64 %i, 3
+    %p = ptradd %r, i64 %off
+    %x = load i64, %p
+    %up = shl i64 %x, 1
+    %y = or i64 %up, %carry
+    store i64 %y, %p
+    %c = lshr i64 %x, 63
+    %next = add i64 %i, 1
+    jmp loop(%next, %c)
+done:
+    ret
+}
+
+; Whether a >= b, unsigned.
+func @alpine_rt_wide_uge(ptr %a, ptr %b, i64 %k) -> i1 {
+entry:
+    jmp loop(%k)
+loop(i64 %n):
+    %empty = icmp.eq i64 %n, 0
+    br %empty, equal, body
+body:
+    %i = sub i64 %n, 1
+    %off = shl i64 %i, 3
+    %pa = ptradd %a, i64 %off
+    %pb = ptradd %b, i64 %off
+    %x = load i64, %pa
+    %y = load i64, %pb
+    %same = icmp.eq i64 %x, %y
+    br %same, loop(%i), differ
+differ:
+    %above = icmp.ugt i64 %x, %y
+    ret %above
+equal:
+    ret true
+}
+
+; a = a - b, modulo 2^(64k).
+func @alpine_rt_wide_sub(ptr %a, ptr %b, i64 %k) {
+entry:
+    jmp loop(0, 0)
+loop(i64 %i, i128 %borrow):
+    %more = icmp.ult i64 %i, %k
+    br %more, body, done
+body:
+    %off = shl i64 %i, 3
+    %pa = ptradd %a, i64 %off
+    %pb = ptradd %b, i64 %off
+    %x = load i64, %pa
+    %y = load i64, %pb
+    %x128 = zext i64 %x to i128
+    %y128 = zext i64 %y to i128
+    %t0 = sub i128 %x128, %y128
+    %t = sub i128 %t0, %borrow
+    %low = trunc i128 %t to i64
+    store i64 %low, %pa
+    %b_out = lshr i128 %t, 127
+    %next = add i64 %i, 1
+    jmp loop(%next, %b_out)
+done:
+    ret
+}
+
+; q = a / b and r = a % b, unsigned, by long division a bit at a time. b is not zero.
+func @alpine_rt_wide_udivrem(ptr %q, ptr %r, ptr %a, ptr %b, i64 %k) {
+entry:
+    call void @alpine_rt_wide_zero(ptr %q, i64 %k)
+    call void @alpine_rt_wide_zero(ptr %r, i64 %k)
+    %used = call i64 @alpine_rt_wide_used(ptr %a, i64 %k)
+    %bits = shl i64 %used, 6
+    jmp step(%bits)
+step(i64 %n):
+    %empty = icmp.eq i64 %n, 0
+    br %empty, done, body
+body:
+    %i = sub i64 %n, 1
+    %limb = lshr i64 %i, 6
+    %bit = and i64 %i, 63
+    %off = shl i64 %limb, 3
+    %pa = ptradd %a, i64 %off
+    %x = load i64, %pa
+    %shifted = lshr i64 %x, %bit
+    %in = and i64 %shifted, 1
+    call void @alpine_rt_wide_shl1(ptr %r, i64 %k, i64 %in)
+    %fits = call i1 @alpine_rt_wide_uge(ptr %r, ptr %b, i64 %k)
+    br %fits, subtract, step(%i)
+subtract:
+    call void @alpine_rt_wide_sub(ptr %r, ptr %b, i64 %k)
+    %pq = ptradd %q, i64 %off
+    %y = load i64, %pq
+    %one = shl i64 1, %bit
+    %y2 = or i64 %y, %one
+    store i64 %y2, %pq
+    jmp step(%i)
+done:
+    ret
+}
+
+; Whether the 64k-bit value at a is a signed integer of the given bits, sign-extended: bits
+; from bits - 1 up all equal.
+func @alpine_rt_wide_fits(ptr %a, i64 %k, i64 %bits) -> i1 {
+entry:
+    %s = sub i64 %bits, 1
+    %limb = lshr i64 %s, 6
+    %bit = and i64 %s, 63
+    %off = shl i64 %limb, 3
+    %p = ptradd %a, i64 %off
+    %x = load i64, %p
+    %high = ashr i64 %x, %bit
+    %left = sub i64 63, %bit
+    %top = shl i64 %x, %left
+    %sign = ashr i64 %top, 63
+    %same = icmp.eq i64 %high, %sign
+    %first = add i64 %limb, 1
+    br %same, loop(%first), no
+loop(i64 %i):
+    %more = icmp.ult i64 %i, %k
+    br %more, body, yes
+body:
+    %off_i = shl i64 %i, 3
+    %p_i = ptradd %a, i64 %off_i
+    %y = load i64, %p_i
+    %equal = icmp.eq i64 %y, %sign
+    %next = add i64 %i, 1
+    br %equal, loop(%next), no
+yes:
+    ret true
+no:
+    ret false
+}
+
+; q = a / b and r = a % b for integers of the given bits (extended to whole limbs), signed or
+; not. Division by zero, and signed division of the minimum by -1, trap, as in LIL.
+export func @alpine_rt_wide_divrem(ptr %q, ptr %r, ptr %a, ptr %b, i64 %bits, i1 %signed) {
+entry:
+    %k0 = add i64 %bits, 63
+    %k = lshr i64 %k0, 6
+    %zero = call i1 @alpine_rt_wide_is_zero(ptr %b, i64 %k)
+    br %zero, overflow, nonzero
+nonzero:
+    %last = sub i64 %k, 1
+    %top_off = shl i64 %last, 3
+    %pa = ptradd %a, i64 %top_off
+    %pb = ptradd %b, i64 %top_off
+    %a_top = load i64, %pa
+    %b_top = load i64, %pb
+    %a_below = icmp.slt i64 %a_top, 0
+    %b_below = icmp.slt i64 %b_top, 0
+    %a_negative = and i1 %signed, %a_below
+    %b_negative = and i1 %signed, %b_below
+    br %a_negative, negate_a, check_b
+negate_a:
+    call void @alpine_rt_wide_neg(ptr %a, i64 %k)
+    jmp check_b
+check_b:
+    br %b_negative, negate_b, divide
+negate_b:
+    call void @alpine_rt_wide_neg(ptr %b, i64 %k)
+    jmp divide
+divide:
+    call void @alpine_rt_wide_udivrem(ptr %q, ptr %r, ptr %a, ptr %b, i64 %k)
+    %q_negative = xor i1 %a_negative, %b_negative
+    br %q_negative, negate_q, check_r
+negate_q:
+    call void @alpine_rt_wide_neg(ptr %q, i64 %k)
+    jmp check_r
+check_r:
+    br %a_negative, negate_r, check_fit
+negate_r:
+    call void @alpine_rt_wide_neg(ptr %r, i64 %k)
+    jmp check_fit
+check_fit:
+    br %signed, fit, done
+fit:
+    %fits = call i1 @alpine_rt_wide_fits(ptr %q, i64 %k, i64 %bits)
+    br %fits, done, overflow
+overflow:
+    trap
+done:
+    ret
+}
+
+; The float of f fraction and eb exponent bits nearest to the integer at a (sign-extended
+; when signed), as bits in the low end of an i128.
+export func @alpine_rt_wide_from_int(ptr %a, i64 %k, i1 %signed, i64 %f, i64 %eb) -> i128 {
+entry:
+    %last = sub i64 %k, 1
+    %top_off = shl i64 %last, 3
+    %pt = ptradd %a, i64 %top_off
+    %top = load i64, %pt
+    %below = icmp.slt i64 %top, 0
+    %negative = and i1 %signed, %below
+    br %negative, negate, scan
+negate:
+    call void @alpine_rt_wide_neg(ptr %a, i64 %k)
+    jmp scan
+scan:
+    %used = call i64 @alpine_rt_wide_used(ptr %a, i64 %k)
+    %small = icmp.ule i64 %used, 2
+    br %small, fits, big
+fits:
+    %a0 = load i64, %a
+    %p1 = ptradd %a, i64 8
+    %a1 = load i64, %p1
+    %lo = zext i64 %a0 to i128
+    %hi0 = zext i64 %a1 to i128
+    %hi = shl i128 %hi0, 64
+    %m_small = or i128 %hi, %lo
+    %r_small = call i128 @alpine_rt_round_pack(i1 %negative, i64 0, i128 %m_small, i64 %f, i64 %eb)
+    ret %r_small
+big:
+    ; The top two limbs and the next, shifted up to the leading one; whatever lies below
+    ; only matters for rounding, as a sticky bit.
+    %h = sub i64 %used, 1
+    %h_off = shl i64 %h, 3
+    %px = ptradd %a, i64 %h_off
+    %x = load i64, %px
+    %y_off = sub i64 %h_off, 8
+    %py = ptradd %a, i64 %y_off
+    %y = load i64, %py
+    %z_off = sub i64 %h_off, 16
+    %pz = ptradd %a, i64 %z_off
+    %z = load i64, %pz
+    %x128 = zext i64 %x to i128
+    %clz = call i64 @alpine_rt_clz128(i128 %x128)
+    %lz = sub i64 %clz, 64
+    %xh = shl i128 %x128, 64
+    %y128 = zext i64 %y to i128
+    %w = or i128 %xh, %y128
+    %lz128 = zext i64 %lz to i128
+    %w_up = shl i128 %w, %lz128
+    %z128 = zext i64 %z to i128
+    %down = sub i64 64, %lz
+    %down128 = zext i64 %down to i128
+    %z_top = lshr i128 %z128, %down128
+    %m0 = or i128 %w_up, %z_top
+    %z_rest = shl i64 %z, %lz
+    %lost_z = icmp.ne i64 %z_rest, 0
+    %rest = sub i64 %h, 2
+    %rest_zero = call i1 @alpine_rt_wide_is_zero(ptr %a, i64 %rest)
+    %rest_nonzero = xor i1 %rest_zero, true
+    %sticky = or i1 %lost_z, %rest_nonzero
+    %sticky128 = zext i1 %sticky to i128
+    %m = or i128 %m0, %sticky128
+    %hm1 = sub i64 %h, 1
+    %base = shl i64 %hm1, 6
+    %e = sub i64 %base, %lz
+    %r_big = call i128 @alpine_rt_round_pack(i1 %negative, i64 %e, i128 %m, i64 %f, i64 %eb)
+    ret %r_big
+}
+
+; Stores x as limb i of r if r has that limb.
+func @alpine_rt_wide_put(ptr %r, i64 %k, i64 %i, i64 %x) {
+entry:
+    %inside = icmp.ult i64 %i, %k
+    br %inside, store_it, done
+store_it:
+    %off = shl i64 %i, 3
+    %p = ptradd %r, i64 %off
+    store i64 %x, %p
+    jmp done
+done:
+    ret
+}
+
+; The float x of f fraction and eb exponent bits truncated toward zero, into the k limbs at r.
+; Values out of range (poison in LIL) give some value; NaN and infinities give 0.
+export func @alpine_rt_wide_to_int(ptr %r, i64 %k, i128 %x, i64 %f, i64 %eb) {
+entry:
+    call void @alpine_rt_wide_zero(ptr %r, i64 %k)
+    %width = add i64 %f, %eb
+    %width128 = zext i64 %width to i128
+    %sign_bit = lshr i128 %x, %width128
+    %negative = icmp.ne i128 %sign_bit, 0
+    %one_w = shl i128 1, %width128
+    %abs_mask = sub i128 %one_w, 1
+    %abs = and i128 %x, %abs_mask
+    %f128 = zext i64 %f to i128
+    %field0 = lshr i128 %abs, %f128
+    %eb128 = zext i64 %eb to i128
+    %one_e = shl i128 1, %eb128
+    %emax = sub i128 %one_e, 1
+    %special = icmp.eq i128 %field0, %emax
+    %zero = icmp.eq i128 %abs, 0
+    %nothing = or i1 %special, %zero
+    br %nothing, done, convert
+convert:
+    %m = call i128 @alpine_rt_unpack_sig(i128 %abs, i64 %f, i64 %eb)
+    %e = call i64 @alpine_rt_unpack_exp(i128 %abs, i64 %f, i64 %eb)
+    %up = icmp.sge i64 %e, 0
+    br %up, shift_left, shift_right
+shift_right:
+    %s = sub i64 0, %e
+    %gone = icmp.sgt i64 %s, 127
+    br %gone, done, right_ok
+right_ok:
+    %s128 = zext i64 %s to i128
+    %small = lshr i128 %m, %s128
+    %small_lo = trunc i128 %small to i64
+    %small_hi0 = lshr i128 %small, 64
+    %small_hi = trunc i128 %small_hi0 to i64
+    call void @alpine_rt_wide_put(ptr %r, i64 %k, i64 0, i64 %small_lo)
+    call void @alpine_rt_wide_put(ptr %r, i64 %k, i64 1, i64 %small_hi)
+    jmp apply_sign
+shift_left:
+    %word = lshr i64 %e, 6
+    %bit = and i64 %e, 63
+    %bit128 = zext i64 %bit to i128
+    %up_m = shl i128 %m, %bit128
+    %p0 = trunc i128 %up_m to i64
+    %up_hi = lshr i128 %up_m, 64
+    %p1 = trunc i128 %up_hi to i64
+    %m_hi = lshr i128 %m, 64
+    %back = sub i64 64, %bit
+    %back128 = zext i64 %back to i128
+    %p2_wide = lshr i128 %m_hi, %back128
+    %p2 = trunc i128 %p2_wide to i64
+    call void @alpine_rt_wide_put(ptr %r, i64 %k, i64 %word, i64 %p0)
+    %w1 = add i64 %word, 1
+    call void @alpine_rt_wide_put(ptr %r, i64 %k, i64 %w1, i64 %p1)
+    %w2 = add i64 %word, 2
+    call void @alpine_rt_wide_put(ptr %r, i64 %k, i64 %w2, i64 %p2)
+    jmp apply_sign
+apply_sign:
+    br %negative, negate, done
+negate:
+    call void @alpine_rt_wide_neg(ptr %r, i64 %k)
+    jmp done
+done:
+    ret
 }

@@ -216,3 +216,9 @@ lands as its own PR.
     out variadic arguments the same way, so one module can be checked against native runs on
     either machine. Tests run AArch64 code under qemu-aarch64 where the host is not AArch64,
     and compare it with the interpreter at every level, like x86-64 code.
+48. **Integers wider than 128 bits become 64-bit limbs in LIL**, before instruction selection,
+    in one pass both backends share, rather than in each backend's instruction selection. Most
+    operations are a few instructions a limb; what needs a loop (division, multiplication of
+    over eight limbs, float conversions) calls the LIL runtime on copies in memory, which keeps
+    the generated code small for widths up to 65535. They cross calls, and lie in memory, as C
+    lays out and passes `_BitInt(N)`, so HIL code can share them with C.

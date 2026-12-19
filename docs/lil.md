@@ -36,7 +36,9 @@ vector of `i1` (choosing lane by lane). In memory, a vector's lanes follow each 
 each taking its element's store size.
 
 Integers take their width rounded up to whole bytes in memory, aligned to the next power of two
-of that byte count (at most 16): `i5` is 1 byte, `i24` is 4 bytes, `i80` is 16 bytes.
+of that byte count (at most 16): `i5` is 1 byte, `i24` is 4 bytes, `i80` is 16 bytes. Integers
+wider than 128 bits are aligned as C aligns `_BitInt(N)`: to 8 bytes on x86-64 (`i200` takes 32
+bytes, `i129` 24) and to 16 on AArch64 (`i129` takes 32).
 
 ## Module structure
 

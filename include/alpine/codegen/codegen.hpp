@@ -45,6 +45,14 @@ struct vector_rules {
 /// rewritten.
 std::expected<usize, std::string> scalarize_vectors(lil::module& m, const vector_rules& rules);
 
+/// Rewrites integers wider than 128 bits into 64-bit limbs, so that no instruction, argument
+/// or block parameter has such a type: arithmetic, compares, shifts, casts and memory on the
+/// limbs, with calls to the float runtime for division, wide multiplication and conversions
+/// to and from floats. Functions take and return them as C does _BitInt (an array of i64 on
+/// x86-64, of i128 on AArch64). Run after scalarize_vectors, so that no vector has such lanes.
+/// Returns the number of instructions rewritten.
+std::expected<usize, std::string> lower_wide_integers(lil::module& m);
+
 /// Rewrites one element-wise instruction on vectors (arithmetic, a compare, a cast or a
 /// select) into one scalar instruction per lane, between extractelement and insertelement,
 /// for a backend with no instruction for it.

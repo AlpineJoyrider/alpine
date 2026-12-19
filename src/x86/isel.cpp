@@ -153,7 +153,8 @@ aggregate_class classify(const lil::type* t, const lil::data_layout& layout) {
     return c;
 }
 
-/// Leaves the backend can pass in registers: integers up to 128 bits, pointers and floats.
+/// Leaves the backend can pass: integers, pointers and floats. An aggregate with an integer
+/// wider than 128 bits is over 16 bytes, so it always travels in memory.
 bool supported_leaves(const lil::type* t) {
     if (t->is_struct() || t->is_union()) {
         return std::ranges::all_of(t->fields(), supported_leaves);
@@ -161,7 +162,7 @@ bool supported_leaves(const lil::type* t) {
     if (t->is_array()) {
         return supported_leaves(t->element());
     }
-    return t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || t->is_float();
+    return t->is_pointer() || t->is_integer() || t->is_float();
 }
 
 /// Whether eightbyte n of c starts a whole xmm register: an sse followed by its sseup.

@@ -1,0 +1,37 @@
+// Integers wider than 128 bits under the C calling conventions, checked against GCC's
+// _BitInt(N): on x86-64 an array of 64-bit limbs, in memory; on AArch64 an array of 128-bit
+// chunks, passed by reference to a copy and returned through x8. Division calls the runtime,
+// which the archive carries.
+
+extern i200 c_mix(i200 a, i64 n, u256 b);
+extern u129 c_square(u129 x);
+extern W c_w(W w);
+
+struct W { i200 a; i64 b; }         // x86-64: 40 bytes, align 8; AArch64: 48, align 16
+
+i256 constant = 0x123456789abcdef0fedcba987654321001122334455667788899aabbccddeeff;
+
+export i200 add200(i200 a, i200 b) { return a + b; }
+export u256 mul256(u256 a, u256 b) { return a * b; }
+export u256 div256(u256 a, u256 b) { return a / b; }
+export i300 neg300(i300 x) { return -x; }
+export i64 low129(u129 x) { return x as i64; }
+export u129 make129(u64 hi, u64 lo) { return (hi as u129 << 64) | lo as u129; }
+export i200 many(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f, i64 g, i64 h, i200 x, i64 i) {
+    return x + (a + b + c + d + e + f + g + h + i) as i200;
+}
+export bool less(i200 a, i200 b) { return a < b; }
+export W twice(i32 n, W w, i64 m) { return W{w.a * 2 + n as i200, w.b + m}; }
+export i256 get_constant() { return constant; }
+
+// Returns 0, or the number of the first check that failed.
+export i32 call_c() {
+    i200 big = (1 as i200 << 190) + 12345;
+    u256 b = (3 as u256 << 250) + 7;
+    if (c_mix(big, 2, b) != big * 2 - (b >> 60) as i200) { return 1; }
+    u129 x = (1 as u129 << 100) + 3;
+    if (c_square(x) != x * x) { return 2; }
+    W w = c_w(W{big, 5});
+    if (w.a != big - 1 || w.b != 6) { return 3; }
+    return 0;
+}

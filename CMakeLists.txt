@@ -106,6 +106,7 @@ add_library(alpine
   src/codegen/memory_checks.cpp
   src/codegen/memory_runtime.cpp
   src/codegen/scalarize.cpp
+  src/codegen/wide_integers.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/generated/memory_runtime_text.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/generated/float_runtime_text.cpp
   src/hil/checker.cpp

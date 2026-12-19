@@ -23,7 +23,8 @@ namespace {
 constexpr std::string_view fmod_name = "alpine_rt_fmod";
 
 bool is_runtime_function(std::string_view name) {
-    return name == fmod_name || name.starts_with("alpine_rt_f128_");
+    return name == fmod_name || name.starts_with("alpine_rt_f128_") ||
+           name.starts_with("alpine_rt_wide_");
 }
 
 bool is_f128(const lil::type* t) {

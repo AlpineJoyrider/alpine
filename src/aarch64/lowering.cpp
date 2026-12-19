@@ -461,6 +461,9 @@ std::expected<obj::object_file, std::string> compile(lil::module& m,
     if (auto scalarized = scalarize_vectors(m); !scalarized) {
         return std::unexpected(scalarized.error());
     }
+    if (auto widened = codegen::lower_wide_integers(m); !widened) {
+        return std::unexpected(widened.error());
+    }
     legalize_vectors(m);
     auto machine = select_instructions(m, options);
     if (!machine) {
