@@ -31,13 +31,27 @@ struct vector_rules {
     std::function<bool(const lil::type*)> in_register;
     /// Whether the calling convention passes vector type t to and from functions.
     std::function<bool(const lil::type*)> passable;
+    /// For a vector type t that passable rejects, the type the C calling convention passes it
+    /// as (the same bytes, in the same registers or memory as a C compiler's vector of that
+    /// size), or nullptr when C has no such vector. Optional.
+    std::function<const lil::type*(const lil::type*)> c_type;
 };
 
 /// Rewrites every value of a vector type the backend does not keep in a register into one
-/// scalar value per lane, and internal functions that pass or return vectors the calling
-/// convention cannot pass to pass arrays of the lanes instead. Fails for such vectors passed
-/// to or from functions other modules can call. Returns the number of instructions rewritten.
+/// scalar value per lane, and functions that pass or return vectors the calling convention
+/// cannot pass to pass them as their C type instead (vector_rules::c_type), or, for internal
+/// functions when there is none, as arrays of the lanes. Fails for vectors with no C type
+/// passed to or from functions other modules can call. Returns the number of instructions
+/// rewritten.
 std::expected<usize, std::string> scalarize_vectors(lil::module& m, const vector_rules& rules);
+
+/// Rewrites integers wider than 128 bits into 64-bit limbs, so that no instruction, argument
+/// or block parameter has such a type: arithmetic, compares, shifts, casts and memory on the
+/// limbs, with calls to the float runtime for division, wide multiplication and conversions
+/// to and from floats. Functions take and return them as C does _BitInt (an array of i64 on
+/// x86-64, of i128 on AArch64). Run after scalarize_vectors, so that no vector has such lanes.
+/// Returns the number of instructions rewritten.
+std::expected<usize, std::string> lower_wide_integers(lil::module& m);
 
 /// Rewrites one element-wise instruction on vectors (arithmetic, a compare, a cast or a
 /// select) into one scalar instruction per lane, between extractelement and insertelement,
@@ -64,7 +78,10 @@ memory_runtime(std::span<const obj::object_file> objects);
 /// frem becomes alpine_rt_fmod (in f64, which is exact for every format), and f128 arithmetic,
 /// compares and conversions become calls to the alpine_rt_f128_* functions on the bits as
 /// i128, between bitcasts (vectors of f128 first go lane by lane). f128 values themselves stay,
-/// for memory and calls. Returns the number of instructions rewritten. compile runs it.
+/// for memory and calls. Conversions between floats and integers of 65 to 128 bits go through
+/// the f128 runtime too. For x86-64, which has no half-precision instructions, f16 and bf16
+/// arithmetic and compares become f32 ones, and their conversions calls (bf16 widens by a
+/// shift). Returns the number of instructions rewritten. compile runs it.
 usize lower_float_operations(lil::module& m);
 
 /// The float runtime (src/codegen/float_runtime.lil), compiled for the objects' machine.

@@ -126,6 +126,10 @@ public:
     /// Bytes reserved at the bottom of the frame for arguments passed on the stack.
     [[nodiscard]] u64 outgoing_args_size() const { return outgoing_args_; }
     void reserve_outgoing_args(u64 bytes) { outgoing_args_ = std::max(outgoing_args_, bytes); }
+    /// The alignment the stack pointer needs at calls: 16, or more when outgoing arguments
+    /// need it (32-byte vectors passed on the stack), which frame lowering then realigns to.
+    [[nodiscard]] u64 stack_alignment() const { return stack_alignment_; }
+    void require_stack_alignment(u64 a) { stack_alignment_ = std::max(stack_alignment_, a); }
 
     /// Callee-saved registers the function uses, which frame lowering saves and restores.
     [[nodiscard]] const std::vector<reg>& saved_registers() const { return saved_; }
@@ -141,6 +145,7 @@ private:
     std::vector<u8> vreg_classes_;
     std::vector<frame_object> frames_;
     u64 outgoing_args_ = 0;
+    u64 stack_alignment_ = 16;
     std::vector<reg> saved_;
     bool global_ = true;
 };

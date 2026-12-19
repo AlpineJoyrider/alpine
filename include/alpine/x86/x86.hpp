@@ -7,6 +7,10 @@
 
 namespace alpine::x86 {
 
+/// The cond of a call or ret that passes a 256-bit vector in a ymm register: frame lowering
+/// puts no vzeroupper before it, which would clear the vector's high half.
+inline constexpr u8 ymm_marker = 1;
+
 /// The sixteen general-purpose registers, in hardware encoding order.
 enum class gpr : u8 {
     rax,
@@ -78,65 +82,22 @@ enum class cond : u8 { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
     X(movzx)                                                                                       \
     X(movsx)                                                                                       \
     X(lea)                                                                                         \
-    X(add) X(sub) X(and_) X(or_) X(xor_) X(cmp) X(test) X(imul) X(neg) X(not_) X(shl) X(shr)       \
-        X(sar) X(cqo) X(div) X(idiv) X(setcc) X(cmovcc) X(jmp) X(jcc) X(call) X(ret) X(push)       \
-            X(pop) X(syscall) X(ud2) X(nop) X(movq) X(addf) X(subf) X(mulf) X(divf) X(ucomif)      \
-                X(cvtsi2f) X(cvttf2si) X(cvtf2f) X(adc) X(sbb) X(mul) X(shld) X(shrd)             \
-    X(movups)                                                                                      \
-    X(paddb)                                                                                       \
-    X(paddw)                                                                                       \
-    X(paddd)                                                                                       \
-    X(paddq)                                                                                       \
-    X(psubb)                                                                                       \
-    X(psubw)                                                                                       \
-    X(psubd)                                                                                       \
-    X(psubq)                                                                                       \
-    X(pmullw)                                                                                      \
-    X(pmuludq)                                                                                     \
-    X(pand)                                                                                        \
-    X(pandn)                                                                                       \
-    X(por)                                                                                         \
-    X(pxor)                                                                                        \
-    X(pcmpeqb)                                                                                     \
-    X(pcmpeqw)                                                                                     \
-    X(pcmpeqd)                                                                                     \
-    X(pcmpgtb)                                                                                     \
-    X(pcmpgtw)                                                                                     \
-    X(pcmpgtd)                                                                                     \
-    X(punpcklqdq)                                                                                  \
-    X(punpckhqdq)                                                                                  \
-    X(addps)                                                                                       \
-    X(addpd)                                                                                       \
-    X(subps)                                                                                       \
-    X(subpd)                                                                                       \
-    X(mulps)                                                                                       \
-    X(mulpd)                                                                                       \
-    X(divps)                                                                                       \
-    X(divpd)                                                                                       \
-    X(cvtdq2ps)                                                                                    \
-    X(cvttps2dq)                                                                                   \
-    X(pshufd)                                                                                      \
-    X(psllw)                                                                                       \
-    X(pslld)                                                                                       \
-    X(psllq)                                                                                       \
-    X(psrlw)                                                                                       \
-    X(psrld)                                                                                       \
-    X(psrlq)                                                                                       \
-    X(psraw)                                                                                       \
-    X(psrad)                                                                                       \
-    X(cmpps)                                                                                       \
-    X(cmppd)                                                                                       \
-    X(pextrw)                                                                                      \
-    X(pmulld)                                                                                      \
-    X(vpbroadcastb)                                                                                \
-    X(vpbroadcastw)                                                                                \
-    X(vpbroadcastd)                                                                                \
-    X(vpbroadcastq)                                                                                \
-    X(vextracti128)                                                                                \
-    X(vinserti128)                                                                                 \
-    X(vzeroupper)                                                                                  \
-    X(cpuid)                                                                                       \
-    X(xgetbv)
+    X(add)                                                                                         \
+    X(sub) X(and_) X(or_) X(xor_) X(cmp) X(test) X(imul) X(neg) X(not_) X(shl) X(shr) X(sar)       \
+        X(cqo) X(div) X(idiv) X(setcc) X(cmovcc) X(jmp) X(jcc) X(call) X(ret) X(push) X(pop)       \
+            X(syscall) X(ud2) X(nop) X(movq) X(addf) X(subf) X(mulf) X(divf) X(ucomif) X(cvtsi2f)  \
+                X(cvttf2si) X(cvtf2f) X(adc) X(sbb) X(mul) X(shld) X(shrd) X(movups) X(paddb)      \
+                    X(paddw) X(paddd) X(paddq) X(psubb) X(psubw) X(psubd) X(psubq) X(pmullw)       \
+                        X(pmuludq) X(pand) X(pandn) X(por) X(pxor) X(pcmpeqb) X(pcmpeqw)           \
+                            X(pcmpeqd) X(pcmpgtb) X(pcmpgtw) X(pcmpgtd) X(punpcklqdq)              \
+                                X(punpckhqdq) X(addps) X(addpd) X(subps) X(subpd) X(mulps)         \
+                                    X(mulpd) X(divps) X(divpd) X(cvtdq2ps) X(cvttps2dq) X(pshufd)  \
+                                        X(psllw) X(pslld) X(psllq) X(psrlw) X(psrld) X(psrlq)      \
+                                            X(psraw) X(psrad) X(cmpps) X(cmppd) X(pextrw)          \
+                                                X(pmulld) X(vpbroadcastb) X(vpbroadcastw)          \
+                                                    X(vpbroadcastd) X(vpbroadcastq)                \
+                                                        X(vextracti128) X(vinserti128)             \
+                                                            X(vzeroupper) X(cpuid) X(xgetbv)
 
 /// x86-64 instructions. The operand kinds and sizes select the encoding, the way an
 /// assembler picks between forms such as "add r/m, r" and "add r/m, imm8".

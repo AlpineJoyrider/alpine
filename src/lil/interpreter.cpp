@@ -126,6 +126,74 @@ bool is_f128_nan(const apint& bits) {
     return apint(128, 0x7fff).shl(112).ult(magnitude);
 }
 
+/// The f128 nearest to an integer of any width (round to nearest, ties to even), as bits;
+/// the runtime's from_int only takes 128 bits.
+apint integer_to_f128(const apint& v, bool is_signed) {
+    bool negative = is_signed && v.is_negative();
+    apint m = negative ? v.neg().zext(v.width() + 1) : v.zext(v.width() + 1);
+    apint sign = apint(128, negative ? 1 : 0).shl(127);
+    if (m.is_zero()) {
+        return sign;
+    }
+    u32 l = m.active_bits() - 1;
+    apint q = m;
+    if (l > 112) {
+        u32 shift = l - 112;
+        q = m.lshr(shift);
+        apint rest = m.bit_and(apint::one(m.width()).shl(shift).sub(apint::one(m.width())));
+        apint half = apint::one(m.width()).shl(shift - 1);
+        if (rest.ugt(half) || (rest.eq(half) && q.bit(0))) {
+            q = q.add(apint::one(m.width()));
+            if (q.active_bits() > 113) {
+                q = q.lshr(1);
+                ++l;
+            }
+        }
+    } else {
+        q = m.shl(112 - l);
+    }
+    u64 biased = u64{l} + 16383;
+    if (biased >= 0x7fff) {
+        return sign.bit_or(apint(128, 0x7fff).shl(112));
+    }
+    apint fraction = q.zext_or_trunc(128).bit_and(apint::one(128).shl(112).sub(apint::one(128)));
+    return sign.bit_or(apint(128, biased).shl(112)).bit_or(fraction);
+}
+
+/// An f128 truncated toward zero to an integer of to_bits bits, or nothing when out of range.
+std::optional<apint> f128_to_integer(const apint& x, u32 to_bits, bool is_signed) {
+    bool negative = x.lshr(127).low_u64() != 0;
+    i64 field = static_cast<i64>(x.lshr(112).low_u64() & 0x7fff);
+    if (field == 0x7fff) {
+        return std::nullopt;
+    }
+    if (field == 0) {
+        return apint::zero(to_bits); // zero or subnormal: below 1
+    }
+    i64 e = field - 16383;
+    if (e < 0) {
+        return apint::zero(to_bits);
+    }
+    if (e > static_cast<i64>(to_bits)) {
+        return std::nullopt;
+    }
+    u32 w = to_bits + 128;
+    apint m = x.bit_and(apint::one(128).shl(112).sub(apint::one(128)))
+                  .bit_or(apint::one(128).shl(112))
+                  .zext(w);
+    apint magnitude =
+        e >= 112 ? m.shl(static_cast<u32>(e - 112)) : m.lshr(static_cast<u32>(112 - e));
+    apint limit = apint::one(w).shl(is_signed ? to_bits - 1 : to_bits);
+    if (negative && !is_signed && !magnitude.is_zero()) {
+        return std::nullopt;
+    }
+    if (magnitude.ugt(limit) || (magnitude.eq(limit) && !(is_signed && negative))) {
+        return std::nullopt;
+    }
+    apint r = magnitude.trunc(to_bits);
+    return negative ? r.neg() : r;
+}
+
 /// The fraction and exponent bits of a format, as the f128 runtime takes them.
 std::pair<i64, i64> format_fields(const type* t) {
     switch (t->float_kind()) {
@@ -497,10 +565,10 @@ std::expected<rt_value, std::string> interpreter::compute_f128(const instruction
     }
     case opcode::sitofp:
     case opcode::uitofp: {
-        if (from->integer_width() > 128) {
-            break;
-        }
         bool is_signed = i.op() == opcode::sitofp;
+        if (from->integer_width() > 128) {
+            return rt_value::of(integer_to_f128(ops[0].bits, is_signed));
+        }
         const apint& v = ops[0].bits;
         apint x = v.width() == 128 ? v : is_signed ? v.sext(128) : v.zext(128);
         auto r = call_f128("from_int", {rt_value::of(x), rt_value::of(apint(1, is_signed))});
@@ -512,10 +580,11 @@ std::expected<rt_value, std::string> interpreter::compute_f128(const instruction
     case opcode::fptosi:
     case opcode::fptoui: {
         u32 to_bits = t->integer_width();
-        if (to_bits > 128) {
-            break;
-        }
         bool is_signed = i.op() == opcode::fptosi;
+        if (to_bits > 128) {
+            auto r = f128_to_integer(ops[0].bits, to_bits, is_signed);
+            return r ? rt_value::of(*r) : rt_value::poisoned(to_bits);
+        }
         // Out of range or NaN is poison, as for every other format; the runtime saturates.
         const apint& x = ops[0].bits;
         if (is_f128_nan(x)) {

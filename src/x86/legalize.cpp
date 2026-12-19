@@ -240,11 +240,34 @@ namespace alpine::x86 {
 
 std::expected<usize, std::string> scalarize_vectors(lil::module& m) {
     bool avx2 = m.cpu().avx2();
+    lil::type_table& types = m.types();
+    const lil::data_layout& layout = m.layout();
+    // As GCC passes vector_size types: 8 bytes in the low half of an xmm register (SSE), 16 in
+    // one xmm register, 32 in a ymm register with AVX (else in memory, 16-byte aligned), and
+    // 64 in memory (there is no AVX-512 here). i1 lanes have no C type.
+    auto c_type = [&types, &layout, avx2](const lil::type* t) -> const lil::type* {
+        if (t->element()->is_bool()) {
+            return nullptr;
+        }
+        switch (layout.store_size(t)) {
+        case 8:
+            return types.floating(float_format::f64);
+        case 16:
+            return types.vector(types.i64(), 2);
+        case 32:
+            return avx2 ? types.vector(types.i64(), 4) : types.array(types.integer(128), 2);
+        case 64:
+            return types.array(types.integer(128), 4);
+        default:
+            return nullptr;
+        }
+    };
     codegen::vector_rules rules{
         "x86-64",
         [avx2](const lil::type* t) { return is_legal_vector(t, avx2); },
-        // 256-bit vectors are not passed in registers (see scalarize_vectors).
-        [](const lil::type* t) { return is_legal_vector(t, false); },
+        // 256-bit vectors go in ymm registers, as with GCC's -mavx.
+        [avx2](const lil::type* t) { return is_legal_vector(t, avx2); },
+        c_type,
     };
     return codegen::scalarize_vectors(m, rules);
 }

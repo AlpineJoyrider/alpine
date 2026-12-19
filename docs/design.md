@@ -194,9 +194,9 @@ lands as its own PR.
     the next register size. Widening would need a rule for every operation on the padding
     lanes (division, compares, reductions, memory past the end), while lanes need none and
     reuse the scalar instructions. Odd shapes are rare in real code, which the vectorizers
-    make at register width, so the speed of the split code matters little. Internal functions
-    pass them, and 256-bit vectors, as arrays of lanes; exported ones cannot, since C has no
-    rule for them.
+    make at register width, so the speed of the split code matters little. Shapes C can pass
+    (8, 16, 32 and 64 bytes) cross function boundaries the way GCC passes a `vector_size`
+    vector; internal functions pass the others as arrays of lanes, and exported ones cannot.
 46. **`safety=full` has its own runtime.** The code generator checks loads and stores against
     ASan-style shadow memory (one byte per 8, at `(address >> 3) + 0x7fff8000`) and sends the
     C heap functions to a heap with guard bytes. The runtime is LIL source in the repository,
@@ -216,3 +216,9 @@ lands as its own PR.
     out variadic arguments the same way, so one module can be checked against native runs on
     either machine. Tests run AArch64 code under qemu-aarch64 where the host is not AArch64,
     and compare it with the interpreter at every level, like x86-64 code.
+48. **Integers wider than 128 bits become 64-bit limbs in LIL**, before instruction selection,
+    in one pass both backends share, rather than in each backend's instruction selection. Most
+    operations are a few instructions a limb; what needs a loop (division, multiplication of
+    over eight limbs, float conversions) calls the LIL runtime on copies in memory, which keeps
+    the generated code small for widths up to 65535. They cross calls, and lie in memory, as C
+    lays out and passes `_BitInt(N)`, so HIL code can share them with C.

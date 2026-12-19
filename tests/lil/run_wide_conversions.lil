@@ -1,0 +1,91 @@
+; RUN: run @main
+; Conversions between floats and integers of 65 to 128 bits, which neither machine has an
+; instruction for: they go through the f128 runtime, rounding once to nearest even.
+
+extern func @print_i64(i64)
+
+func @show128(i128 %x) {
+entry:
+    %hi_s = lshr i128 %x, 64
+    %hi = trunc i128 %hi_s to i64
+    %lo = trunc i128 %x to i64
+    call void @print_i64(i64 %hi)
+    call void @print_i64(i64 %lo)
+    ret
+}
+
+func @showd(f64 %x) {
+entry:
+    %b = bitcast f64 %x to i64
+    call void @print_i64(i64 %b)
+    ret
+}
+
+func @shows(f32 %x) {
+entry:
+    %b = bitcast f32 %x to i32
+    %w = zext i32 %b to i64
+    call void @print_i64(i64 %w)
+    ret
+}
+
+export func @main() -> i64 {
+entry:
+    ; 2^100 + 2^47 + 1: just above halfway between two doubles, so it rounds up.
+    %a = add i128 1267650600228229401496703205376, 140737488355329
+    %ad = sitofp i128 %a to f64
+    call void @showd(f64 %ad)
+    ; Exactly halfway: rounds to even (down).
+    %b = add i128 1267650600228229401496703205376, 140737488355328
+    %bd = uitofp i128 %b to f64
+    call void @showd(f64 %bd)
+    %neg = sub i128 0, %a
+    %nd = sitofp i128 %neg to f64
+    call void @showd(f64 %nd)
+    %ns = sitofp i128 %neg to f32
+    call void @shows(f32 %ns)
+    %max = uitofp i128 -1 to f32
+    call void @shows(f32 %max)
+    %maxd = uitofp i128 -1 to f64
+    call void @showd(f64 %maxd)
+    %odd = sext i64 -123456789123456789 to i100
+    %oddd = sitofp i100 %odd to f64
+    call void @showd(f64 %oddd)
+    %small = sitofp i128 12345 to f16
+    %sb = bitcast f16 %small to i16
+    %sw = zext i16 %sb to i64
+    call void @print_i64(i64 %sw)
+
+    ; Back to integers, truncating toward zero.
+    %i0 = fptosi f64 -1.5e30 to i128
+    call void @show128(i128 %i0)
+    %i1 = fptoui f64 3.0e38 to i128
+    call void @show128(i128 %i1)
+    %i2 = fptosi f32 0x5f000000 to i128
+    call void @show128(i128 %i2)
+    %i3 = fptosi f64 -7.99 to i128
+    call void @show128(i128 %i3)
+    %i4 = fptoui f64 1.8446744073709552e19 to i72
+    %i4w = zext i72 %i4 to i128
+    call void @show128(i128 %i4w)
+    ret 0
+}
+
+; CHECK: print: 5057542381537067009
+; CHECK-NEXT: print: 5057542381537067008
+; CHECK-NEXT: print: -4165829655317708799
+; CHECK-NEXT: print: 4051697664
+; CHECK-NEXT: print: 2139095040
+; CHECK-NEXT: print: 5183643171103440896
+; CHECK-NEXT: print: -4360775589229165071
+; CHECK-NEXT: print: 29191
+; CHECK-NEXT: print: -81315162937
+; CHECK-NEXT: print: -7615305494906798080
+; CHECK-NEXT: print: -2183711486426984448
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: 0
+; CHECK-NEXT: print: -9223372036854775808
+; CHECK-NEXT: print: -1
+; CHECK-NEXT: print: -7
+; CHECK-NEXT: print: 1
+; CHECK-NEXT: print: 0

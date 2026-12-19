@@ -139,34 +139,27 @@ entry:
     CHECK(std::ranges::find(plain_ops, op::vzeroupper) == plain_ops.end());
 }
 
-// The upper halves of ymm arguments and results would not survive vzeroupper.
-ALPINE_TEST(x86_avx, rejects_ymm_arguments_and_results) {
-    loaded args(R"(
-target "x86_64-linux-gnu"
-cpu "x86-64-v3"
-func @f(<8 x i32> %v) {
-entry:
-    ret
-}
-)");
-    REQUIRE(args.m != nullptr);
-    auto a = select_instructions(*args.m, {});
-    REQUIRE(!a.has_value());
-    CHECK(a.error().find("256-bit vector arguments are not supported") != std::string::npos);
-
+// ymm arguments and results travel in ymm registers, so vzeroupper must not run before the
+// call or return that carries them.
+ALPINE_TEST(x86_avx, passes_ymm_arguments_and_results) {
     loaded result(R"(
 target "x86_64-linux-gnu"
 cpu "x86-64-v3"
-func @f(ptr %p) -> <8 x i32> {
+func @f(<8 x i32> %v) -> <8 x i32> {
 entry:
-    %v = load <8 x i32>, %p
-    ret %v
+    %r = add <8 x i32> %v, %v
+    ret %r
 }
 )");
     REQUIRE(result.m != nullptr);
     auto r = select_instructions(*result.m, {});
-    REQUIRE(!r.has_value());
-    CHECK(r.error().find("256-bit vector results are not supported") != std::string::npos);
+    REQUIRE(r.has_value());
+    mir::function& f = *r->functions[0];
+    CHECK(has_ymm_operand(f));
+    REQUIRE(allocate_registers_linear(f).has_value());
+    lower_frame(f);
+    std::vector<op> f_ops = ops_of(f);
+    CHECK(std::ranges::find(f_ops, op::vzeroupper) == f_ops.end());
 
     loaded call(R"(
 target "x86_64-linux-gnu"
@@ -181,6 +174,12 @@ entry:
 )");
     REQUIRE(call.m != nullptr);
     auto c = select_instructions(*call.m, {});
-    REQUIRE(!c.has_value());
-    CHECK(c.error().find("256-bit vector arguments are not supported") != std::string::npos);
+    REQUIRE(c.has_value());
+    mir::function& h = *c->functions[0];
+    REQUIRE(allocate_registers_linear(h).has_value());
+    lower_frame(h);
+    std::vector<op> h_ops = ops_of(h);
+    auto at = std::ranges::find(h_ops, op::call);
+    REQUIRE(at != h_ops.end());
+    CHECK(at == h_ops.begin() || *(at - 1) != op::vzeroupper);
 }

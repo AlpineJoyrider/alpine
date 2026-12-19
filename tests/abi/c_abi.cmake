@@ -5,7 +5,7 @@
 # callee-saved registers across calls into Alpine code). For another machine: TARGET, the
 # --target triple; CC_ARGS, extra C compiler flags (like -static); RUNNER, a program that
 # runs the executable (like qemu-aarch64); EMIT, "lib" to build an archive instead of an object
-# (it then carries the float runtime the code calls).
+# (it then carries the float runtime the code calls); MARCH, an Alpine -march value.
 set(alpine_args "")
 set(emit obj)
 set(suffix o)
@@ -16,6 +16,9 @@ endif()
 set(cc_args ${CC_ARGS})
 if(TARGET)
   list(APPEND alpine_args "--target=${TARGET}")
+endif()
+if(MARCH)
+  list(APPEND alpine_args "-march=${MARCH}")
 endif()
 if(OPT)
   list(APPEND alpine_args "${OPT}")

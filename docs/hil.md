@@ -265,10 +265,12 @@ than comparisons, unlike in C, so `x & mask == 0` means `(x & mask) == 0`.
 
   Every shape compiles natively. The x86-64 backend keeps vectors of 128 bits (and 256 bits
   with AVX2, `-march=x86-64-v3`) in one register and splits other shapes into their lanes. A
-  function other modules can call (`export` or `extern`) cannot take or return a vector of
-  another shape, or a 256-bit one, because the C calling convention has no rule for it; pass a
-  pointer instead. The AArch64 backend keeps 128-bit vectors in one q register, with the same
-  rule for other shapes.
+  function other modules can call (`export` or `extern`) may take or return a vector of 8, 16,
+  32 or 64 bytes, passed as C passes a GCC `__attribute__((vector_size(N)))` vector of the same
+  lane type (on x86-64, 32-byte ones go in ymm registers only with AVX2; compile the C side to
+  match). Other shapes, and vectors of `bool`, have no C rule and are an error there; pass a
+  pointer instead. The AArch64 backend keeps 128-bit vectors in one q register, passes 8- and
+  16-byte vectors in d and q registers, and bigger ones by reference as AAPCS64 does.
 
 ### Conversions
 

@@ -31,6 +31,27 @@ add_test(NAME unit COMMAND alpine_unit_tests)
 add_executable(lil_test runner/lil_test.cpp framework/filecheck.cpp)
 target_link_libraries(lil_test PRIVATE alpine alpine_options)
 target_compile_definitions(lil_test PRIVATE ALPINE_TEST_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/native")
+# The first of the C compilers named that compiles _BitInt(N) (GCC 14 or later, or Clang), or
+# nothing.
+function(alpine_find_bitint_cc out)
+  set(probe ${CMAKE_CURRENT_BINARY_DIR}/bitint_probe.c)
+  file(WRITE ${probe} "_BitInt(200) f(_BitInt(200) x) { return x + 1; }\n")
+  set(found "")
+  foreach(candidate IN LISTS ARGN)
+    find_program(candidate_path NAMES ${candidate} NO_CACHE)
+    if(candidate_path AND NOT found)
+      execute_process(COMMAND ${candidate_path} -c ${probe}
+                              -o ${CMAKE_CURRENT_BINARY_DIR}/bitint_probe.o
+                      RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+      if(result EQUAL 0)
+        set(found ${candidate_path})
+      endif()
+    endif()
+    unset(candidate_path)
+  endforeach()
+  set(${out} "${found}" PARENT_SCOPE)
+endfunction()
+
 # With qemu-aarch64, the runner also runs every native test compiled for AArch64 Linux.
 find_program(ALPINE_TEST_QEMU_AARCH64 NAMES qemu-aarch64 qemu-aarch64-static)
 if(ALPINE_TEST_QEMU_AARCH64)
@@ -80,7 +101,12 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
   # C ABI cross-tests against the system C compiler, when there is one.
   find_program(ALPINE_TEST_CC NAMES cc gcc clang)
   if(ALPINE_TEST_CC)
-    foreach(abi_name IN ITEMS structs variadic cpu_has vectors)
+    foreach(abi_name IN ITEMS structs variadic cpu_has vectors halves quads wide_vectors)
+      # Half and f128 arithmetic call the float runtime, which an archive carries along.
+      set(abi_emit obj)
+      if(abi_name MATCHES "^(halves|quads|wide_vectors)$")
+        set(abi_emit lib)
+      endif()
       foreach(level IN ITEMS O0 O1 O2)
         set(abi_test abi/${abi_name}_${level})
         set(opt_flag -${level})
@@ -96,9 +122,47 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PRO
                          -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/${abi_name}_main.c
                          -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_${abi_name}_${level}
                          -DOPT=${opt_flag}
+                         -DEMIT=${abi_emit}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
       endforeach()
     endforeach()
+    # Integers wider than 128 bits against _BitInt(N), with a C compiler that has it (GCC 14
+    # or later, or Clang).
+    alpine_find_bitint_cc(bitint_cc ${ALPINE_TEST_CC} gcc-14 gcc-15 clang)
+    if(bitint_cc)
+      foreach(level IN ITEMS O0 O1 O2)
+        add_test(NAME abi/bitints_${level}
+                 COMMAND ${CMAKE_COMMAND}
+                         -DALPINE=$<TARGET_FILE:alpine_cli>
+                         -DCC=${bitint_cc}
+                         -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/abi/bitints.hil
+                         -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/bitints_main.c
+                         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_bitints_${level}
+                         -DOPT=-${level}
+                         -DEMIT=lib
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
+      endforeach()
+    endif()
+    # 256-bit vectors in ymm registers, when this machine can run AVX2 code.
+    if(EXISTS /proc/cpuinfo)
+      file(READ /proc/cpuinfo cpu_info)
+      if(cpu_info MATCHES " avx2 " AND cpu_info MATCHES " f16c ")
+        foreach(level IN ITEMS O0 O2)
+          add_test(NAME abi/wide_vectors_avx2_${level}
+                   COMMAND ${CMAKE_COMMAND}
+                           -DALPINE=$<TARGET_FILE:alpine_cli>
+                           -DCC=${ALPINE_TEST_CC}
+                           "-DCC_ARGS=-mavx2;-mf16c;-Wno-psabi"
+                           -DMARCH=x86-64-v3
+                           -DEMIT=lib
+                           -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/abi/wide_vectors.hil
+                           -DDRIVER=${CMAKE_CURRENT_SOURCE_DIR}/abi/wide_vectors_main.c
+                           -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/abi_wide_vectors_avx2_${level}
+                           -DOPT=-${level}
+                           -P ${CMAKE_CURRENT_SOURCE_DIR}/abi/c_abi.cmake)
+        endforeach()
+      endif()
+    endif()
     if(EXISTS /lib64/ld-linux-x86-64.so.2)
       add_test(NAME cli/shared_library
                COMMAND ${CMAKE_COMMAND}
@@ -176,10 +240,20 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
     if(ALPINE_TEST_AARCH64_CC)
       # Static, so that qemu needs no AArch64 dynamic loader.
-      foreach(abi_name IN ITEMS structs variadic halves vectors quads)
+      alpine_find_bitint_cc(aarch64_bitint_cc ${ALPINE_TEST_AARCH64_CC} aarch64-linux-gnu-gcc-14
+                            aarch64-linux-gnu-gcc-15)
+      set(aarch64_abi_names structs variadic halves vectors quads wide_vectors)
+      if(aarch64_bitint_cc)
+        list(APPEND aarch64_abi_names bitints)
+      endif()
+      foreach(abi_name IN LISTS aarch64_abi_names)
+        set(abi_cc ${ALPINE_TEST_AARCH64_CC})
+        if(abi_name STREQUAL "bitints")
+          set(abi_cc ${aarch64_bitint_cc})
+        endif()
         # f128 arithmetic calls the float runtime, which an archive carries along.
         set(abi_emit obj)
-        if(abi_name STREQUAL "quads")
+        if(abi_name MATCHES "^(quads|wide_vectors|bitints)$")
           set(abi_emit lib)
         endif()
         foreach(level IN ITEMS O0 O1 O2)
@@ -190,7 +264,7 @@ if(TARGET alpine_cli AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
           add_test(NAME abi/aarch64_${abi_name}_${level}
                    COMMAND ${CMAKE_COMMAND}
                            -DALPINE=$<TARGET_FILE:alpine_cli>
-                           -DCC=${ALPINE_TEST_AARCH64_CC}
+                           -DCC=${abi_cc}
                            -DCC_ARGS=-static
                            -DTARGET=aarch64-linux
                            -DRUNNER=${aarch64_runner}

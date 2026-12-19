@@ -76,6 +76,10 @@ u64 data_layout::alloc_size(const type* t) const {
 u64 data_layout::alignment(const type* t) const {
     switch (t->kind()) {
     case type_kind::integer:
+        if (t->integer_width() > 128) {
+            return wide_integer_align_;
+        }
+        return scalar_alignment(store_size(t));
     case type_kind::floating:
         return scalar_alignment(store_size(t));
     case type_kind::pointer:

@@ -16,7 +16,8 @@ class data_layout {
 public:
     data_layout() = default;
     explicit data_layout(const triple& target)
-        : pointer_bits_(target.pointer_bits()), big_endian_(target.big_endian()) {}
+        : pointer_bits_(target.pointer_bits()), big_endian_(target.big_endian()),
+          wide_integer_align_(target.arch == arch::x86_64 ? 8 : 16) {}
 
     [[nodiscard]] u32 pointer_bits() const { return pointer_bits_; }
     [[nodiscard]] u32 pointer_bytes() const { return pointer_bits_ / 8; }
@@ -33,6 +34,9 @@ public:
 private:
     u32 pointer_bits_ = 64;
     bool big_endian_ = false;
+    /// Alignment of integers wider than 128 bits, as C gives _BitInt(N): 8 on x86-64, whose
+    /// psABI makes them arrays of 64-bit limbs, and 16 elsewhere.
+    u64 wide_integer_align_ = 16;
 };
 
 } // namespace alpine::lil

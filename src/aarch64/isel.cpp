@@ -110,7 +110,8 @@ u8 register_size(const lil::type* t) {
     return is_q(t) ? 16 : is_hw_float(t) ? float_size(t) : 8;
 }
 
-/// Leaves the backend can pass: integers up to 128 bits, pointers and floats.
+/// Leaves the backend can pass: integers, pointers and floats. An aggregate with an integer
+/// wider than 128 bits is over 16 bytes, so it always travels in memory.
 bool supported_leaves(const lil::type* t) {
     if (t->is_struct() || t->is_union()) {
         return std::ranges::all_of(t->fields(), supported_leaves);
@@ -118,7 +119,7 @@ bool supported_leaves(const lil::type* t) {
     if (t->is_array()) {
         return supported_leaves(t->element());
     }
-    return t->is_pointer() || (t->is_integer() && t->integer_width() <= 128) || t->is_float();
+    return t->is_pointer() || t->is_integer() || t->is_float();
 }
 
 u64 round_up(u64 value, u64 align) {

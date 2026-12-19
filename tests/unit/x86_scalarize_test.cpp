@@ -85,8 +85,8 @@ exit:
     CHECK(twice->return_type()->is_array());
 }
 
-// With AVX2, a 256-bit vector is legal but cannot be passed: internal functions take arrays.
-ALPINE_TEST(x86_scalarize, carries_ymm_arguments_of_internal_functions) {
+// With AVX2, a 256-bit vector is legal and travels in a ymm register.
+ALPINE_TEST(x86_scalarize, keeps_ymm_arguments_of_internal_functions) {
     loaded in(R"(
 target "x86_64-linux-gnu"
 cpu "x86-64-v3"
@@ -106,7 +106,7 @@ entry:
     REQUIRE(in.m != nullptr);
     REQUIRE(scalarize_vectors(*in.m).has_value());
     CHECK(lil::verify(*in.m, in.diags));
-    CHECK(in.m->find_function("g")->arg(0)->ty()->is_array());
+    CHECK(in.m->find_function("g")->arg(0)->ty()->is_vector());
     CHECK(select_instructions(*in.m, {}).has_value());
 }
 

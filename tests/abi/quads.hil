@@ -1,14 +1,19 @@
-// f128 under AAPCS64, checked against GCC's long double (IEEE binary128 on AArch64 Linux):
-// quads travel in q registers, past the eighth on the stack, and structs of up to four of them
-// as homogeneous aggregates. Arithmetic is Alpine's float runtime, which the archive carries.
+// f128 under the C calling conventions, checked against GCC: long double (IEEE binary128) on
+// AArch64 Linux and __float128 on x86-64.
+// Quads travel in vector registers (q, xmm), past the eighth on the stack. On AArch64 structs of
+// up to four are homogeneous aggregates; on x86-64 a struct of two is bigger than 16 bytes and
+// goes in memory. Arithmetic is Alpine's float runtime, which the archive carries.
 
+struct Q1 { f128 v; }               // x86-64: one xmm register (SSE then SSEUP)
 struct Q2 { f128 a; f128 b; }
 struct Mix { f128 q; i64 n; }          // not homogeneous: in memory, by reference
 
 extern f128 c_quad(f128 x, i32 n, f128 y);
+extern Q1 c_q1(Q1 s);
 
 export f128 fma_q(f128 a, f128 b, f128 c) { return a * b + c; }
 export Q2 swap_q2(Q2 s) { return Q2{s.b, s.a}; }
+export Q1 half_q1(i32 n, Q1 s, f64 d) { return Q1{s.v / 2.0 + n as f128 + d as f128}; }
 export Mix mix(Mix m) { return Mix{m.q / 4.0, m.n + 1}; }
 export f64 narrow(f128 q) { return q as f64; }
 export f128 widen(f64 d, f32 s) { return d as f128 + s as f128; }
@@ -24,5 +29,6 @@ export i32 call_c() {
     f128 one = 1.0;
     f128 third = one / 3.0;
     if (c_quad(third, 3, 0.5) != third * 3.0 + 0.5) { return 1; }
+    if (c_q1(Q1{third}).v != third + 1.0) { return 2; }
     return 0;
 }

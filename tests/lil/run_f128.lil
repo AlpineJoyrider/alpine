@@ -1,5 +1,4 @@
 ; RUN: run @main
-; TARGET: aarch64-linux
 ; f128 in software: arithmetic, compares and conversions are calls to the float runtime, and
 ; the interpreter runs the same runtime, so both must agree bit for bit. f128 values move in
 ; q registers and follow the C calling convention of long double.

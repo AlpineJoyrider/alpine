@@ -1,0 +1,29 @@
+// Vectors other than 128 bits in the C ABI, checked against GCC's vector_size types: 8 bytes go
+// in one vector register (the low half), 32 bytes in a ymm register with AVX2 (x86-64) or in
+// memory (x86-64 without AVX2, 16-byte aligned; by reference on AArch64), 64 bytes in memory,
+// and 16-byte vectors of halves in one register, like any 16 bytes.
+
+extern <8>i32 c_wide(<8>i32 v, i32 k);
+extern <2>i32 c_short(<2>i32 a, <2>i32 b);
+
+export <8>i32 add8(<8>i32 a, <8>i32 b) { return a + b; }
+export <16>i32 twice16(i64 n, <16>i32 a) { return a + a + @splat(<16>i32, n as i32); }
+export <2>f32 swap2(<2>f32 v) { return <2>f32{v[1], v[0]}; }
+export <4>i16 neg4(<4>i16 v) { return @splat(<4>i16, 0) - v; }
+export <8>f16 halve8(<8>f16 v) { return v / @splat(<8>f16, 2.0); }
+export <8>i32 many8(<8>i32 a, <8>i32 b, <8>i32 c, <8>i32 d, <8>i32 e, <8>i32 f, <8>i32 g,
+                    <8>i32 h, i32 k, <8>i32 i) {
+    return a + b + c + d + e + f + g + h - i * @splat(<8>i32, k);
+}
+
+// Returns 0, or the number of the first check that failed.
+export i32 call_c() {
+    <8>i32 w = c_wide(<8>i32{1, 2, 3, 4, 5, 6, 7, 8}, 10);
+    if (w[0] != 10 || w[7] != 80) { return 1; }
+    <2>i32 s = c_short(<2>i32{1, 2}, <2>i32{30, 40});
+    if (s[0] != 31 || s[1] != 42) { return 2; }
+    <8>i32 o = @splat(<8>i32, 1);
+    <8>i32 m = many8(o, o, o, o, o, o, o, o, 2, <8>i32{1, 1, 1, 1, 1, 1, 1, 4});
+    if (m[0] != 6 || m[7] != 0) { return 3; }
+    return 0;
+}

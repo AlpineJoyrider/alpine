@@ -438,8 +438,10 @@ private:
     std::vector<std::multimap<u32, occupant>::iterator> conflicts(reg p, const interval& it) {
         std::vector<std::multimap<u32, occupant>::iterator> found;
         auto& occ = occupied_[p];
+        // Ranges are sorted and disjoint, so occupants come in order: one found again can
+        // only be the last one found.
         auto note = [&](std::multimap<u32, occupant>::iterator o) {
-            if (std::ranges::find(found, o) == found.end()) {
+            if (found.empty() || found.back() != o) {
                 found.push_back(o);
             }
         };
