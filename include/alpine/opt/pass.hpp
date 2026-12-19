@@ -131,7 +131,8 @@ private:
 /// Optimization levels. Each is a named pipeline.
 enum class level : u8 { o0, o1, o2, o3, os, oz };
 
-/// The pipeline of an optimization level. Levels above O1 use the O1 pipeline for now.
+/// The pipeline of an optimization level (see docs/optimization.md for the passes of each).
+/// It optimizes LIL only: pick the backend's level separately (codegen::options::opt).
 [[nodiscard]] pass_manager default_pipeline(level l);
 
 /// Parses a textual pipeline: pass names and level names (`O0`..`O3`, `Os`, `Oz`) separated by

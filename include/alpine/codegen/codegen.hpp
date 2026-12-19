@@ -110,7 +110,9 @@ link_executable(std::span<const obj::object_file> objects, const link::options& 
                 std::string_view main_symbol = "main", std::span<const obj::archive> archives = {},
                 std::span<const obj::shared_library> libraries = {});
 
-/// Links position-independent objects into a shared library for x86-64 Linux.
+/// Links position-independent objects into a shared library for x86-64 or AArch64 Linux. Unlike
+/// link_executable, it adds no runtime: when needs_float_runtime(objects), link float_runtime
+/// in too. Objects compiled with check_memory cannot go into a shared library.
 [[nodiscard]] std::expected<std::vector<u8>, std::string>
 link_shared_library(std::span<const obj::object_file> objects, const link::options& opts = {},
                     std::span<const obj::archive> archives = {},

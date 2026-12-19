@@ -1,8 +1,10 @@
 # Optimization
 
 LIL optimizations run in a pass pipeline between the frontend (or the LIL parser) and code
-generation. This page describes the pass manager, the analyses and the passes as of milestone 6, part 3. The plan for
-each level is in [the design](design.md), decision 18.
+generation. This page describes the pass manager, the analyses, every pass, and the pipelines
+of the optimization levels `-O0` to `-O3`, `-Os` and `-Oz`. The plan for each level is in
+[the design](design.md), decisions 17 to 22, and what of it is still missing is in its
+[implementation status](design.md#implementation-status).
 
 ## Using it
 
@@ -15,15 +17,19 @@ alpine lil opt file.lil                        # print the module after -O1
 alpine lil opt file.lil --passes=simplify-cfg,dce
 ```
 
-From C++:
+From C++ (see the [API guide](api.md#optimizing), which also shows how to write a pass):
 
 ```cpp
 #include "alpine/opt/pass.hpp"
 
-auto passes = alpine::opt::parse_pipeline("O1");      // or default_pipeline(level::o1)
+auto passes = alpine::opt::parse_pipeline("O2");      // or default_pipeline(level::o2)
 passes->set_verify_each(true);                         // optional: verify after every pass
 if (auto r = passes->run(module); !r) { /* r.error() names the pass */ }
 ```
+
+The pipeline only optimizes LIL. The backend's level is a separate option
+(`codegen::options::opt`); the `alpine` tool sets both from one `-O` flag, while
+`--passes=...` leaves the backend at O0.
 
 ## Pipelines
 
@@ -34,7 +40,7 @@ that level's passes, so `O1,dce` runs the O1 pipeline and then one more `dce`.
 | --- | --- |
 | `O0` | none |
 | `O1` | simplification, `inline`, simplification |
-| `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes; more come in later parts of milestone 6 |
+| `O2` | simplification, `ipsccp`, `globalopt`, `deadargelim`, `inline-cost`, simplification, then the loop passes |
 | `O3` | the O2 pipeline with function specialization after `ipsccp`, partial inlining before the inliner, loop distribution and fusion before rotation, a larger inlining threshold and unrolling budget, and partial unrolling |
 | `Os`, `Oz` | the O2 pipeline without `loop-unswitch`, `loop-vectorize`, `loop-unroll` and `slp-vectorize`, and with a lower inlining threshold. `Oz` differs from `Os` only in the backend: dropping jump threading or strength reduction, or lowering the inlining threshold further, made the test programs larger |
 
@@ -65,8 +71,9 @@ overwritten have been removed.
 Strength reduction comes last, because the multiplications it replaces are what GVN and
 instcombine simplify best.
 
-From `-O1` up, the backend also uses its O1 strategy: linear-scan register allocation (see
-[code generation](codegen.md)).
+From `-O1` up, the backend also uses its optimizing strategy: linear-scan register allocation,
+peephole rewrites and block placement, plus the machine scheduler at `-O2` and `-O3` (x86-64)
+and the machine outliner at `-Os` and `-Oz` (see [code generation](codegen.md)).
 
 ## The pass manager
 
@@ -677,11 +684,11 @@ Repeats these until nothing changes:
   lines (`tests/lil/opt_*.lil`). The printed result must also parse and verify.
 - Every `RUN: run` test runs six times: unoptimized, and after `-O1`, `-O2`, `-O3`, `-Os` and
   `-Oz`. Each run is interpreted and, on x86-64 Linux, also compiled and run natively (with the
-  backend of the same level); all twelve
-  outputs must match. A test whose unoptimized run fails (a trap or undefined behavior) is not compared
-  after optimization, since the
-  optimizer may assume undefined behavior does not happen. The function a test calls is made
-  external first, as an entry point, so the inliner keeps it.
+  backend of the same level), and again for AArch64 where it can run (natively or under
+  qemu-aarch64); all outputs must match. A test whose unoptimized run fails (a trap or
+  undefined behavior) is not compared after optimization, since the optimizer may assume
+  undefined behavior does not happen. The function a test calls is made external first, as an
+  entry point, so the inliner keeps it.
 - Unit tests in `tests/unit/opt_test.cpp` cover pipeline parsing, analysis caching and
   invalidation, verify-each, loop nests, alias queries, scalar evolution, and the inliner's
   cost model (with small thresholds, so each saving decides a call).

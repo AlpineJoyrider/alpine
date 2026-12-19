@@ -49,11 +49,16 @@ std::expected<usize, std::string> scalarize_vectors(lil::module& m);
 /// instruction selection; returns the number of instructions rewritten.
 usize legalize_vectors(lil::module& m);
 
-/// Lowers a verified LIL module to x86-64 machine IR with virtual registers, using the fast
-/// O0 strategy: every value lives in its own virtual register, and nothing is optimized.
+/// Lowers a verified LIL module to x86-64 machine IR with virtual registers, following the
+/// SysV calling convention. With options.optimize, also the selection improvements of the
+/// optimizing levels (floats in xmm registers, division by constants, bit tests).
 ///
-/// Supported for now: integers up to 64 bits, pointers, memory, calls (SysV ABI) and all
-/// control flow. Floats, vectors and wider integers are reported as unsupported.
+/// Supported: integers up to 128 bits, pointers, every float format (f16 and bf16 in the low
+/// bits of an xmm register, f128 whole in one), legal vectors (see is_legal_vector), structs,
+/// arrays and unions by value, globals, memory, calls (direct, indirect and variadic) and all
+/// control flow. Run lower_float_operations, scalarize_vectors, codegen::lower_wide_integers
+/// and legalize_vectors first (compile does): frem and f128 arithmetic left as instructions,
+/// illegal vectors and integers wider than 128 bits are reported as unsupported.
 [[nodiscard]] std::expected<mir::module, std::string>
 select_instructions(const lil::module& m, const compile_options& options = {});
 

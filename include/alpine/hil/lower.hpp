@@ -35,8 +35,8 @@ struct lower_options {
 /// Lowers a checked HIL module to LIL. hil::check must have succeeded on m.
 ///
 /// Locals live in stack slots (alloca), which the optimizer promotes to SSA values later.
-/// Structs and arrays are passed to and returned from Alpine functions by address: the caller
-/// makes a copy for each argument and passes a result slot as a hidden first parameter.
+/// Structs, unions and arrays are passed to and returned from every function as LIL aggregate
+/// values, which each backend passes as its target's C ABI says.
 [[nodiscard]] std::unique_ptr<lil::module> lower(const module& m, context& ctx,
                                                  const lower_options& options = {});
 

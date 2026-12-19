@@ -1,6 +1,10 @@
 # Alpine design decisions
 
-A dependency-free C++23 native code generation library. This file records decisions as they are agreed.
+A dependency-free C++23 native code generation library. This file records decisions as they are agreed,
+round by round; later rounds revise earlier ones where they say so. Not every decision is built yet:
+[Implementation status](#implementation-status) at the end says which are. How the parts work today is
+described in the [API guide](api.md), the [HIL](hil.md) and [LIL](lil.md) references,
+[optimization](optimization.md) and [code generation](codegen.md).
 
 ## Round 1: Core architecture (agreed 2026-12-09)
 
@@ -222,3 +226,39 @@ lands as its own PR.
     over eight limbs, float conversions) calls the LIL runtime on copies in memory, which keeps
     the generated code small for widths up to 65535. They cross calls, and lie in memory, as C
     lays out and passes `_BitInt(N)`, so HIL code can share them with C.
+
+## Implementation status
+
+As of December 2026. "Done" means built and tested; "partly" says what is missing.
+
+| Decision | Status |
+| --- | --- |
+| 1. Pipeline HIL → LIL → MIR → machine code | Done. Every layer prints; HIL and LIL also parse back. Alpine assembly is output only (`--emit=asm`), with no parser yet. |
+| 2. LIL SSA with block arguments | Done. |
+| 3. Targets | x86-64 Linux and AArch64 Linux done. AArch64 macOS, Windows x64 and RISC-V 64 not started. |
+| 4. C++ rules | Done. |
+| 5. Context, arenas, threading | Arenas and the context done. No thread pool: compilation is single-threaded, and a context is used from one thread at a time. |
+| Extra features | First-class SIMD vectors, the LIL interpreter and a FileCheck-style runner done. Guaranteed tail calls are partly there: LIL has the `tail` flag and the verifier checks it, but the backends still emit ordinary calls. JIT, debug info, unwind tables, atomics, TLS, inline asm, optimization remarks, binary IR, fuzzer, reducer and WebAssembly not started. |
+| 6. Integer widths | Done, on both backends (decision 48 for widths over 128 bits). |
+| 7. Overflow | Done: wrapping by default, `nsw`/`nuw` poison flags, traps under `safety=checks` (decision 38). |
+| 8. Floats and alpine-rt | All five formats done on both backends. The runtime pieces built so far: startup and system calls, the float runtime (f128, `frem`, wide-integer division and conversions) and the memory runtime. `memcpy`/`memset` and stack probes not yet. Fast-math flags exist in LIL. |
+| 9.–10. HIL types and syntax | Done, including `@cpu_has`. Function multiversioning not yet. |
+| 11. Instruction selection | Done as hand-written selectors per backend (O0 expansion, plus the optimizing improvements); not yet table-driven. |
+| 12. Register allocation | Fast (O0) and linear scan (O1 and up) done and shared by both backends. The greedy allocator not yet. |
+| 13. Linker | ELF only: static and dynamic executables, shared libraries, static archives, strip, symbol versioning of imports. Parallel linking, gc-sections, ICF, COFF and Mach-O, linker scripts and code signing not yet (the CLI follows simple `GROUP`/`INPUT` scripts like `libc.so`). |
+| 14. Sysroots | Freestanding executables with Alpine's runtime, and linking against the host's libraries (and the AArch64 cross sysroot) done. SDK detection not yet. |
+| 15. LTO | Not started. |
+| 16. ABI lowering in the backend | SysV x86-64 and AAPCS64 (Linux) done, cross-tested against GCC. Win64, Apple arm64 and RISC-V not yet; `fastcc`/`tailcc`/`coldcc` not yet. |
+| 17. Pass manager | Done: module and function passes, cached analyses with invalidation, textual pipelines. CGSCC passes not yet (the inliner walks the call graph itself). |
+| 18. O0 and O1 | Done. |
+| 19. O2, O3, Os, Oz | Done except: type-based and field-sensitive alias analysis, known bits and value ranges, memcpy optimization, machine LICM and CSE, if-conversion, and per-CPU scheduling models. The x86-64 machine scheduler uses one simple latency model; AArch64 has none yet. |
+| 20. Instcombine correctness | Exhaustive refinement tests at `i4` and `i8` through the interpreter done; rules are C++ code rather than a declarative DSL. |
+| 21. Poison and `freeze` | Done. |
+| 22. Tuning | `-march` levels for x86-64 and the benchmark job in CI done. `-mtune` and PGO not yet. |
+| 23. C++ API and CLI | The HIL tree, the LIL builder and every stage are public (see the [API guide](api.md)). There is no single `alpine::compile` yet; `codegen::compile` and `codegen::link_executable` come closest. The CLI has `build`, `archive`, `lil` and `hil`; `link`, `asm`, `objdump`, `run` and `reduce` not yet. |
+| 24. C API | Not started. |
+| 25. Verifiers | HIL checker and LIL verifier done, with verify-each in all tests. MIR and object verifiers not yet. |
+| 26. Memory safety | `none`, `checks` and `full` done on both backends. Hardening (stack protector, stack-clash protection, CFI) not yet. |
+| 27.–28. Style and repository | Done; each milestone and feature landed as its own PR. |
+| 29.–48. | Done as written. |
+

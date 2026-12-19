@@ -3,7 +3,8 @@
 HIL (the high-level intermediate language) is the language frontends hand to Alpine, and a
 small, C-like language people can write directly. It is typed, has no preprocessor, no generics
 and no implicit conversions, and every operation has defined behavior. HIL lowers to
-[LIL](lil.md).
+[LIL](lil.md), and compiles for x86-64 and AArch64 Linux. Frontends can hand it to Alpine as
+text or as a syntax tree built in C++; see the [API guide](api.md).
 
 ```
 extern i64 alpine_rt_write(i32 fd, ^const u8 data, i64 length);
@@ -333,10 +334,11 @@ at 0x00007f2937200014`, and traps. For now:
 
 ## Values in memory
 
-Structs and arrays are values: assignment and passing copy them. Between Alpine functions they
-travel by address (the caller passes a copy, and passes a slot for a returned struct as a
-hidden first argument). Locals live in stack slots in LIL, which the optimizer turns into SSA
-values.
+Structs, unions and arrays are values: assignment and passing copy them. They lower to LIL
+aggregate values, and every function passes and returns them as the target's C ABI says (in
+registers when small enough, otherwise in memory), so HIL and C functions can call each
+other with structs by value. Locals live in stack slots in LIL, which the optimizer turns into
+SSA values.
 
 ## Tools
 
@@ -346,5 +348,8 @@ alpine hil check program.hil            # report errors only
 alpine hil lower program.hil            # print the LIL it lowers to
 alpine hil run program.hil main 5       # interpret a function with integer arguments
 alpine build program.hil -o program     # compile and link an executable
+alpine build program.hil -O2 -o program # optimized (-O1, -O2, -O3, -Os, -Oz)
 alpine build program.hil -o program --safety=checks   # with run-time safety checks
+alpine build program.hil -o program --safety=full     # and memory checks
+alpine build program.hil --target=aarch64-linux -o program   # for AArch64 Linux
 ```
